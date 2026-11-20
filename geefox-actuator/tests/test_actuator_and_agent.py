@@ -44,6 +44,51 @@ def test_observers_do_not_launch_an_actuator_browser(tmp_path):
         assert client.get("/sessions").json() == {"sessions": []}
 
 
+def test_live_preview_stream_follows_scroll_and_rejects_stale_coordinates(target_base_url, tmp_path):
+    app = create_actuator_app(str(tmp_path))
+    with TestClient(app) as client, client.websocket_connect("/ws/preview/stream-test") as ws:
+        assert ws.receive_json() == {"type": "ready"}
+        assert ws.receive_json() == {"type": "empty"}
+        assert client.get("/sessions").json() == {"sessions": []}
+        prefix = "/sessions/stream-test"
+        page = client.post(prefix + "/preview-navigate", json={"url": f"{target_base_url}/controls"})
+        page.raise_for_status()
+
+        def next_frame():
+            for _ in range(10):
+                message = ws.receive()
+                if data := message.get("bytes"):
+                    size = int.from_bytes(data[:4], "big")
+                    assert data[4 + size:].startswith(b"\xff\xd8")
+                    ws.send_text("frame.ack")
+                    return json.loads(data[4:4 + size])
+            pytest.fail("No live preview JPEG")
+
+        first = next_frame()
+        assert first["pageVersion"] == page.json()["pageVersion"]
+        coords = {"x": 12, "y": 12, "viewport": first["viewport"], "pageVersion": first["pageVersion"]}
+        assert client.post(prefix + "/pick-element", json=coords).status_code == 200
+
+        # The fixture's controls are near the top. Give them room to scroll without navigating.
+        session = app.state.hub.sessions["stream-test"]
+        client.portal.call(session.current_page.evaluate, "() => { document.body.style.height = '2500px'; }")
+        result = client.post(prefix + "/preview-action", json={"action": "scroll", "deltaY": 240,
+                                                                "captureScreenshot": False, **coords})
+        result.raise_for_status()
+        assert "screenshotBase64" not in result.json()
+        for _ in range(10):
+            current = next_frame()
+            if current["viewport"]["scrollY"] >= 240:
+                break
+        assert current["viewport"]["scrollY"] == 240
+        assert current["source"] == "screencast"
+        assert current["sequence"] > first["sequence"]
+        assert current["pageVersion"] == first["pageVersion"]
+        assert client.post(prefix + "/pick-element", json=coords).status_code == 409
+        coords["viewport"] = current["viewport"]
+        assert client.post(prefix + "/pick-element", json=coords).status_code == 200
+
+
 @pytest.mark.asyncio
 async def test_lifecycle_reserves_queued_operations_and_expires_abandoned_leases(tmp_path):
     hub = create_actuator_app(str(tmp_path)).state.hub
@@ -813,6 +858,115 @@ async def test_workflow_browser_recovery_rejects_stale_preview_actions(target_ba
 
 
 @pytest.mark.asyncio
+async def test_preview_home_and_browser_history(target_base_url: str, tmp_path: Path):
+    app = create_actuator_app(str(tmp_path))
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://actuator.test"
+    ) as client:
+        prefix = "/sessions/history-preview"
+        empty = await client.get(prefix + "/preview-navigation")
+        assert empty.json() == {
+            "url": "", "pageVersion": None, "canGoBack": False, "canGoForward": False, "supportsPointerDrag": True,
+        }
+        assert not app.state.hub.sessions
+
+        async def action(name):
+            result = await client.post(prefix + "/preview-action", json={"action": name, "captureScreenshot": False})
+            result.raise_for_status()
+            return result.json()
+
+        previous_url = f"{target_base_url}/detail/previous"
+        target = f"{target_base_url}/detail/history"
+        for url in (previous_url, target):
+            opened = await client.post(prefix + "/preview-navigate", json={"url": url})
+            opened.raise_for_status()
+        assert (await client.get(prefix + "/preview-navigation")).json()["canGoBack"]
+
+        previous = await action("back")
+        assert previous["url"] == previous_url and previous["canGoForward"]
+        following = await action("forward")
+        assert following["url"] == target and not following["canGoForward"]
+        blank = await action("home")
+        assert blank["url"] == "about:blank" and blank["canGoBack"]
+        assert (await action("back"))["url"] == target
+        assert (await action("forward"))["url"] == "about:blank"
+
+
+@pytest.mark.asyncio
+async def test_preview_pointer_relays_hover_and_leave_without_clicking(target_base_url: str, tmp_path: Path):
+    app = create_actuator_app(str(tmp_path))
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://actuator.test"
+    ) as client:
+        prefix = "/sessions/pointer-preview"
+        opened = await client.post(prefix + "/preview-navigate", json={"url": f"{target_base_url}/controls"})
+        opened.raise_for_status()
+        session = app.state.hub.sessions["pointer-preview"]
+        target = session.current_page.locator("#mouse")
+        bounds = await target.bounding_box()
+        assert bounds is not None
+        revision = session.browser_revision
+        params = {"pageVersion": opened.json()["pageVersion"], "captureScreenshot": False}
+        moved = await client.post(prefix + "/preview-action", json={
+            **params, "action": "move", "x": bounds["x"] + bounds["width"] / 2,
+            "y": bounds["y"] + bounds["height"] / 2,
+        })
+        moved.raise_for_status()
+        assert "screenshotBase64" not in moved.json()
+        assert await target.evaluate("node => node.matches(':hover')")
+        left = await client.post(prefix + "/preview-action", json={**params, "action": "leave"})
+        left.raise_for_status()
+        assert not await target.evaluate("node => node.matches(':hover')")
+        assert await session.current_page.locator("#mouse-state").inner_text() not in ("plain", "shift")
+        assert session.browser_revision == revision
+
+
+@pytest.mark.asyncio
+async def test_preview_pointer_drags_and_releases_its_own_gesture(target_base_url: str, tmp_path: Path):
+    app = create_actuator_app(str(tmp_path))
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://actuator.test"
+    ) as client:
+        prefix = "/sessions/drag-preview"
+        opened = await client.post(prefix + "/preview-navigate", json={"url": f"{target_base_url}/controls"})
+        opened.raise_for_status()
+        page = app.state.hub.sessions["drag-preview"].current_page
+        await page.evaluate("""() => {
+            window.dragEvents = [];
+            const target = document.createElement('div');
+            target.style.cssText = 'position:fixed;inset:200px auto auto 100px;width:200px;height:60px;background:red';
+            document.body.append(target);
+            target.addEventListener('pointerdown', event => target.setPointerCapture(event.pointerId));
+            for (const name of ['pointerdown', 'pointermove', 'pointerup']) {
+                target.addEventListener(name, event => dragEvents.push([name, event.clientX, event.buttons]));
+            }
+        }""")
+        version = opened.json()["pageVersion"]
+
+        async def action(name, x=110, *, gesture="drag", page_version=version):
+            response = await client.post(prefix + "/preview-action", json={
+                "action": name, "gestureId": gesture, "pageVersion": page_version, "x": x, "y": 230,
+                "captureScreenshot": False,
+            })
+            response.raise_for_status()
+
+        await action("down")
+        await action("up", 130, gesture="old")
+        await action("move", 420)
+        await action("up", 450)
+        events = await page.evaluate("dragEvents")
+        assert events[-4:] == [
+            ["pointerdown", 110, 1],
+            ["pointermove", 420, 1],
+            ["pointermove", 450, 1],
+            ["pointerup", 450, 0],
+        ]
+        await action("down", gesture="cancelled")
+        await action("cancel", gesture="cancelled", page_version="stale")
+        assert (await page.evaluate("dragEvents.at(-1)")) == ["pointerup", -1, 0]
+
+
+@pytest.mark.asyncio
 async def test_preview_keyboard_types_pastes_and_submits_in_order(target_base_url: str, tmp_path: Path):
     app = create_actuator_app(str(tmp_path))
     async with app.router.lifespan_context(app), httpx.AsyncClient(
@@ -837,7 +991,7 @@ async def test_preview_keyboard_types_pastes_and_submits_in_order(target_base_ur
         response.raise_for_status()
         assert response.json()["screenshotBase64"]
         assert await page.locator("#query").input_value() == "Hello，世界"
-        assert await page.locator("#result").inner_text() == "Hello，世界"
+        await page.locator("#result").filter(has_text="Hello，世界").wait_for(timeout=4000)
         assert await page.evaluate("document.activeElement.id") == "mouse"
 
 
@@ -879,6 +1033,20 @@ async def test_picker_opens_nearest_navigation_and_selects_repeated_links(target
         assert group["selector"] == "#headlines > li.story"
         assert group["count"] == 4 and len(group["boxes"]) == 4
         assert group["samples"] == ["Headline 1", "Headline 2", "Headline 3"]
+        discovery_request = {"x": bounds["x"] + bounds["width"] / 2, "y": bounds["y"] + bounds["height"] / 2,
+                             "discover": {"selector": element["cssSelector"], "frameChain": []}}
+        discovered = await client.post("/sessions/picker/pick-element", json=discovery_request)
+        discovered.raise_for_status()
+        matches = discovered.json()["element"]["discovery"]
+        assert [match["kind"] for match in matches] == ["element", "list"]
+        assert all(match["count"] == 4 and len(match["boxes"]) == 4 for match in matches)
+        assert matches[0]["samples"] == group["samples"]
+        assert matches[1]["selector"] == group["selector"]
+        expected = [f"Headline {index}" for index in range(1, 5)]
+        assert await page.locator(matches[0]["selector"]).all_inner_texts() == expected
+        assert await page.locator("xpath=" + matches[0]["xpathSelector"]).all_inner_texts() == expected
+        discovery_request["discover"]["selector"] = "#old-element"
+        assert (await client.post("/sessions/picker/pick-element", json=discovery_request)).status_code == 409
         fields = group["fields"]
         container = group["xpathSelector" if strategy == "xpath" else "selector"]
         title = fields["titleXPath" if strategy == "xpath" else "titleSelector"]
@@ -924,7 +1092,7 @@ async def test_preview_element_picker_resolves_unique_elements_inside_frames(tmp
             <button>Outside one</button><button>Outside two</button>
             <a id="details" href="https://example.test/detail" class="action" data-empty="" rel="nofollow">Details</a>
             <iframe id="content" title="content"
-                srcdoc="<button>Inside one</button><button>Inside two</button>"></iframe>""")
+                srcdoc="<section><button>Inside one</button><button>Inside two</button></section>"></iframe>""")
 
         async def inspect(locator):
             rect = await locator.bounding_box()
@@ -944,6 +1112,13 @@ async def test_preview_element_picker_resolves_unique_elements_inside_frames(tmp
         assert inside["frameChain"] == ["#content"]
         assert await frame.locator(inside["cssSelector"]).inner_text() == "Inside two"
         assert await frame.locator("xpath=" + inside["xpathSelector"]).inner_text() == "Inside two"
+        bounds = inside["boundingBox"]
+        iterated = await session.pick_element(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2, discover=True)
+        assert iterated["frameChain"] == ["#content"]
+        [match] = iterated["discovery"]
+        assert match["kind"] == "element" and match["count"] == 2
+        assert match["boxes"][1] == pytest.approx(bounds)
+        assert await frame.locator(match["selector"]).all_inner_texts() == ["Inside one", "Inside two"]
 
         rect = await page.locator("#details").bounding_box()
         assert rect

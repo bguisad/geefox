@@ -90,6 +90,7 @@ name = "geefox-actuator"
 version = "0.1.0"
 source = { editable = "geefox-actuator" }
 dependencies = [
+    { name = "anyio" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "jmespath" },
@@ -107,6 +108,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio", specifier = ">=4.0" },
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "jmespath", specifier = ">=1.0.1" },

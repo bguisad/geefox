@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { usePreviewStream } from "./usePreviewStream";
 import { Card } from "@arco-design/web-react";
 import { Expand, Grip, LoaderCircle, Minus, Monitor } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
@@ -51,12 +52,14 @@ export function CanvasRunPreview({ workspace, suppressed }: {
   const sessionId = useWorkflowStore((s) => s.sessionId);
   const online = useWorkflowStore((s) => s.actuatorOnline);
   const frame = useWorkflowStore((s) => s.liveFrameBase64);
-  const url = useWorkflowStore((s) => s.livePageUrl);
+  const snapshotUrl = useWorkflowStore((s) => s.livePageUrl);
   const [dismissed, setDismissed] = useState(false);
   const [placement, setPlacement] = useState<PreviewBox | null>(null);
   const gesture = useRef<Gesture | null>(null);
   const preview = useRef<HTMLDivElement>(null);
   const visible = busy && canvas && !dismissed && !suppressed;
+  const stream = usePreviewStream(sessionId, visible && online, true);
+  const url = stream.frame?.url ?? snapshotUrl;
 
   useEffect(() => {
     if (!busy) setDismissed(false);
@@ -79,7 +82,7 @@ export function CanvasRunPreview({ workspace, suppressed }: {
   }, [visible, workspace]);
 
   useEffect(() => {
-    if (!visible || !online) return;
+    if (!visible || !online || stream.connected) return;
     const controller = new AbortController();
     let timer: number;
     const refresh = async () => {
@@ -101,7 +104,7 @@ export function CanvasRunPreview({ workspace, suppressed }: {
     };
     void refresh();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [sessionId, visible, online]);
+  }, [sessionId, visible, online, stream.connected]);
 
   const readBox = () => {
     const area = workspace.current;
@@ -126,7 +129,7 @@ export function CanvasRunPreview({ workspace, suppressed }: {
   if (!busy || !canvas || suppressed) return null;
   if (dismissed) return <StudioButton className="floating-panel panel-launcher preview-launcher"
     data-canvas-obstacle onClick={() => setDismissed(false)}><Monitor size={15} /> 实时预览</StudioButton>;
-  const hasPicture = frame && url && url !== "about:blank";
+  const hasPicture = (stream.frame || frame) && url && url !== "about:blank";
   return <div ref={preview} className="canvas-run-preview floating-panel" data-canvas-obstacle
     data-positioned={Boolean(placement)}
     style={placement ? { left: placement.x, top: placement.y, right: "auto", width: placement.width, height: placement.height } : undefined}
@@ -151,7 +154,10 @@ export function CanvasRunPreview({ workspace, suppressed }: {
       <StudioButton className="pip-action" aria-label="收起实时预览" title="收起实时预览" onClick={() => setDismissed(true)}><Minus size={14} /></StudioButton>
     </div>}>
     <div className="mini-preview-image">
-      {hasPicture ? <img src={`data:image/jpeg;base64,${frame}`} alt="运行中的浏览器画面" draggable={false} /> : <span>等待浏览器画面</span>}
+      <canvas ref={stream.canvasRef} hidden={!stream.frame} role="img" aria-label="运行中的浏览器画面"
+        data-preview-source={stream.frame?.source} />
+      {!stream.frame && (hasPicture ? <img src={`data:image/jpeg;base64,${frame}`} alt="运行中的浏览器截图" draggable={false} />
+        : <span>等待浏览器画面</span>)}
     </div>
     <div className="mini-preview-status">
       <span className="mini-preview-running" role="status">

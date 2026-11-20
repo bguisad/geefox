@@ -163,7 +163,7 @@ class ActuatorRunner:
         node_outputs: dict[str, Any] = {}
         t0 = time.perf_counter()
         if self.capture_step_frames:
-            active_session.start_preview(run_id)
+            await active_session.start_preview(run_id)
 
         try:
             await self._emit(ActuatorEvent(event="run.started", runId=run_id, sessionId=active_session.session_id))
@@ -293,7 +293,7 @@ class ActuatorRunner:
 
         traces: list[StepTrace] = []
         run_id = f"step_{uuid.uuid4().hex[:8]}"
-        session.start_preview(run_id)
+        await session.start_preview(run_id)
         try:
             await self._exec_chain(entries, compiled, session, scope, run_id, traces, {}, {})
         except StepReached:
@@ -361,7 +361,7 @@ class ActuatorRunner:
         node_outputs: dict[str, Any] = {}
         run_id = f"step_{uuid.uuid4().hex[:8]}"
         if self.capture_step_frames:
-            session.start_preview(run_id)
+            await session.start_preview(run_id)
         try:
             await self._exec_node_with_policy(
                 node=node,

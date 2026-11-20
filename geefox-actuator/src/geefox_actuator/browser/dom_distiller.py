@@ -274,7 +274,7 @@ _DOM_DISTILLER_JS = r"""
 
 
 _POINT_PICKER_JS = r"""
-({ x, y, includeAttributes, collection, relativeTo, relativeStrategy, navigation = [] }) => {
+({ x, y, includeAttributes, collection, discover, relativeTo, relativeStrategy, navigation = [] }) => {
   let el = document.elementFromPoint(x, y);
   for (const step of navigation) {
     el = step === 'parent' ? el?.parentElement : el?.children[step];
@@ -322,21 +322,22 @@ _POINT_PICKER_JS = r"""
 
   const segmentFor = (node) => CSS.escape(node.localName);
   const withClasses = (node) => [segmentFor(node), ...stableClasses(node).map(c => CSS.escape(c))].join('.');
-  const relativeSelector = (root, node) => {
+  const relativeSelector = (root, node, accept = () => true) => {
     if (root === node) return ':scope';
     const path = [];
     for (let current = node; current && current !== root; current = current.parentElement) {
       for (const segment of new Set([withClasses(current), segmentFor(current)])) {
         const candidate = [segment, ...path].join(' > ');
         const matching = root.querySelectorAll(candidate);
-        if (matching.length === 1 && matching[0] === node) return candidate;
+        if (matching.length === 1 && matching[0] === node && accept(candidate)) return candidate;
       }
       const siblings = [...current.parentElement.children];
       const selector = withClasses(current);
       const matching = siblings.filter(sibling => sibling.matches(selector));
       path.unshift(matching.length === 1 ? selector : `${selector}:nth-child(${siblings.indexOf(current) + 1})`);
     }
-    return `:scope > ${path.join(' > ')}`;
+    const explicit = `:scope > ${path.join(' > ')}`;
+    return accept(explicit) ? explicit : null;
   };
 
   const xpathLiteral = value => {
@@ -399,7 +400,7 @@ _POINT_PICKER_JS = r"""
     let depth = 0;
     for (let item = el; item?.parentElement && depth < 10; item = item.parentElement, depth++) {
       const parent = item.parentElement;
-      if (parent === document.body || parent === document.documentElement) break;
+      if (parent === document.documentElement || (parent === document.body && !discover)) break;
       const tag = segmentFor(item);
       const classes = stableClasses(item).filter(c => !/^(odd|even|active|selected|current|is-active)$/.test(c));
       const classGroups = [classes, ...(classes.length > 1 ? classes.map(cls => [cls]) : []), ...(classes.length ? [[]] : [])];
@@ -409,9 +410,11 @@ _POINT_PICKER_JS = r"""
       let hasClassGroup = false;
       for (const groupClasses of classGroups) {
         if (!groupClasses.length && hasClassGroup) continue;
+        if (parent === document.body && !groupClasses.length) continue;
         const segment = [tag, ...groupClasses.map(CSS.escape)].join('.');
         const rows = siblings.filter(sibling => sibling.matches(segment));
-        if (rows.length < 2 || rows.some(row => hasLink(row) !== linked || !hasContent(row))) continue;
+        if (rows.length < 2 || rows.some(row => hasLink(row) !== linked
+          || (!(discover && groupClasses.length) && !hasContent(row)))) continue;
         hasClassGroup ||= segment !== tag;
         const score = 2 * Math.log2(rows.length) + Number(linked) * 4
           + Number(item.matches('article, li, tr, [role="listitem"]')) * 5
@@ -419,17 +422,34 @@ _POINT_PICKER_JS = r"""
         if (!best || score > best.score) best = { item, parent, segment, groupClasses, rows, score };
       }
     }
-    if (!best) return null;
-    const { item, parent, segment, groupClasses, rows } = best;
-    const selector = `${buildCss(parent)} > ${segment}`;
-    const xpath = `${xpathSelector(parent)}/${xpathTag(item)}${groupClasses.map(xpathClass).join('')}`;
-    const xpathRows = xpathNodes(xpath);
-    const xpathGroup = xpathRows.length === rows.length && rows.every((row, i) => xpathRows[i] === row) ? xpath : null;
-    const readAll = (field) => rows.map(row => {
-      if (field === ':scope') return row;
-      const matches = row.querySelectorAll(field);
-      return matches.length === 1 ? matches[0] : null;
-    });
+    return best;
+  };
+
+  const matchesExactly = (found, expected) => found.length === expected.length && expected.every((node, i) => node === found[i]);
+  const summarizeMatches = (selector, xpath, nodes, samples = nodes) => ({
+    selector,
+    xpathSelector: xpath && matchesExactly(xpathNodes(xpath), nodes) ? xpath : null,
+    count: nodes.length,
+    samples: samples.slice(0, 3).map(node => sampleOf(node).slice(0, 100)).filter(Boolean),
+    boxes: nodes.map(bounds).filter(box => box.width > 0 && box.height > 0 && box.x < innerWidth
+      && box.y < innerHeight && box.x + box.width > 0 && box.y + box.height > 0).slice(0, 32),
+  });
+
+  const getListSelectors = ({ item, parent, segment, groupClasses }) => [
+    `${buildCss(parent)} > ${segment}`, `${xpathSelector(parent)}/${xpathTag(item)}${groupClasses.map(xpathClass).join('')}`,
+  ];
+
+  const readEach = (rows, field) => rows.map(row => {
+    if (!field) return null;
+    if (field === ':scope') return row;
+    const matches = row.querySelectorAll(field);
+    return matches.length === 1 ? matches[0] : null;
+  });
+
+  const describeCollection = (best) => {
+    const { item, rows } = best;
+    const [selector, xpath] = getListSelectors(best);
+    const readAll = (field) => readEach(rows, field);
     const clickedLink = el.closest('a[href]');
     const links = item.querySelectorAll('a[href]');
     const link = clickedLink && item.contains(clickedLink) ? clickedLink : links.length === 1 ? links[0] : null;
@@ -453,18 +473,34 @@ _POINT_PICKER_JS = r"""
         }
       }
     }
-    return {
-      selector,
-      xpathSelector: xpathGroup,
-      count: rows.length,
-      samples: titles.slice(0, 3).map(node => sampleOf(node).slice(0, 100)).filter(Boolean),
-      boxes: rows.map(bounds).filter(box => box.width > 0 && box.height > 0 && box.x < innerWidth
-        && box.y < innerHeight && box.x + box.width > 0 && box.y + box.height > 0).slice(0, 32),
-      fields
-    };
+    return { ...summarizeMatches(selector, xpath, rows, titles), fields };
+  };
+
+  const discoverMatches = (best) => {
+    if (!best) return [];
+    const { item, rows } = best;
+    const [listCss, listXPath] = getListSelectors(best);
+    const list = summarizeMatches(listCss, listXPath, rows);
+    if (item === el) return [{ kind: 'element', ...list }];
+
+    const groups = [{ kind: 'list', ...list }];
+    const classes = stableClasses(el);
+    const relative = relativeSelector(item, el, (candidate) => readEach(rows, candidate).every(node =>
+      node?.localName === el.localName && node.namespaceURI === el.namespaceURI
+      && (!classes.length || classes.some(cls => node.classList.contains(cls)))));
+    if (relative) {
+      const nodes = readEach(rows, relative);
+      const selector = relative.startsWith(':scope') ? listCss + relative.slice(6) : `${listCss} ${relative}`;
+      const xpath = relativeXPath(item, el, rows, nodes);
+      if (matchesExactly([...document.querySelectorAll(selector)], nodes)) {
+        groups.unshift({ kind: 'element', ...summarizeMatches(selector, xpath ? listXPath + xpath.slice(1) : null, nodes) });
+      }
+    }
+    return groups;
   };
 
   const cssSelector = buildCss(el);
+  const collectionMatch = collection || discover ? findCollection() : null;
   const xpath = xpathSelector(el);
   const rect = el.getBoundingClientRect();
   const a = el.closest('a[href]');
@@ -496,7 +532,8 @@ _POINT_PICKER_JS = r"""
     matchCount: document.querySelectorAll(cssSelector).length,
     text: (el.innerText || el.textContent || '').trim().slice(0, 120),
     href: a ? a.href : '',
-    ...(collection ? { collection: findCollection() } : {}),
+    ...(collection ? { collection: collectionMatch ? describeCollection(collectionMatch) : null } : {}),
+    ...(discover ? { discovery: discoverMatches(collectionMatch) } : {}),
     ...(relativeTo ? { relativeSelector: root ? relativeSelector(root, el) : null,
       relativeXPath: root ? relativeXPath(root, el) : null } : {}),
     ...(includeAttributes && a ? { linkSelector: buildCss(a),
@@ -524,6 +561,7 @@ async def pick_element_at_point(
     page: Page, x: float, y: float, *, include_attributes: bool = False,
     collection: bool = False, relative_to: str | None = None, relative_frame_chain: list[str] | None = None,
     relative_strategy: str = "css",
+    discover: bool = False,
     navigation: list[int | str] | None = None,
 ) -> dict[str, Any] | None:
     """Inspect rendered DOM element at viewport coordinates (x, y) and synthesize a clean selector."""
@@ -545,11 +583,16 @@ async def pick_element_at_point(
         group = result.get("collection")
         if group:
             result["collection"] = {**group, "boxes": [screen_box(box) for box in group["boxes"]]}
+        if "discovery" in result:
+            result["discovery"] = [
+                {**match, "boxes": [screen_box(box) for box in match["boxes"]]} for match in result["discovery"]
+            ]
         return {**result, "frameChain": chain, "boundingBox": screen_box(info["boundingBox"])}
 
     for _ in range(8):
         args = {"x": x, "y": y, "includeAttributes": include_attributes and not navigation,
                 "collection": collection and not navigation,
+                "discover": discover and not navigation,
                 "relativeTo": relative_to if frame_chain == (relative_frame_chain or []) else None,
                 "relativeStrategy": relative_strategy}
         try:
@@ -597,7 +640,8 @@ async def pick_element_at_point(
     if navigation and selection_context:
         frame, args, geometry, chain = selection_context
         info = await frame.evaluate(_POINT_PICKER_JS, {
-            **args, "navigation": navigation, "includeAttributes": include_attributes, "collection": collection,
+            **args, "navigation": navigation, "includeAttributes": include_attributes,
+            "collection": collection, "discover": discover,
         })
         return screen_result(info, geometry, chain) if info else None
     return selected

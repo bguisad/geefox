@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, Literal
 
+from anyio import CancelScope
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -26,6 +27,7 @@ from geefox_actuator.engine.step_context import StepHistory, picker_navigation
 from geefox_actuator.models.events import ActuatorEvent, utc_now_iso
 from geefox_actuator.models.ir import GFlowWorkflow
 from geefox_actuator.protocol import load_node_specs
+from geefox_actuator.server.preview import PreviewStream, VIEWPORT_JS
 from geefox_actuator.server.sessions import LEASE_SECONDS, SessionHub
 
 
@@ -45,12 +47,26 @@ class LocatorTestRequest(BaseModel):
     captureScreenshot: bool = True
 
 
+class PreviewViewport(BaseModel):
+    width: float
+    height: float
+    scrollX: float
+    scrollY: float
+
+
+class DiscoveryTarget(BaseModel):
+    selector: str
+    frameChain: list[str] = Field(default_factory=list)
+
+
 class PickElementRequest(BaseModel):
     pageVersion: str | None = None
+    viewport: PreviewViewport | None = None
     x: float
     y: float
     includeAttributes: bool = False
     collection: bool = False
+    discover: DiscoveryTarget | None = None
     relativeTo: str | None = None
     relativeStrategy: Literal["css", "xpath"] = "css"
     frameChain: list[str] = Field(default_factory=list)
@@ -60,6 +76,11 @@ class PickElementRequest(BaseModel):
 class PickerPreviewRequest(BaseModel):
     workflow: GFlowWorkflow
     nodeId: str
+    captureScreenshot: bool = True
+
+
+class PreviewNavigateRequest(BaseModel):
+    url: str
 
 
 class PreviewInput(BaseModel):
@@ -69,7 +90,10 @@ class PreviewInput(BaseModel):
 
 class PreviewActionRequest(BaseModel):
     pageVersion: str | None = None
-    action: Literal["click", "scroll", "back", "keyboard"]
+    viewport: PreviewViewport | None = None
+    captureScreenshot: bool = True
+    action: Literal["click", "scroll", "back", "forward", "home", "keyboard", "move", "leave", "down", "up", "cancel"]
+    gestureId: str | None = Field(default=None, min_length=1, max_length=64)
     x: float = 0
     y: float = 0
     deltaX: float = 0
@@ -116,6 +140,14 @@ def page_version_check(session: BrowserSession, expected: str | None) -> None:
 
 def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
     hub = SessionHub(artifact_dir=artifact_dir)
+    preview_streams: dict[str, PreviewStream] = {}
+
+    async def verify_viewport(session: BrowserSession, expected: PreviewViewport | None) -> None:
+        if expected is None:
+            return
+        actual = await session.current_page.evaluate(VIEWPORT_JS)
+        if any(abs(actual[key] - value) > 1 for key, value in expected.model_dump().items()):
+            raise HTTPException(409, "网页位置已变化，请等画面更新后重新操作。")
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -232,6 +264,13 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
     async def session_screenshot(session_id: str, live: bool = False) -> dict[str, Any]:
         return await snapshot(session_id, live=live)
 
+    @app.get("/sessions/{session_id}/preview-navigation")
+    async def preview_navigation(session_id: str) -> dict[str, Any]:
+        if session := hub.sessions.get(session_id):
+            with suppress(RuntimeError):
+                return await session.preview_navigation()
+        return {"url": "", "pageVersion": None, "canGoBack": False, "canGoForward": False, "supportsPointerDrag": True}
+
     @app.post("/sessions/{session_id}/recon")
     async def session_recon(session_id: str, req: ReconRequest, sess: BrowserSession = Depends(active_session)) -> dict[str, Any]:
         report = await sess.recon_page(url=req.url, wait_until=req.waitUntil, settle_ms=req.settleMs)
@@ -269,11 +308,17 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
     @app.post("/sessions/{session_id}/pick-element")
     async def session_pick_element(session_id: str, req: PickElementRequest, sess: BrowserSession = Depends(existing_session)) -> dict[str, Any]:
         page_version_check(sess, req.pageVersion)
+        await verify_viewport(sess, req.viewport)
         picked = await sess.pick_element(
             req.x, req.y, include_attributes=req.includeAttributes, collection=req.collection,
             relative_to=req.relativeTo, relative_frame_chain=req.frameChain, relative_strategy=req.relativeStrategy,
-            navigation=req.navigation,
+            navigation=req.navigation, discover=req.discover is not None,
         )
+        page_version_check(sess, req.pageVersion)
+        await verify_viewport(sess, req.viewport)
+        if req.discover and (not picked or picked["cssSelector"] != req.discover.selector
+                             or picked["frameChain"] != req.discover.frameChain):
+            raise HTTPException(409, "选中的元素已变化，请重新点选后再查找。")
         return {"element": picked}
 
     @app.post("/sessions/{session_id}/picker-preview")
@@ -297,17 +342,57 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
                                 timeout=min(navigation.policy.timeoutMs, 35000), referer=referer or None)
             except (ValueError, PlaywrightError) as exc:
                 raise HTTPException(status_code=422, detail=f"无法打开「{navigation.label}」的页面：{str(exc).splitlines()[0]}") from exc
-        return {"url": page.url, "pageVersion": sess.page_version, "screenshotBase64": await sess.capture_viewport_base64(quality=78)}
+        result = {"url": page.url, "pageVersion": sess.page_version}
+        if req.captureScreenshot:
+            result["screenshotBase64"] = await sess.capture_viewport_base64(quality=78)
+        return result
+
+    @app.post("/sessions/{session_id}/preview-navigate")
+    async def preview_navigate(req: PreviewNavigateRequest, sess: BrowserSession = Depends(active_session)) -> dict[str, Any]:
+        target = req.url.strip()
+        if not target.startswith(("http://", "https://", "file://")):
+            raise HTTPException(422, "请输入完整的网页地址。")
+        await sess.cancel_preview_pointer()
+        page = await sess.ensure_started()
+        try:
+            await page.goto(target, wait_until="commit", timeout=15000)
+        except PlaywrightError as exc:
+            raise HTTPException(422, f"无法打开网页：{str(exc).splitlines()[0]}") from exc
+        return {"url": page.url, "pageVersion": sess.page_version}
 
     @app.post("/sessions/{session_id}/preview-action")
-    async def preview_action(session_id: str, req: PreviewActionRequest, sess: BrowserSession = Depends(existing_session)) -> dict[str, Any]:
-        page_version_check(sess, req.pageVersion)
-        sess.browser_revision += 1
-        await sess.perform_preview_action(
-            req.action, req.x, req.y, req.deltaX, req.deltaY,
-            inputs=[(entry.kind, entry.value) for entry in req.inputs],
-        )
-        return {"url": sess.current_page.url, "pageVersion": sess.page_version, "screenshotBase64": await sess.capture_viewport_base64(quality=78)}
+    async def preview_action(session_id: str, req: PreviewActionRequest) -> dict[str, Any]:
+        if req.action in ("down", "up", "cancel") and not req.gestureId:
+            raise HTTPException(422, "鼠标操作缺少手势标识。")
+        async with hub.use(session_id, create=req.action == "home") as sess:
+            if sess is None:
+                raise HTTPException(409, "浏览器现场已回收，请重新打开页面或试跑。")
+            if req.action not in ("up", "cancel"):
+                page_version_check(sess, req.pageVersion)
+            if req.action in ("click", "down"):
+                await verify_viewport(sess, req.viewport)
+                page_version_check(sess, req.pageVersion)
+            if req.action not in ("move", "leave", "cancel"):
+                sess.browser_revision += 1
+            try:
+                await sess.perform_preview_action(
+                    req.action, req.x, req.y, req.deltaX, req.deltaY,
+                    inputs=[(entry.kind, entry.value) for entry in req.inputs],
+                    gesture_id=req.gestureId,
+                )
+            except PlaywrightError as exc:
+                raise HTTPException(422, f"网页操作失败：{str(exc).splitlines()[0]}") from exc
+            try:
+                result = {"url": sess.current_page.url, "pageVersion": sess.page_version}
+            except RuntimeError:
+                if req.action in ("up", "cancel"):
+                    return {"url": "", "pageVersion": None}
+                raise
+            if req.action in ("back", "forward", "home"):
+                result.update(await sess.preview_navigation())
+            if req.captureScreenshot:
+                result["screenshotBase64"] = await sess.capture_viewport_base64(quality=78)
+            return result
 
     @app.post("/sessions/{session_id}/step")
     async def session_run_step(session_id: str, req: StepRunRequest, sess: BrowserSession = Depends(active_session)) -> dict[str, Any]:
@@ -460,6 +545,48 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
                 yield item
 
         return EventSourceResponse(_gen(), ping=5)
+
+    @app.websocket("/ws/preview/{session_id}")
+    async def preview_ws(websocket: WebSocket, session_id: str, mini: bool = False) -> None:
+        await websocket.accept()
+        stream = preview_streams.get(session_id)
+        if stream is None:
+            stream = preview_streams[session_id] = PreviewStream(lambda: hub.sessions.get(session_id))
+        queue = stream.subscribe(interactive=not mini)
+        acknowledged = asyncio.Event()
+
+        async def receive() -> None:
+            while True:
+                if await websocket.receive_text() == "frame.ack":
+                    acknowledged.set()
+
+        async def send() -> None:
+            await websocket.send_json({"type": "ready"})
+            while True:
+                packet = await queue.get()
+                if packet is None:
+                    await websocket.send_json({"type": "empty"})
+                else:
+                    acknowledged.clear()
+                    await websocket.send_bytes(packet)
+                    await asyncio.wait_for(acknowledged.wait(), timeout=6)
+                    if mini:
+                        await asyncio.sleep(1 / 8)
+
+        tasks = [asyncio.create_task(receive()), asyncio.create_task(send())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            # Keep cleanup running when the ASGI connection is cancelled during disconnect.
+            with CancelScope(shield=True):
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                await stream.unsubscribe(queue)
+                if not stream.subscribers:
+                    preview_streams.pop(session_id, None)
+                with suppress(RuntimeError, WebSocketDisconnect, OSError):
+                    await websocket.close()
 
     @app.websocket("/ws/sessions/{session_id}")
     async def session_ws(websocket: WebSocket, session_id: str) -> None:

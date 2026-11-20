@@ -60,6 +60,18 @@ export interface SmartLocator {
 type ElementBounds = { x: number; y: number; width: number; height: number };
 export type PickerSelectorStrategy = "css" | "xpath";
 
+interface BrowserMatchGroup {
+  selector: string;
+  xpathSelector?: string | null;
+  count: number;
+  samples: string[];
+  boxes: ElementBounds[];
+}
+
+export interface BrowserDiscovery extends BrowserMatchGroup {
+  kind: "element" | "list";
+}
+
 export interface BrowserElement {
   cssSelector: string;
   xpathSelector?: string;
@@ -70,14 +82,10 @@ export interface BrowserElement {
   linkXPath?: string;
   linkRelativeSelector?: string | null;
   linkRelativeXPath?: string | null;
-  collection?: {
-    selector: string;
-    xpathSelector?: string | null;
-    count: number;
-    samples: string[];
-    boxes: ElementBounds[];
+  collection?: BrowserMatchGroup & {
     fields: { titleSelector: string; linkSelector: string; titleXPath?: string | null; linkXPath?: string | null } | null;
   } | null;
+  discovery?: BrowserDiscovery[];
   frameChain?: string[];
   tag: string;
   text: string;

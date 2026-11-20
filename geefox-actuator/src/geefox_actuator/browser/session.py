@@ -11,12 +11,14 @@ import io
 import json
 import mimetypes
 import re
+import time
 import uuid
 from collections import deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
-from playwright.async_api import BrowserContext, Page, Response, TimeoutError as PlaywrightTimeout
+from playwright.async_api import BrowserContext, Error as PlaywrightError, Page, Response
 
 from geefox_actuator.browser.dom_distiller import distill_live_dom, pick_element_at_point
 from geefox_actuator.browser.locator import test_and_highlight_locator
@@ -127,6 +129,14 @@ class NetworkTapBuffer:
         return [e["body"] for e in self.entries]
 
 
+@dataclass
+class PreviewPress:
+    gesture_id: str
+    page: Page
+    version: str
+    point: tuple[float, float]
+
+
 class BrowserSession:
     """Stateful Playwright BrowserContext + Page stack + Recon/NetworkTap manager.
 
@@ -156,6 +166,8 @@ class BrowserSession:
         self._started = False
         self.execution_lock = asyncio.Lock()
         self.browser_revision = 0
+        self._preview_popup: tuple[Page, str, float] | None = None
+        self._preview_press: PreviewPress | None = None
 
     async def ensure_started(self, **context_opts: Any) -> Page:
         if self._started and self.context:
@@ -198,7 +210,25 @@ class BrowserSession:
 
     @property
     def page_version(self) -> str:
-        return f"{self.generation}:{getattr(self.current_page, '_geefox_document_version', '')}"
+        return self.page_version_for(self.current_page)
+
+    def page_version_for(self, page: Page) -> str:
+        return f"{self.generation}:{getattr(page, '_geefox_document_version', '')}"
+
+    async def preview_navigation(self) -> dict[str, Any]:
+        page = self.current_page
+        state = {"url": page.url, "pageVersion": self.page_version_for(page),
+                 "canGoBack": None, "canGoForward": None, "supportsPointerDrag": True}
+        with suppress(PlaywrightError, TimeoutError):
+            cdp = await asyncio.wait_for(page.context.new_cdp_session(page), timeout=1)
+            try:
+                history = await asyncio.wait_for(cdp.send("Page.getNavigationHistory"), timeout=1)
+                index = history["currentIndex"]
+                state.update(canGoBack=index > 0 or len(self._page_stack) > 1,
+                             canGoForward=index < len(history["entries"]) - 1)
+            finally:
+                await asyncio.wait_for(cdp.detach(), timeout=1)
+        return state
 
     async def close_pages(self, pages: set[Page] | None = None) -> None:
         targets = self._owned_pages.copy() if pages is None else pages
@@ -249,6 +279,15 @@ class BrowserSession:
 
         page.on("framenavigated", _on_navigation)
 
+        def on_popup(popup: Page) -> None:
+            armed = self._preview_popup
+            if armed and armed[:2] == (page, self.page_version_for(page)) and time.monotonic() <= armed[2]:
+                if not popup.is_closed() and not self._preview_sources and not page.is_closed() and self.current_page is page:
+                    self._preview_popup = None
+                    self.push_page(popup)
+
+        page.on("popup", on_popup)
+
         async def _on_response(resp: Response) -> None:
             try:
                 req = resp.request
@@ -298,25 +337,27 @@ class BrowserSession:
 
     async def capture_viewport_base64(self, quality: int = 72) -> str | None:
         try:
-            return await self._capture_page(self.current_page, quality, live=False)
+            data = await self.capture_page(self.current_page, quality, live=False)
+            return base64.b64encode(data).decode("ascii") if data else None
         except RuntimeError:
             return None
 
     @staticmethod
-    async def _capture_page(page: Page, quality: int, *, live: bool) -> str | None:
+    async def capture_page(page: Page, quality: int, *, live: bool) -> bytes | None:
         try:
-            raw = await page.screenshot(
+            return await page.screenshot(
                 type="jpeg", quality=quality, animations="allow" if live else "disabled",
                 scale="css", timeout=2600 if live else 5000,
             )
-            return base64.b64encode(raw).decode("ascii")
         except Exception:
             return None
 
     def share_preview_with(self, worker: BrowserSession) -> None:
         worker._preview_sources = self._preview_sources
 
-    def start_preview(self, run_id: str) -> None:
+    async def start_preview(self, run_id: str) -> None:
+        await self.cancel_preview_pointer()
+        self._preview_popup = None
         self._preview_sources[run_id] = self
 
     def mark_preview_source(self, run_id: str) -> None:
@@ -326,15 +367,21 @@ class BrowserSession:
     def clear_preview_source(self, run_id: str) -> None:
         self._preview_sources.pop(run_id, None)
 
-    async def live_preview(self) -> dict[str, Any]:
+    def preview_page(self) -> tuple[BrowserSession, Page] | None:
         active = list(reversed(self._preview_sources.values()))
         for source in [*active, self]:
             try:
-                page = source.current_page
+                return source, source.current_page
             except RuntimeError:
                 continue
-            frame = await self._capture_page(page, 50, live=True)
-            return {"sessionId": self.session_id, "url": page.url, "screenshotBase64": frame}
+        return None
+
+    async def live_preview(self) -> dict[str, Any]:
+        if target := self.preview_page():
+            _, page = target
+            frame = await self.capture_page(page, 50, live=True)
+            return {"sessionId": self.session_id, "url": page.url,
+                    "screenshotBase64": base64.b64encode(frame).decode("ascii") if frame else None}
         return {"sessionId": self.session_id, "url": "", "screenshotBase64": None}
 
     async def recon_page(
@@ -346,6 +393,7 @@ class BrowserSession:
         """Navigate (if url provided) using real Chromium, wait for hydration, and distill live DOM + APIs."""
         page = await self.ensure_started()
         if url:
+            await self.cancel_preview_pointer()
             self.recent_api_log.clear()
             target_url = url if url.startswith(("http://", "https://", "file://")) else f"https://{url}"
             await page.goto(target_url, wait_until=wait_until, timeout=35000)  # type: ignore[arg-type]
@@ -400,61 +448,108 @@ class BrowserSession:
         self, x: float, y: float, *, include_attributes: bool = False,
         collection: bool = False, relative_to: str | None = None, relative_frame_chain: list[str] | None = None,
         relative_strategy: str = "css",
+        discover: bool = False,
         navigation: list[int | str] | None = None,
     ) -> dict[str, Any] | None:
         page = await self.ensure_started()
         return await pick_element_at_point(
             page, x, y, include_attributes=include_attributes, collection=collection,
             relative_to=relative_to, relative_frame_chain=relative_frame_chain, relative_strategy=relative_strategy,
-            navigation=navigation,
+            navigation=navigation, discover=discover,
         )
 
     async def perform_preview_action(
         self, action: str, x: float, y: float, dx: float, dy: float, *,
         inputs: list[tuple[Literal["key", "text"], str]] | None = None,
+        gesture_id: str | None = None,
     ) -> None:
+        press = self._preview_press
+        if action in ("up", "cancel"):
+            if press and press.gesture_id == gesture_id:
+                if action == "up" and not press.page.is_closed() and self.current_page is press.page \
+                        and self.page_version_for(press.page) == press.version:
+                    await self._finish_preview_pointer((x, y))
+                else:
+                    await self.cancel_preview_pointer()
+            return
         page = await self.ensure_started()
-        if action == "back":
-            if len(self._page_stack) > 1:
-                await self.pop_page()
+        if action == "move":
+            if press:
+                if press.gesture_id == gesture_id and press.page is page and press.version == self.page_version_for(page):
+                    await page.mouse.move(x, y)
+                    press.point = x, y
+            elif not gesture_id:
+                await page.mouse.move(x, y)
+            return
+        if action == "leave":
+            if not press:
+                await page.mouse.move(-1, -1)
+            return
+        if action == "down" and gesture_id:
+            await self.cancel_preview_pointer()
+            version = self.page_version_for(page)
+            await page.mouse.move(x, y)
+            self._preview_popup = (page, version, time.monotonic() + 1)
+            self._preview_press = PreviewPress(gesture_id, page, version, (x, y))
+            try:
+                await page.mouse.down()
+            except PlaywrightError:
+                await self.cancel_preview_pointer()
+                raise
+            return
+        if action in ("back", "forward", "home"):
+            await self.cancel_preview_pointer()
+            self._preview_popup = None
+            if action == "home":
+                if page.url != "about:blank":
+                    await page.goto("about:blank", wait_until="commit", timeout=8000)
+            elif action == "forward":
+                await page.go_forward(wait_until="commit", timeout=8000)
             else:
-                await page.go_back(wait_until="domcontentloaded", timeout=8000)
+                version = self.page_version_for(page)
+                await page.go_back(wait_until="commit", timeout=8000)
+                if len(self._page_stack) > 1 and self.page_version_for(page) == version:
+                    await self.pop_page()
             return
         if action == "scroll":
-            await page.mouse.move(x, y)
+            if not press:
+                await page.mouse.move(x, y)
             await page.mouse.wheel(dx, dy)
-            await asyncio.sleep(0.12)
+            return
+        if action == "keyboard":
+            for kind, value in inputs or []:
+                if kind == "key":
+                    if value.split("+")[-1] in ("Enter", "Space"):
+                        self._preview_popup = (page, self.page_version_for(page), time.monotonic() + 1)
+                    await page.keyboard.press(value)
+                else:
+                    await page.keyboard.insert_text(value)
+        elif action == "click":
+            await self.cancel_preview_pointer()
+            self._preview_popup = (page, self.page_version_for(page), time.monotonic() + 1)
+            await page.mouse.click(x, y)
+
+    async def _finish_preview_pointer(self, point: tuple[float, float] | None) -> None:
+        press, self._preview_press = self._preview_press, None
+        if not press or press.page.is_closed():
             return
 
-        popups: list[Page] = []
-        def listener(popup: Page) -> None:
-            popups.append(popup)
-
-        parent = page
-        parent.on("popup", listener)
+        page = press.page
         try:
-            if action == "keyboard":
-                for kind, value in inputs or []:
-                    if kind == "key":
-                        await page.keyboard.press(value)
-                    else:
-                        await page.keyboard.insert_text(value)
-                if any(kind == "key" and value.endswith("Enter") for kind, value in inputs or []):
-                    await asyncio.sleep(0.18)
-            else:
-                await page.mouse.click(x, y)
-                await asyncio.sleep(0.18)
-            popup = next((child for child in popups if not child.is_closed()), None)
-            if popup:
-                page = popup
-                self.push_page(page)
-            await self.close_pages({child for child in popups if child is not popup})
-            try:
-                await page.wait_for_load_state("domcontentloaded", timeout=2000)
-            except PlaywrightTimeout:
-                pass
+            target = point if point is not None else (-1, -1)
+            if target != press.point:
+                await page.mouse.move(*target)
+            if point is not None:
+                self._preview_popup = (page, press.version, time.monotonic() + 1)
         finally:
-            parent.remove_listener("popup", listener)
+            if not page.is_closed():
+                await page.mouse.up()
+
+    async def cancel_preview_pointer(self) -> None:
+        if self._preview_press:
+            self._preview_popup = None
+            with suppress(PlaywrightError):
+                await self._finish_preview_pointer(None)
 
     async def close(self) -> None:
         if self.context and self.provider.owns_context(self.context):
