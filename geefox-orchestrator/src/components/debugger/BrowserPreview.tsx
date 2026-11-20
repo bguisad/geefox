@@ -8,9 +8,12 @@ import { useWorkflowStore, type ElementPickerOptions } from "@/store/useWorkflow
 interface Size { width: number; height: number }
 interface Point { x: number; y: number }
 type ElementStep = "parent" | number;
+type PickChoice = "element" | "collection";
+type PickConfirmation = { choice: PickChoice; phase: "success" | "return"; message: string };
 
 const SELECTION_LABEL_HEIGHT = 20;
 const SELECTION_LABEL_GAP = 4;
+const PICK_CONFIRMATION_MS = 650;
 
 function getSelectionLabelPosition(box: BrowserElement["boundingBox"], scale: number, source: Size) {
   const frameWidth = source.width * scale;
@@ -61,6 +64,8 @@ export function BrowserPreview() {
 
   const [url, setUrl] = useState("");
   const [opening, setOpening] = useState(false);
+  const [preparingPicker, setPreparingPicker] = useState(false);
+  const [appliedSelection, setAppliedSelection] = useState<PickConfirmation | null>(null);
   const [error, setError] = useState("");
   const [hoverEnabled, setHoverEnabled] = useState(true);
   const [hovered, setHovered] = useState<BrowserElement | null>(null);
@@ -81,7 +86,7 @@ export function BrowserPreview() {
 
   const hasPicture = Boolean(frame && pageUrl && pageUrl !== "about:blank");
   const inspectEnabled = hoverEnabled || pickerActive;
-  const canInspect = hasPicture && inspectEnabled && serverOnline && !busy;
+  const canInspect = hasPicture && inspectEnabled && serverOnline && !busy && !preparingPicker;
   const element = canInspect ? pinned ?? hovered : null;
   const selector = element ? [...(element.frameChain ?? []), element.cssSelector].join(" › ") : "";
   const scale = sourceSize.width && sourceSize.height
@@ -90,6 +95,46 @@ export function BrowserPreview() {
   useEffect(() => {
     setUrl(pageUrl && pageUrl !== "about:blank" ? pageUrl : "");
   }, [pageUrl]);
+
+  useEffect(() => {
+    if (pickerActive) setAppliedSelection(null);
+  }, [pickerActive, pickerOptions]);
+
+  useEffect(() => {
+    if (appliedSelection?.phase !== "success") return;
+    const timer = window.setTimeout(() => setAppliedSelection({ ...appliedSelection, phase: "return" }), PICK_CONFIRMATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [appliedSelection]);
+
+  useEffect(() => {
+    if (!pickerActive || hasPicture || !serverOnline || busy || !pickerOptions?.nodeId) return;
+    const controller = new AbortController();
+    setPreparingPicker(true);
+    setError("");
+    void (async () => {
+      try {
+        const state = useWorkflowStore.getState();
+        const response = await fetch(`/api/actuator/sessions/${sessionId}/picker-preview`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ workflow: state.workflow, nodeId: pickerOptions.nodeId }),
+          signal: controller.signal,
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "无法打开上游页面，请手动输入网址。");
+        if (!data.screenshotBase64 || !data.url || data.url === "about:blank") throw new Error("上游节点未打开可点选的页面。");
+        if (!controller.signal.aborted) state.setLiveViewport(data.screenshotBase64, data.url);
+      } catch (cause) {
+        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "无法打开上游页面。");
+      } finally {
+        if (!controller.signal.aborted) setPreparingPicker(false);
+      }
+    })();
+    return () => {
+      controller.abort();
+      setPreparingPicker(false);
+    };
+  }, [pickerActive, pickerOptions, hasPicture, serverOnline, sessionId, busy]);
 
   useEffect(() => {
     if (!stageRef.current) return;
@@ -116,6 +161,7 @@ export function BrowserPreview() {
     setSelection(null);
     setNavigating(false);
     setCopied("");
+    setAppliedSelection(null);
     return () => {
       cancelHover();
       clickRequest.current?.abort();
@@ -164,6 +210,7 @@ export function BrowserPreview() {
     if (!inspectEnabled) { await performAction({ action: "click", ...point }); return; }
     if (!canInspect) return;
     cancelHover();
+    setAppliedSelection(null);
     const request = new AbortController();
     clickRequest.current = request;
     setError("");
@@ -212,13 +259,23 @@ export function BrowserPreview() {
     }
   };
 
-  const useSelection = () => {
-    if (!pinned || navigating) return;
+  const useSelection = (choice: PickChoice) => {
+    if (!pinned || navigating || appliedSelection) return;
     const picker = useWorkflowStore.getState().onElementPicked;
     if (!picker) return;
-    const message = picker(pinned);
+    const message = picker(pinned, choice);
     if (message) setError(message);
-    else { setHoverEnabled(true); cancelElementPicker(); }
+    else {
+      setError("");
+      setAppliedSelection({
+        choice,
+        phase: "success",
+        message: choice === "collection" && pinned.collection
+          ? `已将 ${pinned.collection.count} 个列表项填入节点` : "已将元素选择器填入节点",
+      });
+      setHoverEnabled(true);
+      cancelElementPicker();
+    }
   };
 
   const performAction = async (action: { action: "click" | "scroll" | "back"; x?: number; y?: number; deltaX?: number; deltaY?: number }) => {
@@ -257,7 +314,7 @@ export function BrowserPreview() {
   const loadPreview = async (navigate: boolean) => {
     const state = useWorkflowStore.getState();
     const address = url.trim();
-    if (state.isRunning || state.agentStreaming || !state.actuatorOnline || (navigate && !address)) return;
+    if (preparingPicker || state.isRunning || state.agentStreaming || !state.actuatorOnline || (navigate && !address)) return;
     const target = /^[a-z][a-z0-9+.-]*:/i.test(address) ? address : `https://${address}`;
     state.setIsRunning(true);
     setOpening(true);
@@ -303,6 +360,8 @@ export function BrowserPreview() {
   const elementSize = box ? `${Math.round(box.width)} × ${Math.round(box.height)} px` : "";
   const labelPosition = box ? getSelectionLabelPosition(box, scale, sourceSize) : null;
   const attributes = pinned?.attributes ?? [];
+  const group = (pickerActive || appliedSelection) && element === pinned ? pinned?.collection : null;
+  const returnToFlow = () => useWorkflowStore.getState().setCenterView("flow");
   const clearSelection = () => {
     clickRequest.current?.abort();
     clickRequest.current = null;
@@ -310,6 +369,24 @@ export function BrowserPreview() {
     setSelection(null);
     setPinned(null);
     setHovered(null);
+    setAppliedSelection(null);
+  };
+  const selectionButton = (choice: PickChoice, label: string) => {
+    if (appliedSelection && appliedSelection.choice !== choice) return null;
+    const phase = appliedSelection?.phase;
+    const primary = phase === "return" || (!phase && (!group || choice === "collection"));
+    return <StudioButton className={`studio-button preview-pick-button${primary ? " primary-button" : ""}`}
+      data-phase={phase} disabled={navigating} aria-disabled={phase === "success" || undefined}
+      onClick={() => {
+        if (phase === "return") returnToFlow();
+        else if (!phase) useSelection(choice);
+      }}>
+      <span key={phase ?? "pick"}>
+        {phase === "success" ? <><Check size={15} aria-hidden="true" /> 选取成功</>
+          : phase === "return" ? <><ArrowLeft size={15} aria-hidden="true" /> 回到流程画布</>
+            : label}
+      </span>
+    </StudioButton>;
   };
 
   return (
@@ -325,7 +402,7 @@ export function BrowserPreview() {
             onChange={(event) => setUrl(event.target.value)} inputMode="url" autoCapitalize="none" spellCheck={false} />
         </label>
         <StudioButton type="submit" className="studio-button preview-go" aria-label="打开网页"
-          disabled={busy || !serverOnline || !url.trim()}>
+          disabled={busy || preparingPicker || !serverOnline || !url.trim()}>
           {opening ? <Loader2 size={15} className="animate-spin" /> : <ArrowRight size={15} />}
           <span>打开</span>
         </StudioButton>
@@ -340,9 +417,14 @@ export function BrowserPreview() {
       </form>
       {error && <div role="alert" className="preview-alert text-rose-300">{error}</div>}
       {pickerActive && <div className="preview-picker-note">
-        <Crosshair size={14} /><span>{pickerOptions?.label || "点选网页元素，确认后填回节点"}</span>
-        <StudioButton type="button" onClick={cancelElementPicker}>取消</StudioButton>
+        {preparingPicker ? <Loader2 size={14} className="animate-spin" /> : <Crosshair size={14} />}
+        <span role="status">{preparingPicker ? "正在打开上游页面"
+          : pickerOptions?.label || "点选网页元素，确认后填回节点"}</span>
+        <StudioButton type="button" className="studio-button" onClick={returnToFlow}>
+          取消点选
+        </StudioButton>
       </div>}
+      <span className="sr-only" role="status">{appliedSelection?.message}</span>
       <div className="preview-content">
       <div className="preview-stage" ref={stageRef}>
         {hasPicture ? (
@@ -356,6 +438,10 @@ export function BrowserPreview() {
               onLoad={(event) => setSourceSize({
                 width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight,
               })} />
+            {group?.boxes?.map((bounds, index) => (
+              <div key={index} className="preview-collection-highlight" aria-hidden="true"
+                style={{ left: bounds.x * scale, top: bounds.y * scale, width: bounds.width * scale, height: bounds.height * scale }} />
+            ))}
             {element && box && sourceSize.width > 0 && (
               <>
                 <div className="preview-highlight" aria-hidden="true"
@@ -368,8 +454,8 @@ export function BrowserPreview() {
         ) : (
           <div className="preview-empty">
             <span className="node-symbol"><Monitor size={26} /></span>
-            <strong>{serverOnline ? "打开网页开始预览" : "Actuator 未连接"}</strong>
-            {serverOnline && <p>输入网址，或运行当前工作流。</p>}
+            <strong>{preparingPicker ? "正在载入点选页面" : serverOnline ? "打开网页开始预览" : "Actuator 未连接"}</strong>
+            {serverOnline && !preparingPicker && <p>输入网址，或运行当前工作流。</p>}
           </div>
         )}
       </div>
@@ -385,6 +471,11 @@ export function BrowserPreview() {
                 onClick={clearSelection}><X size={14} /></StudioButton>
             </div>
             <div className="preview-attributes-body">
+              {group && <section className="preview-collection" aria-label="同类列表项">
+                <h3>发现 {group.count} 个同类列表项</h3>
+                <code data-tooltip={group.selector}>{group.selector}</code>
+                {!!group.samples?.length && <ul>{group.samples.map((sample, index) => <li key={index}>{sample}</li>)}</ul>}
+              </section>}
               <section className="preview-element-summary" aria-label="选中元素概览">
                 <div className="preview-summary-heading">
                   <h3>CSS 选择器</h3>
@@ -437,9 +528,9 @@ export function BrowserPreview() {
                 </div>
               )}
             </div>
-            {pickerActive && <div className="preview-selection-actions">
-              <StudioButton className="studio-button primary-button" disabled={navigating}
-                onClick={useSelection}>使用此元素</StudioButton>
+            {(pickerActive || appliedSelection) && <div className="preview-selection-actions">
+              {group && selectionButton("collection", `选取 ${group.count} 个同类项`)}
+              {selectionButton("element", group ? "只使用当前元素" : "使用此元素")}
             </div>}
           </aside>
         )}

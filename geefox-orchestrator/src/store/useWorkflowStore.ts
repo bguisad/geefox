@@ -14,7 +14,8 @@ import { layoutGFlowNodes } from "@/engine/autoLayout";
 import { createWorkflow, restoreDraft } from "@/engine/workflowDrafts";
 
 export type NodeExecStatus = "idle" | "running" | "success" | "error" | "skipped";
-export type ElementPickerOptions = { label?: string; collection?: boolean; relativeTo?: string; frameChain?: string[] };
+export type ElementPickerOptions = { label?: string; collection?: boolean; relativeTo?: string; frameChain?: string[]; nodeId?: string };
+type ApplyPickedElement = (element: BrowserElement, choice: "element" | "collection") => string | void;
 export type NodeConnection = { sourceId: string; handle?: string } | { targetId: string; handle?: string };
 
 interface WorkflowState {
@@ -53,7 +54,7 @@ interface WorkflowState {
   livePageUrl: string;
   elementPickerActive: boolean;
   elementPickerOptions: ElementPickerOptions | null;
-  onElementPicked: ((element: BrowserElement) => string | void) | null;
+  onElementPicked: ApplyPickedElement | null;
 
   // Actions
   setSelectedNodeId: (id: string | null, inspect?: boolean) => void;
@@ -104,7 +105,7 @@ interface WorkflowState {
   applyRunResult: (res: RunReceipt, runSource?: GFlowWorkflow, fromAgent?: boolean) => void;
   recordStepTraces: (traces: StepTrace[]) => void;
   setLiveViewport: (frameBase64: string | null, url?: string) => void;
-  startElementPicker: (cb: (element: BrowserElement) => string | void, options?: ElementPickerOptions) => void;
+  startElementPicker: (cb: ApplyPickedElement, options?: ElementPickerOptions) => void;
   cancelElementPicker: () => void;
 }
 
@@ -768,13 +769,13 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
     })),
 
   startElementPicker: (cb, options = {}) =>
-    set({
+    set((state) => ({
       elementPickerActive: true,
-      elementPickerOptions: options,
+      elementPickerOptions: { ...options, nodeId: options.nodeId ?? state.selectedNodeId ?? undefined },
       centerView: "browser",
       bottomDockOpen: false,
       onElementPicked: cb,
-    }),
+    })),
 
   cancelElementPicker: () =>
     set({

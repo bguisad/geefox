@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { CATEGORY_MAP, GFlowNode, NODE_LIBRARY_MAP, NODE_SPEC_MAP, NodeParamSpec, nodeDisplayName, type StepTrace } from "@/protocol/types";
+import { CATEGORY_MAP, GFlowNode, NODE_LIBRARY_MAP, NODE_SPEC_MAP, NodeParamSpec, nodeDisplayName, type StepTrace, type StructuredFieldSpec } from "@/protocol/types";
 import { computeReachableScopeGroups, inferNodeOutputSchema, ScopeGroup } from "@/engine/scopeAnalyzer";
 import { useWorkflowStore } from "@/store/useWorkflowStore";
 import { DatasetInspector } from "@/components/debugger/DatasetInspector";
@@ -505,6 +505,24 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
 
   const currentPreview = fieldPreview?.config === node.config ? fieldPreview : null;
   const isListExtraction = (node.config.mode ?? "list") === "list";
+  const pickListItems = () => useWorkflowStore.getState().startElementPicker((element, choice) => {
+    const group = choice === "collection" ? element.collection : null;
+    const current = useWorkflowStore.getState().workflow.nodes.find(({ id }) => id === node.id)?.config;
+    if (!current) return "找不到要填回的节点。";
+    const fields = current.fields;
+    const defaults = NODE_SPEC_MAP["extract.structured"].defaultConfig.fields;
+    const canFillFields = !Array.isArray(fields) || !fields.length || JSON.stringify(fields) === JSON.stringify(defaults);
+    const suggestedFields: StructuredFieldSpec[] | undefined = canFillFields && group?.fields ? [
+      { name: "title", selector: group.fields.titleSelector, type: "string", source: "innerText", strategy: "css", transforms: ["trim"] },
+      { name: "url", selector: group.fields.linkSelector, type: "url", source: "resolvedUrl", strategy: "css", attribute: "href", transforms: ["trim"] },
+    ] : undefined;
+    updateNodeConfig(node.id, {
+      containerLocator: { strategy: "css", selector: group?.selector ?? element.cssSelector,
+        frameChain: element.frameChain ?? [], nth: group ? "all" : "first" },
+      ...(suggestedFields ? { fields: suggestedFields } : {}),
+    });
+  }, { collection: true, nodeId: node.id, label: "点选一条列表项，自动查找同类项" });
+
   const showFields = async () => {
     const state = useWorkflowStore.getState();
     if (state.isRunning || state.agentStreaming) return;
@@ -554,6 +572,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
           value={node.config?.[p.key]}
           onChange={(loc) => updateNodeConfig(node.id, { [p.key]: loc })}
           scopeGroups={scopeGroups}
+          onPick={node.type === "extract.structured" && p.key === "containerLocator" && isListExtraction ? pickListItems : undefined}
         />
       );
     }
@@ -565,12 +584,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
             fields={node.config?.[p.key] || []}
             onChange={(fields) => updateNodeConfig(node.id, { [p.key]: fields })}
             collection={isListExtraction ? node.config.containerLocator : null}
-            onPickCollection={isListExtraction ? () => useWorkflowStore.getState().startElementPicker((element) => {
-              if (!element.collection) return "没有找到重复列表项，请点选另一条卡片，或手动填写列表定位器。";
-              updateNodeConfig(node.id, { containerLocator: {
-                strategy: "css", selector: element.collection.selector, frameChain: element.frameChain, nth: "all",
-              } });
-            }, { collection: true, label: "点选一条列表项，自动寻找同组卡片" }) : undefined}
+            onPickCollection={isListExtraction ? pickListItems : undefined}
             onAddPicked={(field) => {
               const latest = useWorkflowStore.getState().workflow.nodes.find((entry) => entry.id === node.id)?.config[p.key];
               const rows = Array.isArray(latest) ? latest : [];

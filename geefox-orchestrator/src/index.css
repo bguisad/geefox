@@ -305,10 +305,18 @@ code, kbd { font-family: var(--font-mono); }
 .diagnostic-popover[data-open="true"] { opacity: 1; visibility: visible; transform: translateY(0); transition-delay: 0s; }
 .diagnostic-popover ul { margin-top: 8px; max-height: 220px; overflow: auto; display: grid; gap: 5px; }
 .diagnostic-popover button { text-align: left; padding: 3px 0; }
+.workspace-notices {
+  position: absolute; z-index: 32; top: calc(var(--panel-gap) + 4px);
+  inset-inline: var(--panel-gap) calc(var(--panel-gap) + var(--agent-inset));
+  display: grid; justify-items: center; gap: 6px; pointer-events: none;
+}
+.studio-workspace[data-view="browser"] .workspace-notices {
+  top: auto; bottom: calc(var(--controls-bottom) + 46px); justify-items: start;
+}
 .run-feedback {
-  position: absolute; z-index: 28; left: var(--panel-gap); bottom: calc(var(--controls-bottom) + 46px);
-  display: flex; align-items: center; gap: 10px; max-width: min(420px, calc(100% - 24px)); padding: 8px 9px 8px 10px;
+  display: flex; align-items: center; gap: 10px; max-width: min(420px, 100%); padding: 8px 9px 8px 10px;
   border: 1px solid var(--line-strong); border-radius: 11px; box-shadow: var(--shadow-sm);
+  pointer-events: auto;
 }
 .run-feedback-icon {
   width: 29px; height: 29px; flex: 0 0 auto; display: grid; place-items: center;
@@ -826,7 +834,8 @@ body[data-theme="dark"] .canvas-minimap canvas { background: var(--surface-inset
 .preview-inspect[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); }
 .preview-alert, .preview-picker-note { display: flex; align-items: center; gap: 8px; flex-shrink: 0; padding: 7px 10px; border-bottom: 1px solid var(--line); font-size: 12px; overflow-wrap: anywhere; }
 .preview-picker-note { color: var(--accent-ink); background: var(--accent-soft); }
-.preview-picker-note button { margin-left: auto; text-decoration: underline; text-underline-offset: 3px; }
+.preview-picker-note > svg, .preview-picker-note button { flex-shrink: 0; }
+.preview-picker-note button { margin-left: auto; min-height: 25px; }
 .preview-content { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .preview-stage {
   position: relative;
@@ -855,6 +864,7 @@ body[data-theme="dark"] .canvas-minimap canvas { background: var(--surface-inset
   outline-offset: 1px;
   background: transparent;
 }
+.preview-collection-highlight { position: absolute; pointer-events: none; outline: 1px dashed var(--accent); outline-offset: -1px; border-radius: 3px; }
 .preview-selection-label {
   position: absolute;
   pointer-events: none;
@@ -930,8 +940,29 @@ body[data-theme="dark"] .canvas-minimap canvas { background: var(--surface-inset
 .preview-child:hover { background: var(--accent-soft); }
 .preview-child code { min-width: 0; overflow-wrap: anywhere; }
 .preview-child span { color: var(--muted); }
-.preview-selection-actions { flex-shrink: 0; padding: 8px; border-top: 1px solid var(--line); }
+.preview-collection { display: grid; gap: 5px; padding: 8px; background: var(--accent-soft); color: var(--accent-ink); }
+.preview-collection h3 { font-size: 12px; font-weight: 650; }
+.preview-collection code, .preview-collection li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.preview-collection ul { list-style: disc inside; color: var(--fg); }
+.preview-selection-actions { flex-shrink: 0; display: grid; gap: 5px; padding: 8px; border-top: 1px solid var(--line); }
 .preview-selection-actions button { width: 100%; }
+.preview-pick-button > span { display: inline-flex; align-items: center; gap: 6px; }
+.preview-pick-button[data-phase="success"] {
+  border-color: color-mix(in srgb, var(--success) 40%, var(--line));
+  background: var(--success-bg); color: var(--success); cursor: default;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .preview-pick-button[data-phase] > span { animation: preview-pick-label-in .2s ease-out both; }
+  .preview-pick-button[data-phase="success"] svg { animation: preview-pick-check .32s cubic-bezier(.2, .8, .3, 1.35) both; }
+}
+@keyframes preview-pick-label-in {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes preview-pick-check {
+  from { transform: scale(.55); }
+  to { transform: scale(1); }
+}
 .preview-attribute-list > div {
   display: grid;
   grid-template-columns: minmax(68px, .75fr) minmax(0, 2fr);
@@ -1004,7 +1035,19 @@ body[data-theme="dark"] .canvas-minimap canvas { background: var(--surface-inset
 .trace-inspector { min-width: 0; overflow: auto; border-left: 1px solid var(--line); padding: 10px 12px; display: grid; align-content: start; justify-items: stretch; gap: 8px; font-size: 12px; }
 .trace-inspector > button { justify-self: start; }
 .trace-values { display: grid; gap: 6px; color: var(--fg); }
-.trace-values img { margin-top: 7px; max-height: 260px; border-radius: 6px; }
+.trace-screenshot {
+  position: relative; max-width: 100%; padding: 0; overflow: hidden;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--surface-inset); cursor: zoom-in;
+}
+.trace-screenshot img { display: block; max-width: 100%; max-height: 260px; object-fit: contain; }
+.trace-screenshot-zoom {
+  position: absolute; right: 6px; bottom: 6px; width: 25px; height: 25px; display: grid; place-items: center;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--fg);
+}
+.trace-screenshot-close.studio-icon-button {
+  position: absolute; top: 16px; right: 16px; width: 36px; height: 36px;
+  background: var(--surface); color: var(--fg); box-shadow: var(--shadow-sm);
+}
 .trace-values pre, .dataset-record pre { max-height: 240px; overflow: auto; padding: 6px 8px; margin-top: 4px; background: var(--surface-inset); border-radius: 6px; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .trace-replay { border: 1px solid var(--success); border-radius: 8px; padding: 8px; color: var(--success); display: grid; gap: 5px; }
 .dataset-body { overflow: auto; padding: 8px; display: grid; gap: 10px; }
@@ -1161,6 +1204,7 @@ body[data-theme="dark"] .canvas-minimap canvas { background: var(--surface-inset
   .canvas-view-tab { padding-inline: 7px; }
 }
 @media (max-width: 740px) {
+  .workspace-notices { inset-inline: var(--panel-gap); }
   .workflow-files > button > span { display: none; }
   .header-actions { gap: 3px; }
   .header-actions .studio-button { padding-inline: 7px; }

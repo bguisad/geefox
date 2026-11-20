@@ -91,6 +91,15 @@ class _MockTargetSiteHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if parsed.path == "/picker-list":
+            rows = "".join(
+                f'<li class="story {"odd" if index % 2 else "even"}"><a class="headline {"tagged" if index % 2 else "plain"}" '
+                f'href="/detail/hot-{index}"><span class="rank">{index}</span><span class="story-title">Headline {index}</span></a></li>'
+                for index in range(1, 5)
+            )
+            self._send_html(f'<ul id="headlines">{rows}<li class="more"><a href="/list">More stories</a></li></ul>')
+            return
+
         if parsed.path.startswith("/detail/"):
             slug = parsed.path.split("/")[-1]
             body = LONG_ARTICLE_BODY if slug == "long" else f"Full content body for {slug}."
@@ -722,6 +731,61 @@ async def test_extended_playwright_nodes_and_actionability(target_base_url: str,
     }
     assert outputs["failed_assert"] == {"matched": False}
     assert result.traces[-1].status == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_picker_opens_nearest_navigation_and_selects_repeated_links(target_base_url: str, tmp_path: Path):
+    workflow = {"id": "picker", "nodes": [
+        {"id": "old", "slug": "old", "type": "page.navigate", "label": "Old page",
+         "config": {"url": f"{target_base_url}/detail/old"}},
+        {"id": "wanted", "slug": "wanted", "type": "page.navigate", "label": "Headlines",
+         "config": {"url": "{{ $input.address }}"}},
+        {"id": "other", "slug": "other", "type": "page.navigate", "label": "Unrelated page",
+         "config": {"url": f"{target_base_url}/detail/other"}},
+        {"id": "extract", "slug": "extract", "type": "extract.structured", "label": "Extract"},
+    ], "edges": [
+        {"id": "e1", "source": "old", "target": "wanted"},
+        {"id": "e2", "source": "wanted", "target": "extract"},
+    ], "inputs": [{"name": "address", "type": "url", "default": f"{target_base_url}/picker-list"}]}
+    app = create_actuator_app(str(tmp_path))
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://actuator.test"
+    ) as client:
+        reply = await client.post("/sessions/picker/picker-preview", json={"workflow": workflow, "nodeId": "extract"})
+        reply.raise_for_status()
+        assert reply.json()["url"] == f"{target_base_url}/picker-list" and reply.json()["screenshotBase64"]
+        page = app.state.hub.sessions["picker"].current_page
+        bounds = await page.get_by_text("Headline 1", exact=True).bounding_box()
+        assert bounds
+        picked = await client.post("/sessions/picker/pick-element", json={
+            "x": bounds["x"] + bounds["width"] / 2, "y": bounds["y"] + bounds["height"] / 2,
+            "collection": True, "includeAttributes": True,
+        })
+        picked.raise_for_status()
+        element = picked.json()["element"]
+        assert element["matchCount"] == 1
+        group = element["collection"]
+        assert group["selector"] == "#headlines > li.story"
+        assert group["count"] == 4 and len(group["boxes"]) == 4
+        assert group["samples"] == ["Headline 1", "Headline 2", "Headline 3"]
+        fields = group["fields"]
+        workflow["nodes"][-1]["config"] = {
+            "mode": "list", "containerLocator": {"selector": group["selector"]}, "fields": [
+                {"name": "title", "selector": fields["titleSelector"], "source": "innerText"},
+                {"name": "url", "selector": fields["linkSelector"], "source": "resolvedUrl"},
+            ],
+        }
+        result = await client.post("/sessions/picker/step", json={"workflow": workflow, "nodeId": "extract", "sampleLimit": 5})
+        result.raise_for_status()
+        assert result.json()["trace"]["output"]["items"] == [
+            {"title": f"Headline {index}", "url": f"{target_base_url}/detail/hot-{index}"} for index in range(1, 5)
+        ]
+        # An existing page stays in place; a fresh unconnected canvas uses the latest navigation.
+        workflow["edges"] = []
+        current = await client.post("/sessions/picker/picker-preview", json={"workflow": workflow, "nodeId": "extract"})
+        assert current.json()["url"] == f"{target_base_url}/picker-list"
+        fallback = await client.post("/sessions/unconnected/picker-preview", json={"workflow": workflow, "nodeId": "extract"})
+        assert fallback.json()["url"] == f"{target_base_url}/detail/other"
 
 
 @pytest.mark.asyncio

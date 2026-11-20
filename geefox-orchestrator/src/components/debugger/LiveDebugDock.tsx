@@ -1,12 +1,32 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ResizeBox } from "@arco-design/web-react";
-import { AlertCircle, CheckCircle2, ListTree, Loader2, Table2, XCircle } from "lucide-react";
+import { Image, ResizeBox } from "@arco-design/web-react";
+import { AlertCircle, CheckCircle2, ListTree, Loader2, Table2, X, XCircle, ZoomIn } from "lucide-react";
 import { Disclosure, DisclosureIndicator } from "@/components/ui/Disclosure";
 import { DatasetInspector } from "@/components/debugger/DatasetInspector";
 import { useWorkflowStore } from "@/store/useWorkflowStore";
 import type { StepTrace } from "@/protocol/types";
 import { readPreference, savePreference } from "@/engine/appearance";
 import { StudioButton } from "@/components/ui/StudioButton";
+
+function TraceScreenshot({ url }: { url: string }) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = () => {
+    setOpen(false);
+    trigger.current?.focus();
+  };
+  return <Disclosure defaultOpen label="执行时截图">
+    <StudioButton ref={trigger} className="trace-screenshot" aria-label="查看执行截图大图"
+      title="查看大图" onClick={() => setOpen(true)}>
+      <img src={url} alt="" loading="lazy" />
+      <span className="trace-screenshot-zoom" aria-hidden="true"><ZoomIn size={15} /></span>
+    </StudioButton>
+    <Image.Preview src={url} visible={open} closable={false} onVisibleChange={(visible) => { if (!visible) close(); }}
+      imgAttributes={{ alt: "节点执行截图大图" }} actionsLayout={["zoomOut", "zoomIn", "originalSize", "fullScreen"]}
+      extra={<StudioButton autoFocus className="studio-icon-button trace-screenshot-close" title="关闭截图查看器"
+        aria-label="关闭截图查看器" onClick={(event) => { event.stopPropagation(); close(); }}><X size={18} /></StudioButton>} />
+  </Disclosure>;
+}
 
 function TraceValues({ trace }: { trace: StepTrace }) {
   const preview = trace.inputPreview;
@@ -17,11 +37,7 @@ function TraceValues({ trace }: { trace: StepTrace }) {
       <pre>{JSON.stringify(preview, null, 2)}</pre>
     </Disclosure>}
     {trace.output != null && <Disclosure defaultOpen label="输出"><pre>{JSON.stringify(trace.output, null, 2)}</pre></Disclosure>}
-    {trace.screenshotArtifact?.url && <Disclosure label="执行时截图">
-      <a href={trace.screenshotArtifact.url} target="_blank" rel="noreferrer">
-        <img src={trace.screenshotArtifact.url} alt="节点执行截图" loading="lazy" />
-      </a>
-    </Disclosure>}
+    {trace.screenshotArtifact?.url && <TraceScreenshot url={trace.screenshotArtifact.url} />}
   </div>;
 }
 
@@ -208,13 +224,13 @@ export function LiveDebugDock({ visible }: { visible: boolean }) {
             }} />}
           </div>
         ) : <p className="p-4 text-xs text-slate-400">运行流程后可查看每个步骤的耗时、输入和输出。</p>
-      ) : (
+      ) : datasetEntries.length ? (
         <div className="dataset-body">
-          {datasetEntries.length ? datasetEntries.map(([name, rows]) => (
+          {datasetEntries.map(([name, rows]) => (
             <DatasetInspector key={name} name={name} rows={rows} traces={traces} onTrace={selectTrace} />
-          )) : <p className="text-xs text-slate-400">暂无数据。连接「标准结果输出」节点后可在这里检查记录。</p>}
+          ))}
         </div>
-      )}
+      ) : <p className="p-4 text-xs text-slate-400">暂无数据。连接「标准结果输出」节点后可在这里检查记录。</p>}
     </ResizeBox></div>}
     <StudioButton className="debug-launcher floating-panel" data-canvas-obstacle onClick={toggleDock}
       aria-label={open ? "收起调试台" : "展开调试台"} aria-expanded={open}

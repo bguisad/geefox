@@ -339,19 +339,72 @@ _POINT_PICKER_JS = r"""
     return `:scope > ${path.join(' > ')}`;
   };
 
+  const bounds = node => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return { x, y, width, height };
+  };
+  const textOf = node => (node?.innerText || '').trim().replace(/\s+/g, ' ');
   const findCollection = () => {
     let best = null;
-    for (let item = el; item?.parentElement && item.parentElement !== document.documentElement; item = item.parentElement) {
+    let depth = 0;
+    for (let item = el; item?.parentElement && depth < 10; item = item.parentElement, depth++) {
       const parent = item.parentElement;
-      const segment = withClasses(item);
-      const count = [...parent.children].filter(sibling => sibling.matches(segment)).length;
-      if (count < 2) continue;
-      const hasLink = !!item.querySelector('a[href]');
-      const score = Number(item.matches('article, li, tr, [role="listitem"]')) * 4
-        + Number(hasLink) * 2 + Number(!!item.querySelector('h1, h2, h3, h4'));
-      if (!best || score > best.score) best = { selector: `${buildCss(parent)} > ${segment}`, count, score };
+      if (parent === document.body || parent === document.documentElement) break;
+      const tag = segmentFor(item);
+      const classes = stableClasses(item).filter(c => !/^(odd|even|active|selected|current|is-active)$/.test(c)).map(CSS.escape);
+      const segments = new Set([[tag, ...classes].join('.'), ...classes.map(c => `${tag}.${c}`), tag]);
+      const siblings = [...parent.children];
+      const hasLink = node => node.matches('a[href]') || !!node.querySelector('a[href]');
+      const linked = hasLink(item);
+      let hasClassGroup = false;
+      for (const segment of segments) {
+        if (segment === tag && hasClassGroup) continue;
+        const rows = siblings.filter(sibling => sibling.matches(segment));
+        if (rows.length < 2 || rows.some(row => hasLink(row) !== linked || !textOf(row))) continue;
+        hasClassGroup ||= segment !== tag;
+        const score = 2 * Math.log2(rows.length) + Number(linked) * 4
+          + Number(item.matches('article, li, tr, [role="listitem"]')) * 5
+          + Number(segment !== tag) * .25 - depth;
+        if (!best || score > best.score) best = { item, parent, segment, rows, score };
+      }
     }
-    return best ? { selector: best.selector, count: best.count } : null;
+    if (!best) return null;
+    const { item, parent, segment, rows } = best;
+    const selector = `${buildCss(parent)} > ${segment}`;
+    const readAll = (field) => rows.map(row => {
+      if (field === ':scope') return row;
+      const matches = row.querySelectorAll(field);
+      return matches.length === 1 ? matches[0] : null;
+    });
+    const clickedLink = el.closest('a[href]');
+    const links = item.querySelectorAll('a[href]');
+    const link = clickedLink && item.contains(clickedLink) ? clickedLink : links.length === 1 ? links[0] : null;
+    let fields = null;
+    let titles = rows;
+    if (link) {
+      const linkSelector = [relativeSelector(item, link), 'a[href]'].find(field => {
+        const candidates = readAll(field);
+        return candidates[rows.indexOf(item)] === link
+          && candidates.every(candidate => candidate?.matches('a[href]') && candidate.getAttribute('href')?.trim());
+      });
+      if (linkSelector) {
+        const clickedText = link.contains(el) && textOf(el) && !/^\d+$/.test(textOf(el));
+        const titleSelector = [clickedText ? relativeSelector(item, el) : linkSelector, linkSelector]
+          .find(field => readAll(field).every(candidate => textOf(candidate)));
+        if (titleSelector) {
+          fields = { titleSelector, linkSelector };
+          titles = readAll(titleSelector);
+        }
+      }
+    }
+    return {
+      selector,
+      count: rows.length,
+      samples: titles.slice(0, 3).map(node => textOf(node).slice(0, 100)),
+      boxes: rows.map(bounds).filter(box => box.width > 0 && box.height > 0 && box.x < innerWidth
+        && box.y < innerHeight && box.x + box.width > 0 && box.y + box.height > 0).slice(0, 32),
+      fields
+    };
   };
 
   const cssSelector = buildCss(el);
@@ -386,7 +439,7 @@ _POINT_PICKER_JS = r"""
       parent: el.parentElement ? describe(el.parentElement) : null,
       children: Array.from(el.children, describe),
     } : {}),
-    boundingBox: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+    boundingBox: bounds(el),
     frame
   };
 }
@@ -413,12 +466,16 @@ async def pick_element_at_point(
 
     def screen_result(info: dict[str, Any], geometry: tuple[float, float, float, float], chain: list[str]) -> dict[str, Any]:
         ox, oy, sx, sy = geometry
-        bounds = info["boundingBox"]
-        return {**{key: value for key, value in info.items() if key != "frame"},
-                "frameChain": chain, "boundingBox": {
-                    "x": ox + bounds["x"] * sx, "y": oy + bounds["y"] * sy,
-                    "width": bounds["width"] * sx, "height": bounds["height"] * sy,
-                }}
+
+        def screen_box(bounds: dict[str, float]) -> dict[str, float]:
+            return {"x": ox + bounds["x"] * sx, "y": oy + bounds["y"] * sy,
+                    "width": bounds["width"] * sx, "height": bounds["height"] * sy}
+
+        result = {key: value for key, value in info.items() if key != "frame"}
+        group = result.get("collection")
+        if group:
+            result["collection"] = {**group, "boxes": [screen_box(box) for box in group["boxes"]]}
+        return {**result, "frameChain": chain, "boundingBox": screen_box(info["boundingBox"])}
 
     for _ in range(8):
         args = {"x": x, "y": y, "includeAttributes": include_attributes and not navigation,

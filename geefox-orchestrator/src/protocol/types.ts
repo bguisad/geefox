@@ -57,12 +57,20 @@ export interface SmartLocator {
   fallbacks?: FallbackLocator[];
 }
 
+type ElementBounds = { x: number; y: number; width: number; height: number };
+
 export interface BrowserElement {
   cssSelector: string;
   relativeSelector?: string | null;
   linkSelector?: string;
   linkRelativeSelector?: string | null;
-  collection?: { selector: string; count: number } | null;
+  collection?: {
+    selector: string;
+    count: number;
+    samples: string[];
+    boxes: ElementBounds[];
+    fields: { titleSelector: string; linkSelector: string } | null;
+  } | null;
   frameChain?: string[];
   tag: string;
   text: string;
@@ -72,7 +80,7 @@ export interface BrowserElement {
   parent?: { tag: string; id: string } | null;
   children?: Array<{ tag: string; id: string }>;
   matchCount: number;
-  boundingBox: { x: number; y: number; width: number; height: number };
+  boundingBox: ElementBounds;
 }
 
 export interface StructuredFieldSpec {

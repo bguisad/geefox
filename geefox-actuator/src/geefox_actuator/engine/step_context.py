@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
-from geefox_actuator.engine.compiler import CompiledWorkflow
+from geefox_actuator.engine.compiler import CompiledWorkflow, compile_workflow
 from geefox_actuator.engine.debug import StepCheckpoint
+from geefox_actuator.models.ir import GFlowNode, GFlowWorkflow
 
 
 @dataclass(slots=True)
@@ -80,6 +82,44 @@ def step_signature(compiled: CompiledWorkflow, path: set[str]) -> tuple[Any, ...
     container_entries = [compiled.container_entry_ids(key) for key in sorted(path)
                          if key in compiled.children_by_parent]
     return declarations, nodes, edges, container_entries
+
+
+def picker_navigation(workflow: GFlowWorkflow, node_id: str) -> GFlowNode | None:
+    """Find the page opener that supplies a node's preview, including unfinished canvases."""
+    compiled = compile_workflow(workflow)
+    target = compiled.nodes_by_id.get(node_id)
+    if target is None:
+        return None
+
+    scopes = parent_scopes(compiled, node_id)
+
+    def opens_page(node: GFlowNode) -> bool:
+        return not node.disabled and (
+            (node.type == "page.navigate" and node.config.get("action", "goto") == "goto")
+            or (node.id in scopes and node.type == "page.tab_scope" and node.config.get("mode", "newTab") == "newTab")
+        )
+
+    pending = deque([target.id])
+    visited: set[str] = set()
+    while pending:
+        current = compiled.nodes_by_id.get(pending.popleft())
+        if current is None or current.id in visited:
+            continue
+        visited.add(current.id)
+        if current.id != target.id and opens_page(current):
+            return current
+        for edge in compiled.incoming.get(current.id, ()):
+            if current.id in compiled.next_targets(edge.source, edge.sourceHandle or "out"):
+                pending.append(edge.source)
+        if current.parentId:
+            pending.append(current.parentId)
+
+    # A newly placed, unconnected node can still use the last page navigation in its scope.
+    if compiled.incoming.get(target.id):
+        return None
+    earlier = workflow.nodes[:workflow.nodes.index(target)]
+    return next((node for node in reversed(earlier)
+                 if node.parentId == target.parentId and node.type == "page.navigate" and opens_page(node)), None)
 
 
 class StepReached(Exception):

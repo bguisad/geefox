@@ -558,7 +558,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
       {/* Agent Sub-header */}
       <div className="copilot-header">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="node-symbol"><Bot size={17} /></span>
+          <span className="node-symbol"><Sparkles size={17} aria-hidden="true" /></span>
           <div className="min-w-0 truncate">
             <h2 id="agent-panel-title" className="text-sm font-semibold text-slate-100">GeeFox Agent</h2>
             <div className="font-mono text-[10px] text-slate-400 truncate">

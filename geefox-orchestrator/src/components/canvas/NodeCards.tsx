@@ -43,10 +43,10 @@ function templateSummary(text: string): React.ReactNode {
 function displayBinding(value: unknown): React.ReactNode {
   if (value == null || value === "") return null;
   if (typeof value !== "object") return templateSummary(String(value));
-  const binding = value as { $kind?: string; path?: string; expr?: string; template?: string };
-  if (binding.$kind === "ref" && binding.path) return variableTag(binding.path);
-  if (binding.$kind === "expr" && binding.expr) return variableTag(binding.expr);
-  if (binding.$kind === "template" && binding.template) return templateSummary(binding.template);
+  const binding = value as { $kind?: unknown; path?: unknown; expr?: unknown; template?: unknown };
+  if (binding.$kind === "ref" && typeof binding.path === "string" && binding.path) return variableTag(binding.path);
+  if (binding.$kind === "expr" && typeof binding.expr === "string" && binding.expr) return variableTag(binding.expr);
+  if (binding.$kind === "template" && typeof binding.template === "string" && binding.template) return templateSummary(binding.template);
   return null;
 }
 
@@ -72,12 +72,14 @@ function summarizeNodeConfig(node: GFlowNode): React.ReactNode {
       const cnt = Array.isArray(cfg.fields) ? cfg.fields.length : 0;
       return `组装新对象 (${cnt} 个字段)`;
     }
-    if (cfg.operation === "jmespath") return `JMESPath: ${cfg.expression || "*"}`;
-    return <>{cfg.operation} → {variableTag(`$state.${cfg.stateKey || "items"}`)}</>;
+    if (cfg.operation === "jmespath") return <>JMESPath: {displayBinding(cfg.expression) ?? "*"}</>;
+    const target = typeof cfg.stateKey === "string" && !/\{\{|\$\{/.test(cfg.stateKey)
+      ? variableTag(`$state.${cfg.stateKey || "items"}`) : displayBinding(cfg.stateKey);
+    return <>{displayBinding(cfg.operation) ?? "未选择操作"} → {target ?? variableTag("$state.items")}</>;
   }
   if (node.type === "output.emit") {
     const src = displayBinding(cfg.source);
-    return <>数据集 · {cfg.datasetName || "default"}{src && <> · {src}</>}</>;
+    return <>数据集 · {displayBinding(cfg.datasetName) ?? "default"}{src && <> · {src}</>}</>;
   }
   if (node.type === "code.script") {
     return cfg.runtime === "playwrightPython" ? "Python Playwright (async def run)" : "Browser JS (page.evaluate)";
@@ -86,7 +88,7 @@ function summarizeNodeConfig(node: GFlowNode): React.ReactNode {
     return cfg.operation === "media" ? `${cfg.media === "null" ? "默认媒体" : cfg.media} · ${cfg.colorScheme === "null" ? "默认配色" : cfg.colorScheme}`
       : <>{displayBinding(cfg.width)} × {displayBinding(cfg.height)} px</>;
   }
-  if (node.type === "page.storage") return <>{cfg.storage || "localStorage"} · {displayBinding(cfg.key) || "待填键名"}</>;
+  if (node.type === "page.storage") return <>{displayBinding(cfg.storage) ?? "localStorage"} · {displayBinding(cfg.key) ?? "待填键名"}</>;
   if (node.type === "interact.keyboard") return cfg.operation === "insertText" ? "插入文本" : displayBinding(cfg.key);
   if (node.type === "interact.pointer") {
     return cfg.operation === "wheel" ? <>滚轮 {displayBinding(cfg.deltaX)} / {displayBinding(cfg.deltaY)}</>
@@ -191,7 +193,7 @@ export const ContainerNodeCard = memo(({ node: gNode, selected }: CardProps) => 
       subtitle = <>遍历 {displayBinding(gNode.config?.items) ?? (Array.isArray(gNode.config?.items) ? `${gNode.config.items.length} 项` : "未绑定")}
         {" · "}{variableTag(`${gNode.slug}.item`)}</>;
     } else {
-      subtitle = <>循环模式 · {mode} · {variableTag(`${gNode.slug}.index`)}</>;
+      subtitle = <>循环模式 · {displayBinding(mode) ?? "未选择模式"} · {variableTag(`${gNode.slug}.index`)}</>;
     }
   } else if (gNode.type === "page.tab_scope") {
     subtitle =

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Input } from "@arco-design/web-react";
 import {
-  AudioLines, Bot, Check, CircleAlert, FilePlus2, Focus, LayoutDashboard, LoaderCircle, Monitor, PanelRight,
-  Moon, Plus, Redo2, ScanLine, Square, Sun, Undo2, Waypoints, X,
+  AudioLines, Check, CircleAlert, FilePlus2, Focus, LayoutDashboard, LoaderCircle, Monitor, PanelRight,
+  Moon, Plus, Redo2, ScanLine, Sparkles, Square, Sun, Undo2, Waypoints, X,
 } from "lucide-react";
 import { AgentCopilotPanel } from "@/components/agent/AgentCopilotPanel";
 import { FlowCanvas, type QuickNodeDrop } from "@/components/canvas/FlowCanvas";
@@ -53,6 +53,16 @@ export function App() {
   const canUndo = useWorkflowStore((s) => s.past.length > 0);
   const canRedo = useWorkflowStore((s) => s.future.length > 0);
   const [runFeedback, setRunFeedback] = useState<RunFeedback | null>(null);
+  const [saveFeedback, setSaveFeedback] = useState<RunFeedback | null>(null);
+  const showSaveFeedback = useCallback((saved: boolean) => {
+    setSaveFeedback(saved ? { state: "success", title: "流程保存成功" }
+      : { state: "error", title: "流程保存失败", detail: "请重试或导出 JSON。" });
+  }, []);
+  useEffect(() => {
+    if (saveFeedback?.state !== "success") return;
+    const timer = window.setTimeout(() => setSaveFeedback(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [saveFeedback]);
   const [saveAnchor, setSaveAnchor] = useState<HTMLSpanElement | null>(null);
   const workflowFiles = useRef<WorkflowFilesHandle>(null);
   const [agentOpen, setAgentOpen] = useState(() => readPreference("agent-open") === "true");
@@ -177,7 +187,7 @@ export function App() {
               setQuickDrop(null);
               setInsertEdgeId(null);
             }}><FilePlus2 size={16} /><span>新建流程</span></StudioButton>
-          <WorkflowFiles busy={busy} saveAnchor={saveAnchor} operationsRef={workflowFiles} />
+          <WorkflowFiles busy={busy} saveAnchor={saveAnchor} operationsRef={workflowFiles} onSaveFeedback={showSaveFeedback} />
           <WorkflowRunControls onFeedback={setRunFeedback} />
           <StudioButton className="studio-icon-button theme-switch" aria-label={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"}
             title={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
@@ -246,7 +256,7 @@ export function App() {
         </aside>
         {(!showAgent && !focused) && <StudioButton className="floating-panel panel-launcher agent-launcher"
           data-canvas-obstacle aria-controls="workflow-agent" aria-expanded={false} onClick={toggleAgent}>
-          <Bot size={17} /> GeeFox Agent {agentStreaming ? <span className="agent-working" aria-label="运行中" />
+          <Sparkles size={17} aria-hidden="true" /> GeeFox Agent {agentStreaming ? <span className="agent-working" aria-label="运行中" />
             : agentFailed && <span className="agent-working" data-failed aria-label="上次运行失败" />}
         </StudioButton>}
 
@@ -298,14 +308,17 @@ export function App() {
           <StudioButton className="studio-icon-button" aria-pressed={focused} aria-label={focused ? "恢复工作区面板" : "专注画布"}
             title={focused ? "恢复工作区面板" : "专注画布"} onClick={() => setFocused(!focused)}>{focused ? <PanelRight size={16} /> : <Focus size={16} />}</StudioButton>
         </div>
-        {runFeedback && <RunNotice feedback={runFeedback} onDismiss={() => setRunFeedback(null)} />}
+        {(runFeedback || saveFeedback) && <div className="workspace-notices">
+          {runFeedback && <WorkspaceNotice feedback={runFeedback} dismissLabel="关闭运行提示" onDismiss={() => setRunFeedback(null)} />}
+          {saveFeedback && <WorkspaceNotice feedback={saveFeedback} dismissLabel="关闭保存提示" onDismiss={() => setSaveFeedback(null)} />}
+        </div>}
       </main>
       <StudioTooltipLayer />
     </div>
   );
 }
 
-function RunNotice({ feedback, onDismiss }: { feedback: RunFeedback; onDismiss: () => void }) {
+function WorkspaceNotice({ feedback, dismissLabel, onDismiss }: { feedback: RunFeedback; dismissLabel: string; onDismiss: () => void }) {
   const Icon = { running: LoaderCircle, success: Check, stopped: Square, error: CircleAlert }[feedback.state];
   const metadata = [feedback.rows == null ? null : `${feedback.rows} 条数据`,
     feedback.durationMs == null ? null : `${feedback.durationMs} ms`].filter(Boolean).join(" · ");
@@ -315,6 +328,6 @@ function RunNotice({ feedback, onDismiss }: { feedback: RunFeedback; onDismiss: 
       <strong>{feedback.title}</strong>
       {(feedback.detail || metadata) && <span>{feedback.detail || metadata}</span>}
     </div>
-    <StudioButton className="studio-icon-button" aria-label="关闭运行提示" onClick={onDismiss}><X size={14} /></StudioButton>
+    <StudioButton className="studio-icon-button" aria-label={dismissLabel} onClick={onDismiss}><X size={14} /></StudioButton>
   </div>;
 }

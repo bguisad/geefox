@@ -4,6 +4,7 @@ import zhCN from "@arco-design/web-react/es/locale/zh-CN";
 import { App } from "./App";
 import "@arco-design/web-react/es/Button/style/css.js";
 import "@arco-design/web-react/es/Card/style/css.js";
+import "@arco-design/web-react/es/Image/style/css.js";
 import "@arco-design/web-react/es/Input/style/css.js";
 import "@arco-design/web-react/es/InputNumber/style/css.js";
 import "@arco-design/web-react/es/Modal/style/css.js";

@@ -14,9 +14,10 @@ interface Props {
   value: SmartLocator | undefined;
   onChange: (next: SmartLocator) => void;
   scopeGroups: ScopeGroup[];
+  onPick?: () => void;
 }
 
-export function SmartLocatorEditor({ label, value, onChange, scopeGroups }: Props) {
+export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick }: Props) {
   const loc: SmartLocator = {
     strategy: "css",
     selector: "",
@@ -75,14 +76,14 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups }: Prop
           <StudioButton
             type="button"
             disabled={!browserReady}
-            onClick={() =>
+            onClick={onPick ?? (() =>
               startElementPicker((picked) => {
                 onChange({
                   ...loc, strategy: "css", selector: picked.cssSelector,
                   frameChain: picked.frameChain ?? [], withinScope: "page",
                 });
               })
-            }
+            )}
             className="studio-button inspector-field-action"
             title="从浏览器预览点选网页元素"
           >

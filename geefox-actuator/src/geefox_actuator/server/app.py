@@ -11,6 +11,7 @@ from typing import Any, Literal
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from playwright.async_api import Error as PlaywrightError
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
@@ -18,7 +19,10 @@ from geefox_actuator.browser.session import BrowserSession
 from geefox_actuator.engine.compiler import compile_workflow
 from geefox_actuator.engine.debug import StepCheckpoint, StepReplayError
 from geefox_actuator.engine.kernel import ActuatorRunner
-from geefox_actuator.engine.step_context import StepHistory
+from geefox_actuator.engine.nodes.context_nodes import resolve_navigation_url
+from geefox_actuator.engine.resolver import resolve_value
+from geefox_actuator.engine.scope import ExecutionScope, StateStore
+from geefox_actuator.engine.step_context import StepHistory, picker_navigation
 from geefox_actuator.models.events import ActuatorEvent, utc_now_iso
 from geefox_actuator.models.ir import GFlowWorkflow
 from geefox_actuator.protocol import load_node_specs
@@ -48,6 +52,11 @@ class PickElementRequest(BaseModel):
     relativeTo: str | None = None
     frameChain: list[str] = Field(default_factory=list)
     navigation: list[Literal["parent"] | int] = Field(default_factory=list, max_length=64)
+
+
+class PickerPreviewRequest(BaseModel):
+    workflow: GFlowWorkflow
+    nodeId: str
 
 
 class PreviewActionRequest(BaseModel):
@@ -261,6 +270,31 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
             navigation=req.navigation,
         )
         return {"element": picked}
+
+    @app.post("/sessions/{session_id}/picker-preview")
+    async def prepare_picker_preview(session_id: str, req: PickerPreviewRequest) -> dict[str, Any]:
+        sess = await hub.get_or_create_session(session_id=session_id)
+        async with sess.execution_lock:
+            page = await sess.ensure_started()
+            if page.url in ("", "about:blank") or page.url.startswith("chrome-error:"):
+                navigation = picker_navigation(req.workflow, req.nodeId)
+                if navigation is None:
+                    raise HTTPException(status_code=422, detail="没有可用于点选的上游页面导航。请配置导航节点，或在上方打开网址。")
+                history = hub.step_histories.get(session_id)
+                scope = ExecutionScope(
+                    inputs=history.inputs if history and history.workflow_id == req.workflow.id else None,
+                    input_schema=req.workflow.inputs,
+                    state_store=StateStore(req.workflow.stateSchema),
+                )
+                try:
+                    target = resolve_navigation_url(navigation.config.get("url"), scope, page.url)
+                    referer = str(resolve_value(navigation.config.get("referer", ""), scope) or "").strip()
+                    sess.browser_revision += 1
+                    await page.goto(target, wait_until="domcontentloaded",
+                                    timeout=min(navigation.policy.timeoutMs, 35000), referer=referer or None)
+                except (ValueError, PlaywrightError) as exc:
+                    raise HTTPException(status_code=422, detail=f"无法打开「{navigation.label}」的页面：{str(exc).splitlines()[0]}") from exc
+            return {"url": page.url, "screenshotBase64": await sess.capture_viewport_base64(quality=78)}
 
     @app.post("/sessions/{session_id}/preview-action")
     async def preview_action(session_id: str, req: PreviewActionRequest) -> dict[str, Any]:

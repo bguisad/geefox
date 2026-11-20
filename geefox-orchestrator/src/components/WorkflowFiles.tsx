@@ -16,8 +16,8 @@ function summarize({ id, name, nodes }: GFlowWorkflow) {
   return { id, name, nodeCount: nodes.length };
 }
 
-export function WorkflowFiles({ busy, saveAnchor, operationsRef }: {
-  busy: boolean; saveAnchor: HTMLElement | null; operationsRef: Ref<WorkflowFilesHandle>;
+export function WorkflowFiles({ busy, saveAnchor, operationsRef, onSaveFeedback }: {
+  busy: boolean; saveAnchor: HTMLElement | null; operationsRef: Ref<WorkflowFilesHandle>; onSaveFeedback: (saved: boolean) => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLDivElement>(null);
@@ -44,10 +44,30 @@ export function WorkflowFiles({ busy, saveAnchor, operationsRef }: {
   const persist = useCallback((workflow: GFlowWorkflow) => {
     try {
       writeDraft(workflow);
+      return true;
     } catch {
       setStatus("error");
+      return false;
     }
   }, [writeDraft]);
+
+  const saveCurrentWorkflow = useCallback(() => {
+    const state = useWorkflowStore.getState();
+    if (state.isRunning || state.agentStreaming) return;
+    onSaveFeedback(persist(state.workflow));
+  }, [onSaveFeedback, persist]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey)
+        || event.altKey || event.shiftKey || event.key.toLowerCase() !== "s"
+        || useWorkflowStore.getState().centerView !== "flow") return;
+      event.preventDefault();
+      if (!event.repeat) saveCurrentWorkflow();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [saveCurrentWorkflow]);
 
   useEffect(() => {
     const flush = () => { if (pending.current) persist(pending.current); };
@@ -207,7 +227,7 @@ export function WorkflowFiles({ busy, saveAnchor, operationsRef }: {
   return <div ref={files} className="workflow-files">
     {saveAnchor && createPortal(<>
       <StudioButton className="studio-button workflow-save-button" disabled={busy} data-save-state={status}
-        aria-label="保存流程" title={saveStatus || "保存流程"} onClick={() => persist(useWorkflowStore.getState().workflow)}>
+        aria-label="保存流程" aria-keyshortcuts="Control+S Meta+S" title={saveStatus || "保存流程（Ctrl+S）"} onClick={saveCurrentWorkflow}>
         {status === "saved" ? <Check size={14} /> : <Save size={14} />}<span>保存流程</span>
       </StudioButton>
       <span className="sr-only" aria-live="polite">{saveStatus}</span>
