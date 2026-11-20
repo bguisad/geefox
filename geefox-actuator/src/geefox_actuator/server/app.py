@@ -59,12 +59,18 @@ class PickerPreviewRequest(BaseModel):
     nodeId: str
 
 
+class PreviewInput(BaseModel):
+    kind: Literal["key", "text"]
+    value: str
+
+
 class PreviewActionRequest(BaseModel):
-    action: Literal["click", "scroll", "back"]
+    action: Literal["click", "scroll", "back", "keyboard"]
     x: float = 0
     y: float = 0
     deltaX: float = 0
     deltaY: float = 0
+    inputs: list[PreviewInput] = Field(default_factory=list, max_length=32)
 
 
 class StepRunRequest(BaseModel):
@@ -301,9 +307,11 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
         sess = await hub.get_or_create_session(session_id=session_id)
         async with sess.execution_lock:
             sess.browser_revision += 1
-            await sess.perform_preview_action(req.action, req.x, req.y, req.deltaX, req.deltaY)
-        page = sess.current_page
-        return {"url": page.url, "screenshotBase64": await sess.capture_viewport_base64(quality=78)}
+            await sess.perform_preview_action(
+                req.action, req.x, req.y, req.deltaX, req.deltaY,
+                inputs=[(entry.kind, entry.value) for entry in req.inputs],
+            )
+            return {"url": sess.current_page.url, "screenshotBase64": await sess.capture_viewport_base64(quality=78)}
 
     @app.post("/sessions/{session_id}/step")
     async def session_run_step(session_id: str, req: StepRunRequest) -> dict[str, Any]:

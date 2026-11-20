@@ -734,6 +734,35 @@ async def test_extended_playwright_nodes_and_actionability(target_base_url: str,
 
 
 @pytest.mark.asyncio
+async def test_preview_keyboard_types_pastes_and_submits_in_order(target_base_url: str, tmp_path: Path):
+    app = create_actuator_app(str(tmp_path))
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://actuator.test"
+    ) as client:
+        prefix = "/sessions/keyboard-preview"
+        response = await client.post(f"{prefix}/recon", json={"url": f"{target_base_url}/controls", "settleMs": 0})
+        response.raise_for_status()
+        page = app.state.hub.sessions["keyboard-preview"].current_page
+        bounds = await page.locator("#query").bounding_box()
+        assert bounds
+        response = await client.post(f"{prefix}/preview-action", json={
+            "action": "click", "x": bounds["x"] + bounds["width"] / 2, "y": bounds["y"] + bounds["height"] / 2,
+        })
+        response.raise_for_status()
+        response = await client.post(f"{prefix}/preview-action", json={"action": "keyboard", "inputs": [
+            *({"kind": "key", "value": key} for key in ("Shift+H", "e", "l", "l", "o", "Backspace", "o")),
+            {"kind": "text", "value": "，世界"},
+            {"kind": "key", "value": "Enter"},
+            {"kind": "key", "value": "Tab"},
+        ]})
+        response.raise_for_status()
+        assert response.json()["screenshotBase64"]
+        assert await page.locator("#query").input_value() == "Hello，世界"
+        assert await page.locator("#result").inner_text() == "Hello，世界"
+        assert await page.evaluate("document.activeElement.id") == "mouse"
+
+
+@pytest.mark.asyncio
 async def test_picker_opens_nearest_navigation_and_selects_repeated_links(target_base_url: str, tmp_path: Path):
     workflow = {"id": "picker", "nodes": [
         {"id": "old", "slug": "old", "type": "page.navigate", "label": "Old page",

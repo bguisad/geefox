@@ -1,6 +1,6 @@
 import { StudioButton } from "@/components/ui/StudioButton";
 import { Disclosure } from "@/components/ui/Disclosure";
-import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent, type WheelEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type WheelEvent } from "react";
 import { ArrowLeft, ArrowRight, Check, Copy, Crosshair, Globe, Loader2, Monitor, MousePointer2, RotateCw, X } from "lucide-react";
 import type { BrowserElement } from "@/protocol/types";
 import { useWorkflowStore, type ElementPickerOptions } from "@/store/useWorkflowStore";
@@ -10,10 +10,31 @@ interface Point { x: number; y: number }
 type ElementStep = "parent" | number;
 type PickChoice = "element" | "collection";
 type PickConfirmation = { choice: PickChoice; phase: "success" | "return"; message: string };
+type PreviewInput = { kind: "key" | "text"; value: string };
+type PreviewAction =
+  | ({ action: "click" } & Point)
+  | ({ action: "scroll"; deltaX: number; deltaY: number } & Point)
+  | { action: "back" }
+  | { action: "keyboard"; inputs: PreviewInput[] };
 
 const SELECTION_LABEL_HEIGHT = 20;
 const SELECTION_LABEL_GAP = 4;
 const PICK_CONFIRMATION_MS = 650;
+const PREVIEW_INPUT_BATCH_SIZE = 32;
+const PREVIEW_KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "Home", "End",
+  "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown"]);
+const EDITING_SHORTCUTS = new Set(["a", "c", "x", "y", "z"]);
+
+function previewKey(event: KeyboardEvent<HTMLTextAreaElement>): string | null {
+  if (event.altKey) return null;
+  const shortcut = event.ctrlKey || event.metaKey;
+  const key = event.key === " " ? "Space" : event.key;
+  if (!PREVIEW_KEYS.has(key) && (shortcut ? !EDITING_SHORTCUTS.has(key.toLowerCase()) : !/^[a-z0-9]$/i.test(key) && key !== "Space")) {
+    return null;
+  }
+  const modifiers = [shortcut ? "ControlOrMeta" : "", event.shiftKey ? "Shift" : ""].filter(Boolean);
+  return [...modifiers, shortcut && key.length === 1 ? key.toLowerCase() : key].join("+");
+}
 
 function getSelectionLabelPosition(box: BrowserElement["boundingBox"], scale: number, source: Size) {
   const frameWidth = source.width * scale;
@@ -68,6 +89,7 @@ export function BrowserPreview() {
   const [appliedSelection, setAppliedSelection] = useState<PickConfirmation | null>(null);
   const [error, setError] = useState("");
   const [hoverEnabled, setHoverEnabled] = useState(true);
+  const [keyboardFocused, setKeyboardFocused] = useState(false);
   const [hovered, setHovered] = useState<BrowserElement | null>(null);
   const [pinned, setPinned] = useState<BrowserElement | null>(null);
   const [selection, setSelection] = useState<{ point: Point; path: ElementStep[] } | null>(null);
@@ -76,6 +98,11 @@ export function BrowserPreview() {
   const [stageSize, setStageSize] = useState<Size>({ width: 0, height: 0 });
   const [sourceSize, setSourceSize] = useState<Size>({ width: 0, height: 0 });
   const stageRef = useRef<HTMLDivElement>(null);
+  const keyboardInput = useRef<HTMLTextAreaElement>(null);
+  const operateButton = useRef<HTMLButtonElement>(null);
+  const composing = useRef(false);
+  const queuedActions = useRef<PreviewAction[]>([]);
+  const sendingActions = useRef(false);
   const hoverTimer = useRef<number | null>(null);
   const hoverRequest = useRef<AbortController | null>(null);
   const clickRequest = useRef<AbortController | null>(null);
@@ -169,7 +196,10 @@ export function BrowserPreview() {
     };
   }, [frame, pageUrl, canInspect, cancelHover]);
 
-  useEffect(() => () => window.clearTimeout(scrollTimer.current), []);
+  useEffect(() => () => {
+    window.clearTimeout(scrollTimer.current);
+    queuedActions.current = [];
+  }, []);
 
   const queueInspection = () => {
     if (hoverTimer.current !== null || hoverRequest.current) return;
@@ -204,10 +234,14 @@ export function BrowserPreview() {
   };
 
   const selectPoint = async (event: MouseEvent<HTMLDivElement>) => {
-    if (busy || !serverOnline || clickRequest.current) return;
+    if ((busy && !sendingActions.current) || !serverOnline || clickRequest.current) return;
     const point = getImagePoint(event, sourceSize);
     if (!point) return;
-    if (!inspectEnabled) { await performAction({ action: "click", ...point }); return; }
+    if (!inspectEnabled) {
+      keyboardInput.current?.focus({ preventScroll: true });
+      await performAction({ action: "click", ...point });
+      return;
+    }
     if (!canInspect) return;
     cancelHover();
     setAppliedSelection(null);
@@ -278,28 +312,67 @@ export function BrowserPreview() {
     }
   };
 
-  const performAction = async (action: { action: "click" | "scroll" | "back"; x?: number; y?: number; deltaX?: number; deltaY?: number }) => {
+  const performAction = async (action: PreviewAction) => {
     const state = useWorkflowStore.getState();
-    if (state.isRunning || state.agentStreaming || !state.actuatorOnline) return;
+    if ((state.isRunning && !sendingActions.current) || state.agentStreaming || !state.actuatorOnline) return;
+    const last = queuedActions.current.at(-1);
+    if (action.action === "keyboard" && last?.action === "keyboard"
+      && last.inputs.length + action.inputs.length <= PREVIEW_INPUT_BATCH_SIZE) {
+      last.inputs.push(...action.inputs);
+    } else {
+      queuedActions.current.push(action);
+    }
+    if (sendingActions.current) return;
+    sendingActions.current = true;
     state.setIsRunning(true);
     setError("");
     try {
-      const response = await fetch(`/api/actuator/sessions/${sessionId}/preview-action`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(action),
-      });
-      if (!response.ok) throw new Error(`网页操作失败（HTTP ${response.status}）`);
-      const result = await response.json();
-      if (result.screenshotBase64) state.setLiveViewport(result.screenshotBase64, result.url);
+      while (queuedActions.current.length) {
+        const next = queuedActions.current.shift();
+        const response = await fetch(`/api/actuator/sessions/${sessionId}/preview-action`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next),
+        });
+        if (!response.ok) throw new Error(`网页操作失败（HTTP ${response.status}）`);
+        const result = await response.json();
+        if (result.screenshotBase64) state.setLiveViewport(result.screenshotBase64, result.url);
+      }
     } catch (err) {
+      queuedActions.current = [];
       setError(err instanceof Error ? err.message : "网页操作失败。");
     } finally {
+      sendingActions.current = false;
       state.setIsRunning(false);
     }
   };
 
+  const sendInput = (kind: PreviewInput["kind"], value: string) => {
+    if (value) void performAction({ action: "keyboard", inputs: [{ kind, value }] });
+  };
+
+  const onKeyboardDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (composing.current || event.nativeEvent.isComposing || event.key === "Process") return;
+    const key = previewKey(event);
+    if (!key) return;
+    event.preventDefault();
+    sendInput("key", key);
+    if (key === "Escape") operateButton.current?.focus();
+  };
+
+  const flushInput = (input: HTMLTextAreaElement) => {
+    if (composing.current || !input.isConnected || !input.value) return;
+    const text = input.value;
+    input.value = "";
+    sendInput("text", text);
+  };
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    event.preventDefault();
+    sendInput("text", event.clipboardData.getData("text/plain"));
+  };
+
   const onScrollPreview = (event: WheelEvent<HTMLDivElement>) => {
     const point = getImagePoint(event, sourceSize);
-    if (!point || busy || !serverOnline) return;
+    if (!point || (busy && !sendingActions.current) || !serverOnline) return;
     const multiplier = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? sourceSize.height : 1;
     scrollDelta.current.x += event.deltaX * multiplier;
     scrollDelta.current.y += event.deltaY * multiplier;
@@ -408,11 +481,11 @@ export function BrowserPreview() {
         </StudioButton>
         <StudioButton type="button" className="studio-button preview-inspect" aria-label="检查元素"
           title="悬停显示元素选择器" aria-pressed={inspectEnabled} disabled={pickerActive}
-          onClick={() => setHoverEnabled(true)}>
+          onClick={() => { setHoverEnabled(true); setKeyboardFocused(false); }}>
           <Crosshair size={15} /><span>检查元素</span>
         </StudioButton>
-        <StudioButton type="button" className="studio-button preview-inspect" aria-label="操作网页"
-          title="点击链接、展开内容或滚动页面" aria-pressed={!inspectEnabled} disabled={pickerActive}
+        <StudioButton ref={operateButton} type="button" className="studio-button preview-inspect" aria-label="操作网页"
+          title="点击、滚动或在网页中输入" aria-pressed={!inspectEnabled} disabled={pickerActive}
           onClick={() => setHoverEnabled(false)}><MousePointer2 size={15} /><span>操作网页</span></StudioButton>
       </form>
       {error && <div role="alert" className="preview-alert text-rose-300">{error}</div>}
@@ -438,6 +511,19 @@ export function BrowserPreview() {
               onLoad={(event) => setSourceSize({
                 width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight,
               })} />
+            {!inspectEnabled && serverOnline && <textarea ref={keyboardInput} className="preview-keyboard-input"
+              aria-label="网页键盘输入" aria-describedby="preview-keyboard-help" autoComplete="off" spellCheck={false}
+              onFocus={() => setKeyboardFocused(true)}
+              onBlur={() => { setKeyboardFocused(false); composing.current = false; }}
+              onKeyDown={onKeyboardDown} onPaste={onPaste}
+              onInput={(event) => {
+                if (!(event.nativeEvent as InputEvent).isComposing) flushInput(event.currentTarget);
+              }}
+              onCompositionStart={() => { composing.current = true; }}
+              onCompositionEnd={(event) => {
+                composing.current = false;
+                flushInput(event.currentTarget);
+              }} />}
             {group?.boxes?.map((bounds, index) => (
               <div key={index} className="preview-collection-highlight" aria-hidden="true"
                 style={{ left: bounds.x * scale, top: bounds.y * scale, width: bounds.width * scale, height: bounds.height * scale }} />
@@ -557,7 +643,9 @@ export function BrowserPreview() {
           </>
         ) : (
           <>
-            <span>{!hasPicture ? "浏览器画面" : busy ? "正在更新画面" : inspectEnabled ? "悬停查看选择器，点击固定" : "可点击或滚动网页"}</span>
+            <span id="preview-keyboard-help">{!hasPicture ? "浏览器画面"
+              : !inspectEnabled && keyboardFocused ? "可打字、粘贴和按键 · Esc 返回工具栏"
+                : busy ? "正在更新画面" : inspectEnabled ? "悬停查看选择器，点击固定" : "可点击或滚动网页，点输入框后直接输入"}</span>
             {hasPicture && sourceSize.width > 0 && <code>{sourceSize.width} × {sourceSize.height}</code>}
           </>
         )}

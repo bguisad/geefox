@@ -14,7 +14,7 @@ import re
 import uuid
 from collections import deque
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from playwright.async_api import BrowserContext, Page, Response, TimeoutError as PlaywrightTimeout
 
 from geefox_actuator.browser.dom_distiller import distill_live_dom, pick_element_at_point
@@ -364,7 +364,10 @@ class BrowserSession:
             navigation=navigation,
         )
 
-    async def perform_preview_action(self, action: str, x: float, y: float, dx: float, dy: float) -> None:
+    async def perform_preview_action(
+        self, action: str, x: float, y: float, dx: float, dy: float, *,
+        inputs: list[tuple[Literal["key", "text"], str]] | None = None,
+    ) -> None:
         page = await self.ensure_started()
         if action == "back":
             if len(self._page_stack) > 1:
@@ -385,8 +388,17 @@ class BrowserSession:
         parent = page
         parent.on("popup", listener)
         try:
-            await page.mouse.click(x, y)
-            await asyncio.sleep(0.18)
+            if action == "keyboard":
+                for kind, value in inputs or []:
+                    if kind == "key":
+                        await page.keyboard.press(value)
+                    else:
+                        await page.keyboard.insert_text(value)
+                if any(kind == "key" and value.endswith("Enter") for kind, value in inputs or []):
+                    await asyncio.sleep(0.18)
+            else:
+                await page.mouse.click(x, y)
+                await asyncio.sleep(0.18)
             popup = next((child for child in popups if not child.is_closed()), None)
             if popup:
                 page = popup
