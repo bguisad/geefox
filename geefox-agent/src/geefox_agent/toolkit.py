@@ -16,6 +16,7 @@ from geefox_actuator.browser.session import BrowserSession
 from geefox_actuator.engine.compiler import compile_workflow
 from geefox_actuator.engine.debug import sample_value
 from geefox_actuator.engine.kernel import ActuatorRunner
+from geefox_actuator.models.ir import GFlowWorkflow
 from geefox_actuator.protocol import get_node_spec_map
 from geefox_agent.graph_builder import CanvasGraphBuilder, ConnectionScopeError
 from geefox_agent.quality import OutputReview, has_sample, output_samples, preview_rows, review_output
@@ -250,7 +251,14 @@ class ActuatorToolkit:
 
     def _graph_state(self) -> list[Any]:
         workflow = self.graph.snapshot_dict()
-        return [workflow[key] for key in ("nodes", "edges", "inputs", "stateSchema")]
+        return [workflow[key] for key in ("id", "nodes", "edges", "inputs", "stateSchema")]
+
+    def switch_workflow(self, workflow: GFlowWorkflow) -> None:
+        self.graph.workflow = workflow
+        self._last_run = None
+        self._last_graph = None
+        self._last_run_ok = False
+        self._debug_runner = None
 
     async def _use_remote_actuator(self) -> bool:
         try:

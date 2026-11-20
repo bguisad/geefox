@@ -11,7 +11,7 @@ import {
   StepTrace,
 } from "@/protocol/types";
 import { layoutGFlowNodes } from "@/engine/autoLayout";
-import { restoreDraft } from "@/engine/workflowDrafts";
+import { createWorkflow, restoreDraft } from "@/engine/workflowDrafts";
 
 export type NodeExecStatus = "idle" | "running" | "success" | "error" | "skipped";
 export type ElementPickerOptions = { label?: string; collection?: boolean; relativeTo?: string; frameChain?: string[] };
@@ -69,7 +69,7 @@ interface WorkflowState {
   setServiceHealth: (actuator: boolean, agent: boolean) => void;
   setAgentStreaming: (streaming: boolean) => void;
 
-  loadWorkflow: (wf: GFlowWorkflow) => void;
+  loadWorkflow: (wf: GFlowWorkflow, keepHistory?: boolean) => void;
   clearCanvas: () => void;
   checkpointWorkflow: () => void;
   undo: () => void;
@@ -148,20 +148,7 @@ function refactorSlugInValue(val: any, oldSlug: string, newSlug: string): any {
   return val;
 }
 
-function newWorkflow(): GFlowWorkflow {
-  return {
-    version: "1.0",
-    id: `wf_${crypto.randomUUID()}`,
-    name: "新建爬虫编排规则",
-    description: "",
-    inputs: [],
-    stateSchema: [{ name: "items", type: "array", initialValue: [] }],
-    nodes: [],
-    edges: [],
-  };
-}
-
-const initialWorkflow = restoreDraft() ?? newWorkflow();
+const initialWorkflow = restoreDraft() ?? createWorkflow();
 
 function subtreeIds(nodes: GFlowNode[], rootId: string) {
   const children = new Map<string, string[]>();
@@ -294,9 +281,9 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   setServiceHealth: (actuator, agent) => set({ actuatorOnline: actuator, agentOnline: agent }),
   setAgentStreaming: (streaming) => set({ agentStreaming: streaming, ...(!streaming && { activeAgentRunId: null }) }),
 
-  loadWorkflow: (wf) =>
+  loadWorkflow: (wf, keepHistory = true) =>
     set((s) => ({
-      past: [...s.past.slice(-30), cloneWf(s.workflow)],
+      past: keepHistory ? [...s.past.slice(-30), cloneWf(s.workflow)] : [],
       future: [],
       workflow: cloneWf(wf),
       selectedNodeId: wf.nodes[0]?.id || null,
@@ -308,32 +295,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
       ...workflowRunState(),
     })),
 
-  clearCanvas: () =>
-    set((s) => {
-      const startSpec = NODE_SPEC_MAP["flow.start"];
-      const fresh: GFlowWorkflow = {
-        ...newWorkflow(),
-        nodes: [
-          {
-            id: "start",
-            slug: "start",
-            type: "flow.start",
-            label: startSpec.label,
-            position: { x: 80, y: 180 },
-            config: JSON.parse(JSON.stringify(startSpec.defaultConfig)),
-          },
-        ],
-      };
-      return {
-        past: [...s.past.slice(-30), cloneWf(s.workflow)],
-        future: [],
-        workflow: fresh,
-        selectedNodeId: "start",
-        inspectorOpen: false,
-        collapsedContainers: new Set(),
-        ...workflowRunState(),
-      };
-    }),
+  clearCanvas: () => get().loadWorkflow(createWorkflow(undefined, true)),
 
   checkpointWorkflow: () =>
     set((s) => ({ past: [...s.past.slice(-30), s.workflow], future: [] })),
@@ -587,7 +549,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   applyGraphPatches: (patches, { checkpoint = false, fresh = false, focusId } = {}) =>
     set((s) => {
       const hasEdits = patches.some((patch) => patch.op !== "pin_sample_output");
-      const wf = fresh ? newWorkflow() : hasEdits ? cloneWf(s.workflow) : s.workflow;
+      const wf = fresh ? createWorkflow() : hasEdits ? cloneWf(s.workflow) : s.workflow;
       const nextSamples = fresh ? {} : { ...s.pinnedSamples };
       const nextStatuses: Record<string, NodeExecStatus> = fresh ? {} : { ...s.nodeStatuses };
       const introduced = new Set<string>();

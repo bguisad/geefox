@@ -7,13 +7,14 @@ import json
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from geefox_agent.agent import GeeFoxRuleAgent
 from geefox_agent.config import get_llm_settings, update_llm_settings
+from geefox_agent.workspace import WorkflowOperations
 
 
 class AgentChatRequest(BaseModel):
@@ -21,6 +22,16 @@ class AgentChatRequest(BaseModel):
     workflow: dict[str, Any] | None = None
     sessionId: str | None = None
     llmConfig: dict[str, Any] | None = None
+    workflowManagement: bool = False
+
+
+class WorkflowOperationReply(BaseModel):
+    ok: bool
+    error: str | None = None
+    activeWorkflowId: str | None = None
+    target: dict[str, Any] | None = None
+    workflows: list[dict[str, Any]] | None = None
+    workflow: dict[str, Any] | None = None
 
 
 class LLMConfigPatch(BaseModel):
@@ -33,6 +44,7 @@ class LLMConfigPatch(BaseModel):
 
 def create_agent_app() -> FastAPI:
     app = FastAPI(title="GeeFox Agent API", version="0.1.0")
+    workspace = WorkflowOperations()
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -69,6 +81,7 @@ def create_agent_app() -> FastAPI:
                 current_workflow=req.workflow,
                 session_id=req.sessionId,
                 llm_override=req.llmConfig,
+                workflow_operations=workspace if req.workflowManagement else None,
             ):
                 yield {
                     "event": "agent",
@@ -76,6 +89,11 @@ def create_agent_app() -> FastAPI:
                 }
 
         return EventSourceResponse(_event_gen(), ping=5)
+
+    @app.post("/workflow-operations/{request_id}", status_code=204)
+    async def complete_workflow_operation(request_id: str, reply: WorkflowOperationReply) -> None:
+        if not workspace.complete(request_id, reply.model_dump(exclude_none=True)):
+            raise HTTPException(status_code=404, detail="流程操作已结束或不存在。")
 
     return app
 

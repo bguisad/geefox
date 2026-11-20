@@ -24,6 +24,7 @@ from geefox_agent.quality import OutputReview, review_output
 from geefox_actuator.models.ir import GFlowWorkflow
 from geefox_actuator.server.app import create_actuator_app
 from geefox_agent.toolkit import ActuatorToolkit
+from geefox_agent.workspace import WorkflowOperations
 
 LONG_ARTICLE_BODY = "完整正文" * 1800 + "末尾"
 
@@ -812,6 +813,60 @@ async def test_detail_navigation_uses_the_extracted_item(target_base_url: str, t
     assert failed_step.iteration == 0
     assert failed_step.diagnostics == {"loopItemType": "int"}
     assert "$loop.item.link" in failed_step.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["saved", "rejected", "offline"])
+async def test_agent_creates_distinct_workflow_before_building(monkeypatch, outcome):
+    old_workflow = {"id": "old_flow", "name": "保留原流程", "nodes": [
+        {"id": "original_node", "slug": "original_node", "type": "flow.start", "label": "原有入口"},
+    ]}
+    new_workflow = {"id": "new_flow", "name": "独立流程", "nodes": [
+        {"id": "start", "slug": "start", "type": "flow.start", "label": "新入口"},
+    ]}
+    requests = []
+
+    async def create_completion(**kwargs):
+        requests.append(kwargs)
+
+        async def stream():
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(
+                content="已打开新流程。", tool_calls=[]
+            ))])
+
+        return stream()
+
+    async def close():
+        pass
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create_completion)), close=close)
+    monkeypatch.setattr("geefox_agent.agent.AsyncOpenAI", lambda **_kwargs: client)
+    operations = WorkflowOperations()
+    agent = GeeFoxRuleAgent(LLMSettings(apiKey="test"))
+    events = []
+    async for event in agent.stream_session(
+        [{"role": "user", "content": "帮我新建流程 然后爬取百度的最新热搜的标题和url"}],
+        current_workflow=old_workflow,
+        workflow_operations=operations if outcome != "offline" else None,
+    ):
+        events.append(event)
+        if event["type"] == "workflow_operation":
+            assert event["operation"] == {"action": "create"}
+            assert requests == []
+            reply = {"ok": True, "activeWorkflowId": "new_flow", "workflow": new_workflow} if outcome == "saved" else {
+                "ok": False, "error": "本地存储不可写。",
+            }
+            assert operations.complete(event["requestId"], reply)
+    assert not operations.pending
+    assert not any(event["type"] == "graph_patch" for event in events)
+    if outcome == "saved":
+        assert "new_flow" in requests[0]["messages"][0]["content"]
+        assert "original_node" not in requests[0]["messages"][0]["content"]
+        assert events[-1]["type"] == "done" and events[-1]["workflow"]["id"] == "new_flow"
+    else:
+        assert requests == []
+        expected_error = "本地存储不可写" if outcome == "rejected" else "当前客户端未连接流程管理器"
+        assert events[-1]["type"] == "error" and expected_error in events[-1]["content"]
 
 
 @pytest.mark.asyncio

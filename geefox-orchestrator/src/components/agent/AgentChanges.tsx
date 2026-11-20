@@ -140,7 +140,7 @@ export function AgentChanges({ report }: { report: AgentChangesReport }) {
       {!!report.nodes.length && <ul className="agent-node-changes">
         {report.nodes.map((node) => {
           const Icon = getNodeIcon(node.type, NODE_SPEC_MAP[node.type]?.category);
-          const canLocate = node.kind !== "移除" && workflow.nodes.some(({ id }) => id === node.id);
+          const canLocate = workflow.id === report.workflow.id && node.kind !== "移除" && workflow.nodes.some(({ id }) => id === node.id);
           const label = <>
             <Icon size={14} aria-hidden="true" /><span className="agent-node-change-name">{node.label}</span>
             <span className="agent-change-kind">{node.kind}</span>

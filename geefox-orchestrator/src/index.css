@@ -1147,6 +1147,8 @@ body[data-theme="dark"] .canvas-minimap canvas { background: var(--surface-inset
 .library-search-control kbd { display: grid; place-items: center; min-width: 17px; min-height: 18px; border: 1px solid var(--line); border-radius: 5px;
   background: var(--surface-raised); color: var(--muted); font-size: 11px; }
 .dataset-filter-input { width: 150px; }
+.dataset-filter-input .arco-input-inner-wrapper { min-height: 28px; }
+.dataset-filter-input .arco-input { padding-block: 3px; }
 .dataset-filter-select { width: 154px; }
 .dataset-table .arco-table-cell { padding: 4px 8px; }
 

@@ -38,7 +38,7 @@ class CanvasGraphBuilder:
     """Tracks live workflow state and produces validated GraphPatch operations."""
 
     def __init__(self, initial_workflow: dict[str, Any] | None = None) -> None:
-        if initial_workflow and initial_workflow.get("nodes"):
+        if initial_workflow:
             self.workflow = GFlowWorkflow.model_validate(initial_workflow)
         else:
             self.workflow = GFlowWorkflow(

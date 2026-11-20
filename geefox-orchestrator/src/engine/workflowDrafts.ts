@@ -1,4 +1,4 @@
-import type { GFlowWorkflow } from "@/protocol/types";
+import { NODE_SPEC_MAP, type GFlowWorkflow } from "@/protocol/types";
 
 const STORAGE_KEY = "geefox.workflow-drafts.v1";
 
@@ -10,6 +10,27 @@ export interface WorkflowDraft {
 interface Drafts {
   activeId?: string;
   entries: WorkflowDraft[];
+}
+
+export function createWorkflow(name = "新建爬虫编排规则", withStart = false): GFlowWorkflow {
+  const start = NODE_SPEC_MAP["flow.start"];
+  return {
+    version: "1.0",
+    id: `wf_${crypto.randomUUID()}`,
+    name,
+    description: "",
+    inputs: [],
+    stateSchema: [{ name: "items", type: "array", initialValue: [] }],
+    nodes: withStart ? [{
+      id: "start",
+      slug: "start",
+      type: "flow.start",
+      label: start.label,
+      position: { x: 80, y: 180 },
+      config: structuredClone(start.defaultConfig),
+    }] : [],
+    edges: [],
+  };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -72,10 +93,12 @@ export function restoreDraft(): GFlowWorkflow | undefined {
   }
 }
 
-export function saveDraft(workflow: GFlowWorkflow): WorkflowDraft[] {
-  const { entries } = readDrafts();
+export function saveDraft(workflow: GFlowWorkflow, activate = true): WorkflowDraft[] {
+  const { activeId, entries } = readDrafts();
   const next = [{ workflow, savedAt: Date.now() }, ...entries.filter((draft) => draft.workflow.id !== workflow.id)];
-  localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeId: workflow.id, entries: next } satisfies Drafts));
+  localStorage.setItem(STORAGE_KEY, JSON.stringify({
+    activeId: activate ? workflow.id : activeId, entries: next,
+  } satisfies Drafts));
   return next;
 }
 

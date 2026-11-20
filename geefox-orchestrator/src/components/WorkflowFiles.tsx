@@ -1,14 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { Modal } from "@arco-design/web-react";
 import { Check, Download, FolderOpen, Save, Trash2, Upload } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { WorkflowThumbnail } from "@/components/WorkflowThumbnail";
-import { copyWorkflow, deleteDraft, listDrafts, parseWorkflow, saveDraft, type WorkflowDraft } from "@/engine/workflowDrafts";
-import type { GFlowWorkflow } from "@/protocol/types";
+import { copyWorkflow, createWorkflow, deleteDraft, listDrafts, parseWorkflow, saveDraft, type WorkflowDraft } from "@/engine/workflowDrafts";
+import type { GFlowWorkflow, WorkflowOperation, WorkflowOperationResult } from "@/protocol/types";
 import { useWorkflowStore } from "@/store/useWorkflowStore";
 
-export function WorkflowFiles({ busy, saveAnchor }: { busy: boolean; saveAnchor: HTMLElement | null }) {
+export interface WorkflowFilesHandle {
+  runOperation: (operation: WorkflowOperation) => WorkflowOperationResult;
+}
+
+function summarize({ id, name, nodes }: GFlowWorkflow) {
+  return { id, name, nodeCount: nodes.length };
+}
+
+export function WorkflowFiles({ busy, saveAnchor, operationsRef }: {
+  busy: boolean; saveAnchor: HTMLElement | null; operationsRef: Ref<WorkflowFilesHandle>;
+}) {
   const fileInput = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLDivElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -21,17 +31,23 @@ export function WorkflowFiles({ busy, saveAnchor }: { busy: boolean; saveAnchor:
   const [status, setStatus] = useState<"saving" | "saved" | "error" | null>(null);
   const [error, setError] = useState("");
 
+  const writeDraft = useCallback((workflow: GFlowWorkflow, activate = true) => {
+    const entries = saveDraft(workflow, activate);
+    if (pending.current?.id === workflow.id) {
+      window.clearTimeout(timer.current);
+      pending.current = null;
+    }
+    if (activate) setStatus("saved");
+    setRecent((current) => current === null ? null : entries);
+  }, []);
+
   const persist = useCallback((workflow: GFlowWorkflow) => {
-    window.clearTimeout(timer.current);
     try {
-      const entries = saveDraft(workflow);
-      if (pending.current?.id === workflow.id) pending.current = null;
-      setStatus("saved");
-      setRecent((current) => current === null ? null : entries);
+      writeDraft(workflow);
     } catch {
       setStatus("error");
     }
-  }, []);
+  }, [writeDraft]);
 
   useEffect(() => {
     const flush = () => { if (pending.current) persist(pending.current); };
@@ -70,30 +86,86 @@ export function WorkflowFiles({ busy, saveAnchor }: { busy: boolean; saveAnchor:
     };
   }, [menuOpen, pendingDelete]);
 
+  const withoutAutosave = (apply: () => void) => {
+    skippingAutosave.current = true;
+    try { apply(); }
+    finally { skippingAutosave.current = false; }
+  };
+
+  const removeWorkflow = (id: string) => {
+    const entries = deleteDraft(id);
+    if (pending.current?.id === id) {
+      pending.current = null;
+      window.clearTimeout(timer.current);
+    }
+    const state = useWorkflowStore.getState();
+    if (state.workflow.id === id) {
+      withoutAutosave(() => {
+        state.clearCanvas();
+        state.setCenterView("flow");
+      });
+      setStatus(null);
+    }
+    useWorkflowStore.setState(({ past, future }) => ({
+      past: past.filter((workflow) => workflow.id !== id),
+      future: future.filter((workflow) => workflow.id !== id),
+    }));
+    setRecent((current) => current === null ? null : entries);
+  };
+
+  useImperativeHandle(operationsRef, () => ({
+    runOperation(operation) {
+      const state = useWorkflowStore.getState();
+      if (state.isRunning) return { ok: false, error: "请等待当前流程运行结束。" };
+      const active = state.workflow;
+      try {
+        const entries = listDrafts();
+        if (operation.action === "list") {
+          const drafts = entries.map(({ workflow }) => workflow.id === active.id ? active : workflow);
+          if (!drafts.some(({ id }) => id === active.id) && (pending.current || active.nodes.length)) drafts.unshift(active);
+          return { ok: true, activeWorkflowId: active.id, workflows: drafts.map(summarize) };
+        }
+        const target = operation.action === "create"
+          ? createWorkflow(operation.name?.trim() || undefined, true)
+          : operation.workflowId === active.id ? active
+            : entries.find(({ workflow }) => workflow.id === operation.workflowId)?.workflow;
+        if (!target) return { ok: false, error: "没有找到指定流程，请重新查看流程列表。" };
+        if (operation.action === "delete") {
+          removeWorkflow(target.id);
+          const workflow = useWorkflowStore.getState().workflow;
+          return { ok: true, activeWorkflowId: workflow.id, target: summarize(target), ...(workflow !== active ? { workflow } : {}) };
+        }
+        if (operation.action === "rename") {
+          const name = operation.name.trim();
+          if (!name) return { ok: false, error: "请填写新的流程名称。" };
+          const renamed = { ...target, name };
+          const isActive = active.id === target.id;
+          writeDraft(renamed, isActive);
+          if (isActive) withoutAutosave(() => state.updateWorkflowMeta({ name }));
+          useWorkflowStore.setState(({ past, future }) => ({
+            past: past.map((workflow) => workflow.id !== active.id && workflow.id === target.id ? { ...workflow, name } : workflow),
+            future: future.map((workflow) => workflow.id !== active.id && workflow.id === target.id ? { ...workflow, name } : workflow),
+          }));
+          return { ok: true, activeWorkflowId: active.id, target: summarize(renamed) };
+        }
+        const workflow = parseWorkflow(target);
+        if (pending.current && pending.current.id !== workflow.id) writeDraft(pending.current);
+        writeDraft(workflow);
+        if (workflow.id !== active.id) withoutAutosave(() => state.loadWorkflow(workflow, false));
+        state.setCenterView("flow");
+        setRecent(null);
+        return { ok: true, activeWorkflowId: workflow.id, target: summarize(workflow), workflow };
+      } catch (cause) {
+        const detail = cause instanceof Error ? cause.message : "";
+        return { ok: false, error: `无法完成流程管理操作。${detail}` };
+      }
+    },
+  }));
+
   const confirmDelete = () => {
     if (!pendingDelete || busy) return;
     try {
-      const entries = deleteDraft(pendingDelete.id);
-      if (pending.current?.id === pendingDelete.id) {
-        pending.current = null;
-        window.clearTimeout(timer.current);
-      }
-      const state = useWorkflowStore.getState();
-      if (state.workflow.id === pendingDelete.id) {
-        skippingAutosave.current = true;
-        try {
-          state.clearCanvas();
-          state.setCenterView("flow");
-        } finally {
-          skippingAutosave.current = false;
-        }
-        setStatus(null);
-      }
-      useWorkflowStore.setState(({ past, future }) => ({
-        past: past.filter((workflow) => workflow.id !== pendingDelete.id),
-        future: future.filter((workflow) => workflow.id !== pendingDelete.id),
-      }));
-      setRecent(entries);
+      removeWorkflow(pendingDelete.id);
       setError("");
       setPendingDelete(null);
       requestAnimationFrame(() => menuButton.current?.focus());

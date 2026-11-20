@@ -79,6 +79,7 @@
             "tool_call",
             "tool_result",
             "graph_patch",
+            "workflow_operation",
             "dry_run_report",
             "output_review",
             "error",
@@ -89,6 +90,16 @@
         "toolName": { "type": "string" },
         "toolArgs": { "type": "object" },
         "toolResult": {},
+        "requestId": { "type": "string" },
+        "operation": {
+          "type": "object",
+          "required": ["action"],
+          "properties": {
+            "action": { "enum": ["list", "create", "open", "rename", "delete"] },
+            "workflowId": { "type": "string" },
+            "name": { "type": "string" }
+          }
+        },
         "patches": {
           "type": "array",
           "items": { "$ref": "#/$defs/GraphPatchOp" }

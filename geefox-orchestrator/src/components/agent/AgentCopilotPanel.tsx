@@ -23,7 +23,7 @@ import remarkGfm from "remark-gfm";
 import { useWorkflowStore } from "@/store/useWorkflowStore";
 import { AgentChanges, summarizeAgentChanges, type AgentChangesReport } from "./AgentChanges";
 import { readSse } from "@/engine/sse";
-import type { GFlowWorkflow, GraphPatchOp, RunReceipt } from "@/protocol/types";
+import type { GFlowWorkflow, GraphPatchOp, RunReceipt, WorkflowOperation, WorkflowOperationResult } from "@/protocol/types";
 
 interface LLMFormConfig {
   baseUrl: string;
@@ -68,6 +68,7 @@ interface ToolArgs {
   nodeId?: string;
   selector?: string;
   reason?: string;
+  name?: string;
 }
 
 interface ToolResult {
@@ -79,6 +80,7 @@ interface ToolResult {
   textPreviews?: Array<{ path: Array<string | number>; originalLength: number; previewLength: number }>;
   pageRecovery?: "live" | "reopened";
   replayMode?: "tab_open";
+  target?: { name: string };
 }
 
 type AgentEvent =
@@ -86,6 +88,7 @@ type AgentEvent =
   | { type: "thinking" | "done" }
   | { type: "text_delta" | "error"; content: string }
   | { type: "graph_patch"; patches: GraphPatchOp[] }
+  | { type: "workflow_operation"; requestId: string; operation: WorkflowOperation }
   | { type: "recon_summary"; recon: ReconSummary }
   | { type: "dry_run_report"; report: DryRunReport; run?: RunReceipt }
   | { type: "output_review"; report: OutputReviewReport }
@@ -142,6 +145,11 @@ const TOOL_LABELS: Record<string, string> = {
   actuator_interact_and_recon: "操作并检查页面",
   actuator_test_locator: "验证元素定位",
   canvas_set_workflow_meta: "更新流程信息",
+  workspace_list_workflows: "查看流程列表",
+  workspace_create_workflow: "新建流程",
+  workspace_open_workflow: "打开流程",
+  workspace_rename_workflow: "重命名流程",
+  workspace_delete_workflow: "删除流程",
   canvas_describe_node: "查看节点参数",
   canvas_upsert_node: "写入节点",
   canvas_remove_node: "移除节点",
@@ -193,9 +201,9 @@ function AgentFeedEntry({ part, streaming, markdown }: { part: AgentFeedPart; st
         <div role="alert" className="agent-alert"><AlertCircle size={16} aria-hidden="true" /><p>{part.content}</p></div>
       );
     case "tool_call": {
-      const target = part.toolArgs?.id || part.toolArgs?.nodeId || part.toolArgs?.selector;
       const inspected = part.toolName === "actuator_inspect_step" || part.toolName === "actuator_replay_step";
       const result = part.result;
+      const target = result?.target?.name || part.toolArgs?.name || part.toolArgs?.id || part.toolArgs?.nodeId || part.toolArgs?.selector;
       const failure = result?.error || result?.ok === false;
       return (
         <div className="agent-tool">
@@ -304,8 +312,9 @@ function AgentFeedEntry({ part, streaming, markdown }: { part: AgentFeedPart; st
   }
 }
 
-export function AgentCopilotPanel({ onCollapse, onFailure }: {
+export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }: {
   onCollapse: () => void; onFailure: (failed: boolean) => void;
+  onWorkflowOperation: (operation: WorkflowOperation) => WorkflowOperationResult;
 }) {
   const isRunning = useWorkflowStore((s) => s.isRunning);
   const streaming = useWorkflowStore((s) => s.agentStreaming);
@@ -449,6 +458,15 @@ export function AgentCopilotPanel({ onCollapse, onFailure }: {
     let pendingReason: string | undefined;
     let pendingNodeId: string | undefined;
     let dryRunWorkflow: GFlowWorkflow | undefined;
+    let baseline = state.workflow;
+    const reportChanges = (workflow: GFlowWorkflow) => {
+      if (!hasCheckpoint || workflow.id !== baseline.id) return;
+      const report = summarizeAgentChanges(baseline, workflow, reasons);
+      setFeed((items) => {
+        const item = items.at(-1);
+        return item?.id === asstId ? [...items.slice(0, -1), { ...item, parts: [...item.parts, { type: "changes", report }] }] : items;
+      });
+    };
 
     try {
       const resp = await fetch("/api/agent/chat/stream", {
@@ -458,6 +476,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure }: {
         body: JSON.stringify({
           messages: historyMessages,
           workflow: state.workflow,
+          workflowManagement: true,
           sessionId: state.sessionId,
           llmConfig: llmCfg.apiKey ? llmCfg : undefined,
         }),
@@ -470,6 +489,31 @@ export function AgentCopilotPanel({ onCollapse, onFailure }: {
       let receivedTerminal = false;
       for await (const { data } of readSse(resp.body)) {
         const evt = data as AgentEvent;
+        if (evt.type === "workflow_operation") {
+          controller.signal.throwIfAborted();
+          const previous = useWorkflowStore.getState().workflow;
+          const result = onWorkflowOperation(evt.operation);
+          if (result.ok) {
+            const active = useWorkflowStore.getState().workflow;
+            if (active.id !== previous.id) {
+              if (evt.operation.action !== "delete") reportChanges(previous);
+              baseline = active;
+              hasCheckpoint = false;
+              reasons.clear();
+              dryRunWorkflow = undefined;
+            } else if (!hasCheckpoint) {
+              baseline = active;
+            }
+          }
+          const ack = await fetch(`/api/agent/workflow-operations/${encodeURIComponent(evt.requestId)}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(result),
+            signal: controller.signal,
+          });
+          if (!ack.ok) throw new Error("Agent 未收到流程操作结果，已停止后续编排。");
+          continue;
+        }
         if (evt.type === "tool_call") {
           pendingReason = evt.toolArgs?.reason;
           pendingNodeId = evt.toolArgs?.id ?? evt.toolArgs?.nodeId;
@@ -500,13 +544,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure }: {
         : error instanceof Error ? error.message : "Agent 请求失败";
       receiveEvent({ type: "error", content: message });
     } finally {
-      if (hasCheckpoint) {
-        const report = summarizeAgentChanges(state.workflow, useWorkflowStore.getState().workflow, reasons);
-        setFeed((items) => {
-          const item = items.at(-1);
-          return item?.id === asstId ? [...items.slice(0, -1), { ...item, parts: [...item.parts, { type: "changes", report }] }] : items;
-        });
-      }
+      reportChanges(useWorkflowStore.getState().workflow);
       requestRef.current = null;
       setThinking(false);
       state.setAgentStreaming(false);

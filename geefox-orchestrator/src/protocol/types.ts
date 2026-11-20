@@ -252,6 +252,18 @@ export interface RunReceipt {
   datasets: Record<string, unknown[]>;
 }
 
+export type WorkflowOperation =
+  | { action: "list" }
+  | { action: "create"; name?: string }
+  | { action: "open" | "delete"; workflowId: string }
+  | { action: "rename"; workflowId: string; name: string };
+
+export type WorkflowSummary = { id: string; name: string; nodeCount: number };
+
+export type WorkflowOperationResult =
+  | { ok: false; error: string }
+  | { ok: true; activeWorkflowId: string; target?: WorkflowSummary; workflows?: WorkflowSummary[]; workflow?: GFlowWorkflow };
+
 export interface GraphPatchOp {
   op:
     | "reset_workflow"

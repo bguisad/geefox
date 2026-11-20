@@ -13,7 +13,7 @@ import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioTooltipLayer } from "@/components/ui/StudioTooltipLayer";
 import { NodeInspector } from "@/components/inspector/NodeInspector";
 import { NodePaletteSidebar } from "@/components/sidebar/NodePaletteSidebar";
-import { WorkflowFiles } from "@/components/WorkflowFiles";
+import { WorkflowFiles, type WorkflowFilesHandle } from "@/components/WorkflowFiles";
 import { WorkflowRunControls, type RunFeedback } from "@/components/WorkflowRunControls";
 import { analyzeWorkflowDiagnostics } from "@/engine/diagnostics";
 import { useWorkflowStore } from "@/store/useWorkflowStore";
@@ -54,6 +54,7 @@ export function App() {
   const canRedo = useWorkflowStore((s) => s.future.length > 0);
   const [runFeedback, setRunFeedback] = useState<RunFeedback | null>(null);
   const [saveAnchor, setSaveAnchor] = useState<HTMLSpanElement | null>(null);
+  const workflowFiles = useRef<WorkflowFilesHandle>(null);
   const [agentOpen, setAgentOpen] = useState(() => readPreference("agent-open") === "true");
   const [agentWidth, setAgentWidth] = useState(() => Number(readPreference("agent-width")) || 350);
   const [workspaceWidth, setWorkspaceWidth] = useState(() => window.innerWidth);
@@ -176,7 +177,7 @@ export function App() {
               setQuickDrop(null);
               setInsertEdgeId(null);
             }}><FilePlus2 size={16} /><span>新建流程</span></StudioButton>
-          <WorkflowFiles busy={busy} saveAnchor={saveAnchor} />
+          <WorkflowFiles busy={busy} saveAnchor={saveAnchor} operationsRef={workflowFiles} />
           <WorkflowRunControls onFeedback={setRunFeedback} />
           <StudioButton className="studio-icon-button theme-switch" aria-label={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"}
             title={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
@@ -239,7 +240,9 @@ export function App() {
               event.preventDefault();
               changeAgentWidth(shownAgentWidth + (event.key === "ArrowLeft" ? 24 : -24));
             }} />
-          <AgentCopilotPanel onCollapse={toggleAgent} onFailure={setAgentFailed} />
+          <AgentCopilotPanel onCollapse={toggleAgent} onFailure={setAgentFailed}
+            onWorkflowOperation={(operation) => workflowFiles.current?.runOperation(operation)
+              ?? { ok: false, error: "流程管理器尚未加载。" }} />
         </aside>
         {(!showAgent && !focused) && <StudioButton className="floating-panel panel-launcher agent-launcher"
           data-canvas-obstacle aria-controls="workflow-agent" aria-expanded={false} onClick={toggleAgent}>
