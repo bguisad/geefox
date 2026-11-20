@@ -20,7 +20,8 @@ import {
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { useWorkflowStore } from "@/store/useWorkflowStore";
+import { patchWorkflow, useWorkflowStore, workspaceSessionId } from "@/store/useWorkflowStore";
+import { listDrafts, saveDraft } from "@/engine/workflowDrafts";
 import { AgentChanges, summarizeAgentChanges, type AgentChangesReport } from "./AgentChanges";
 import { readSse } from "@/engine/sse";
 import type { GFlowWorkflow, GraphPatchOp, RunReceipt, WorkflowOperation, WorkflowOperationResult } from "@/protocol/types";
@@ -459,6 +460,11 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
     let pendingNodeId: string | undefined;
     let dryRunWorkflow: GFlowWorkflow | undefined;
     let baseline = state.workflow;
+    let agentWorkflow = baseline;
+    const currentAgentWorkflow = () => {
+      const active = useWorkflowStore.getState().workflow;
+      return active.id === agentWorkflow.id ? active : agentWorkflow;
+    };
     const reportChanges = (workflow: GFlowWorkflow) => {
       if (!hasCheckpoint || workflow.id !== baseline.id) return;
       const report = summarizeAgentChanges(baseline, workflow, reasons);
@@ -478,6 +484,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
           workflow: state.workflow,
           workflowManagement: true,
           sessionId: state.sessionId,
+          workspaceSessionId,
           llmConfig: llmCfg.apiKey ? llmCfg : undefined,
         }),
       });
@@ -491,18 +498,19 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
         const evt = data as AgentEvent;
         if (evt.type === "workflow_operation") {
           controller.signal.throwIfAborted();
-          const previous = useWorkflowStore.getState().workflow;
+          const previous = currentAgentWorkflow();
           const result = onWorkflowOperation(evt.operation);
           if (result.ok) {
-            const active = useWorkflowStore.getState().workflow;
-            if (active.id !== previous.id) {
+            const active = result.workflow;
+            if (active && active.id !== previous.id) {
               if (evt.operation.action !== "delete") reportChanges(previous);
-              baseline = active;
+              agentWorkflow = baseline = active;
+              state.setAgentStreaming(true, active.id);
               hasCheckpoint = false;
               reasons.clear();
               dryRunWorkflow = undefined;
             } else if (!hasCheckpoint) {
-              baseline = active;
+              baseline = currentAgentWorkflow();
             }
           }
           const ack = await fetch(`/api/agent/workflow-operations/${encodeURIComponent(evt.requestId)}`, {
@@ -517,8 +525,8 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
         if (evt.type === "tool_call") {
           pendingReason = evt.toolArgs?.reason;
           pendingNodeId = evt.toolArgs?.id ?? evt.toolArgs?.nodeId;
-          if (BROWSER_TOOLS.has(evt.toolName)) state.followBrowser();
-          if (evt.toolName === "actuator_dry_run_workflow") dryRunWorkflow = useWorkflowStore.getState().workflow;
+          if (BROWSER_TOOLS.has(evt.toolName) && useWorkflowStore.getState().workflow.id === agentWorkflow.id) state.followBrowser();
+          if (evt.toolName === "actuator_dry_run_workflow") dryRunWorkflow = currentAgentWorkflow();
         }
         if (evt.type === "dry_run_report" && evt.run) state.applyRunResult(evt.run, dryRunWorkflow, true);
         if (evt.type === "graph_patch" && Array.isArray(evt.patches) && evt.patches.length) {
@@ -531,7 +539,15 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
           const updated = evt.patches.filter((patch) => patch.op === "update_node");
           const focusId = (added ?? updated.find((patch) => patch.node?.id === pendingNodeId || patch.node?.slug === pendingNodeId)
             ?? updated[0])?.node?.id;
-          state.applyGraphPatches(evt.patches, { checkpoint, focusId });
+          const active = useWorkflowStore.getState().workflow;
+          if (active.id === agentWorkflow.id) {
+            state.applyGraphPatches(evt.patches, { checkpoint, focusId });
+            agentWorkflow = useWorkflowStore.getState().workflow;
+          } else {
+            const saved = listDrafts().find(({ workflow }) => workflow.id === agentWorkflow.id)?.workflow ?? agentWorkflow;
+            agentWorkflow = patchWorkflow(saved, evt.patches).workflow;
+            if (agentWorkflow !== saved) saveDraft(agentWorkflow, false);
+          }
           if (checkpoint) hasCheckpoint = true;
         }
         if (evt.type === "done" || evt.type === "error") receivedTerminal = true;
@@ -544,7 +560,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
         : error instanceof Error ? error.message : "Agent 请求失败";
       receiveEvent({ type: "error", content: message });
     } finally {
-      reportChanges(useWorkflowStore.getState().workflow);
+      reportChanges(currentAgentWorkflow());
       requestRef.current = null;
       setThinking(false);
       state.setAgentStreaming(false);

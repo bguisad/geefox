@@ -7,7 +7,10 @@ computed styles, NetworkTap XHR capture, and DOMDistiller) — never static curl
 
 from __future__ import annotations
 
+import asyncio
 import json
+import uuid
+from contextlib import suppress
 from copy import deepcopy
 from typing import Any
 import httpx
@@ -18,6 +21,7 @@ from geefox_actuator.engine.debug import sample_value
 from geefox_actuator.engine.kernel import ActuatorRunner
 from geefox_actuator.models.ir import GFlowWorkflow
 from geefox_actuator.protocol import get_node_spec_map
+from geefox_actuator.server.sessions import workflow_session_id
 from geefox_agent.graph_builder import CanvasGraphBuilder, ConnectionScopeError
 from geefox_agent.quality import OutputReview, has_sample, output_samples, preview_rows, review_output
 
@@ -239,10 +243,15 @@ class ActuatorToolkit:
         graph_builder: CanvasGraphBuilder,
         actuator_url: str = "http://127.0.0.1:8765",
         session_id: str | None = None,
+        workspace_session_id: str | None = None,
     ) -> None:
         self.graph = graph_builder
         self.actuator_url = actuator_url.rstrip("/")
-        self.session_id = session_id or "agent_live_session"
+        self._session_id = session_id or f"agent_{uuid.uuid4().hex}"
+        self._workspace_session_id = workspace_session_id
+        self._lease_id = f"agent-{uuid.uuid4().hex}"
+        self._remote_leases: set[str] = set()
+        self._lease_task: asyncio.Task | None = None
         self._local_session: BrowserSession | None = None
         self._debug_runner: ActuatorRunner | None = None
         self._last_run: dict[str, Any] | None = None
@@ -253,7 +262,16 @@ class ActuatorToolkit:
         workflow = self.graph.snapshot_dict()
         return [workflow[key] for key in ("id", "nodes", "edges", "inputs", "stateSchema")]
 
-    def switch_workflow(self, workflow: GFlowWorkflow) -> None:
+    @property
+    def session_id(self) -> str:
+        if self._workspace_session_id:
+            return workflow_session_id(self._workspace_session_id, self.graph.workflow.id)
+        return self._session_id
+
+    async def switch_workflow(self, workflow: GFlowWorkflow) -> None:
+        if self._local_session is not None:
+            await self._local_session.close()
+            self._local_session = None
         self.graph.workflow = workflow
         self._last_run = None
         self._last_graph = None
@@ -261,12 +279,30 @@ class ActuatorToolkit:
         self._debug_runner = None
 
     async def _use_remote_actuator(self) -> bool:
+        if self._local_session is not None:
+            return False
         try:
             async with httpx.AsyncClient(timeout=2.5) as client:
-                resp = await client.get(f"{self.actuator_url}/health")
-                return resp.status_code == 200
-        except Exception:
+                resp = await client.put(self._lease_url(self.session_id))
+                resp.raise_for_status()
+        except httpx.HTTPError:
+            if self.session_id in self._remote_leases:
+                raise RuntimeError("与 Actuator 的连接中断，无法继续使用原来的浏览器现场。") from None
             return False
+        self._remote_leases.add(self.session_id)
+        if self._lease_task is None:
+            self._lease_task = asyncio.create_task(self._renew_leases())
+        return True
+
+    def _lease_url(self, session_id: str) -> str:
+        return f"{self.actuator_url}/sessions/{session_id}/leases/{self._lease_id}"
+
+    async def _renew_leases(self) -> None:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            while True:
+                await asyncio.sleep(12)
+                await asyncio.gather(*(client.put(self._lease_url(sid)) for sid in self._remote_leases),
+                                     return_exceptions=True)
 
     async def _get_local_session(self) -> BrowserSession:
         if self._local_session is None:
@@ -274,6 +310,16 @@ class ActuatorToolkit:
         return self._local_session
 
     async def close(self) -> None:
+        if self._lease_task is not None:
+            self._lease_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._lease_task
+            self._lease_task = None
+        if self._remote_leases:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                await asyncio.gather(*(client.delete(self._lease_url(sid)) for sid in self._remote_leases),
+                                     return_exceptions=True)
+            self._remote_leases.clear()
         if self._local_session is not None:
             await self._local_session.close()
             self._local_session = None
@@ -360,7 +406,6 @@ class ActuatorToolkit:
         }
         if await self._use_remote_actuator():
             async with httpx.AsyncClient(timeout=45.0) as client:
-                await client.post(f"{self.actuator_url}/sessions", json={"sessionId": self.session_id, "headless": True})
                 resp = await client.post(f"{self.actuator_url}/sessions/{self.session_id}/recon", json=req_body)
                 resp.raise_for_status()
                 report = resp.json()

@@ -3,7 +3,7 @@ import { StudioButton } from "@/components/ui/StudioButton";
 import { useState } from "react";
 import { Crosshair, Plus, Trash2 } from "lucide-react";
 import type { SmartLocator, StructuredFieldSpec } from "@/protocol/types";
-import { useWorkflowStore } from "@/store/useWorkflowStore";
+import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 
 interface Props {
   fields: StructuredFieldSpec[];
@@ -17,15 +17,19 @@ export function FieldExtractorTable({ fields, onChange, collection, onPickCollec
   const rows = Array.isArray(fields) ? fields : [];
   const [source, setSource] = useState<"innerText" | "resolvedUrl" | "attribute">("innerText");
   const [attribute, setAttribute] = useState("href");
-  const ready = useWorkflowStore((state) => state.actuatorOnline && !state.isRunning && !state.agentStreaming);
+  const ready = useWorkflowStore((state) => state.actuatorOnline && !state.isRunning && !isAgentEditing(state));
   const startPick = useWorkflowStore((state) => state.startElementPicker);
-  const relativeTo = collection?.strategy === "css" && typeof collection.selector === "string" && !collection.selector.includes("{{")
-    ? collection.selector : undefined;
+  const relativeStrategy = collection?.strategy === "xpath" ? "xpath" : "css";
+  const relativeTo = (collection?.strategy === "css" || collection?.strategy === "xpath")
+    && typeof collection.selector === "string" && !collection.selector.includes("{{") ? collection.selector.trim() : undefined;
 
-  const pickField = () => startPick((element) => {
+  const pickField = () => startPick((element, _choice, strategy) => {
+    const selectors = strategy === "xpath"
+      ? { element: element.xpathSelector, relative: element.relativeXPath, link: element.linkXPath, relativeLink: element.linkRelativeXPath }
+      : { element: element.cssSelector, relative: element.relativeSelector, link: element.linkSelector, relativeLink: element.linkRelativeSelector };
     const selector = source === "resolvedUrl"
-      ? (onPickCollection ? element.linkRelativeSelector : element.linkSelector)
-      : (onPickCollection ? element.relativeSelector : element.cssSelector);
+      ? (onPickCollection ? selectors.relativeLink : selectors.link)
+      : (onPickCollection ? selectors.relative : selectors.element);
     if (!selector) return onPickCollection ? "请选择列表项内部对应的元素。" : "请选择网页中的链接。";
     const key = attribute.trim();
     if (source === "attribute" && !element.attributes?.some(({ name }) => name === key)) {
@@ -33,14 +37,15 @@ export function FieldExtractorTable({ fields, onChange, collection, onPickCollec
     }
     onAddPicked({
       name: source === "resolvedUrl" ? "url" : source === "attribute" ? key : /^h[1-6]$/.test(element.tag) ? "title" : "text",
-      selector, strategy: "css", source,
+      selector, strategy, source,
       type: source === "resolvedUrl" ? "url" : "string",
       attribute: source === "resolvedUrl" ? "href" : source === "attribute" ? key : undefined,
       ...(onPickCollection ? {} : { scope: "page", frameChain: element.frameChain }),
       transforms: ["trim"],
     });
   }, {
-    relativeTo, frameChain: collection?.frameChain,
+    relativeTo, relativeStrategy, frameChain: collection?.frameChain,
+    strategy: onPickCollection ? relativeStrategy : rows.at(-1)?.strategy === "xpath" ? "xpath" : "css",
     label: onPickCollection ? "点选列表项内的字段元素" : "点选要读取的网页元素",
   });
 
@@ -72,7 +77,8 @@ export function FieldExtractorTable({ fields, onChange, collection, onPickCollec
         <div>
           <span className="field-label">提取字段</span>
           <p className="inspector-hint">
-            用 <code>:scope</code> 读取卡片自身。
+            {onPickCollection ? <>用 <code>:scope</code>（CSS）或 <code>.</code>（XPath）读取列表项自身。</>
+              : "每个字段可单独设置选择器和取值方式。"}
           </p>
         </div>
         <StudioButton
@@ -97,7 +103,7 @@ export function FieldExtractorTable({ fields, onChange, collection, onPickCollec
         {source === "attribute" && <input aria-label="点选字段属性名" placeholder="属性名，如 href" value={attribute} onChange={(event) => setAttribute(event.target.value)} />}
         <StudioButton type="button" className="studio-button" disabled={!ready || (!!onPickCollection && !relativeTo) || (source === "attribute" && !attribute.trim())}
           onClick={pickField}><Crosshair size={14} /> 点选添加字段</StudioButton>
-        {onPickCollection && !relativeTo && <small>先点选列表项，或填写 CSS 列表定位器。</small>}
+        {onPickCollection && !relativeTo && <small>先点选列表项，或填写 CSS / XPath 列表定位器。</small>}
       </div>
 
       <div className="space-y-2">
@@ -123,7 +129,8 @@ export function FieldExtractorTable({ fields, onChange, collection, onPickCollec
                 <input
                   value={row.selector}
                   onChange={(e) => updateRow(idx, { selector: e.target.value })}
-                  placeholder="相对子选择器 (如 h2 a / .price / :scope)"
+                  placeholder={row.strategy === "xpath" ? (onPickCollection ? "相对 XPath，如 .//h2/a" : "XPath，如 //h1")
+                    : (onPickCollection ? "CSS，如 h2 a / :scope" : "CSS，如 h1 或 .title")}
                   className="extract-field-selector font-mono"
                   aria-label={`字段 ${idx + 1} 选择器`}
                 />
@@ -138,6 +145,12 @@ export function FieldExtractorTable({ fields, onChange, collection, onPickCollec
               </div>
 
               <div className="extract-field-options">
+                <Select value={row.strategy ?? "css"} aria-label={`字段 ${idx + 1} 选择器类型`}
+                  onChange={(value) => updateRow(idx, { strategy: value as StructuredFieldSpec["strategy"] })}>
+                  <Select.Option value="css">CSS</Select.Option>
+                  <Select.Option value="xpath">XPath</Select.Option>
+                  <Select.Option value="text">Text</Select.Option>
+                </Select>
                 <Select
                   value={row.source}
                   onChange={(nextValue) =>

@@ -7,7 +7,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { CATEGORY_MAP, GFlowNode, NODE_SPEC_MAP, nodeDisplayName } from "@/protocol/types";
-import { useWorkflowStore } from "@/store/useWorkflowStore";
+import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { getNodeIcon } from "@/components/nodeVisuals";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { DisclosureIndicator } from "@/components/ui/Disclosure";
@@ -171,7 +171,7 @@ export const ContainerNodeCard = memo(({ node: gNode, selected }: CardProps) => 
   const cat = spec ? CATEGORY_MAP[spec.category] : undefined;
   const color = nodeColors[spec?.category] || cat?.color || "var(--accent)";
   const Icon = getNodeIcon(gNode.type, spec?.category);
-  const editingLocked = useWorkflowStore((s) => s.isRunning || s.agentStreaming);
+  const editingLocked = useWorkflowStore((s) => s.isRunning || isAgentEditing(s));
   const status = useWorkflowStore((s) => s.nodeStatuses[gNode.id] || "idle");
   const sample = useWorkflowStore((s) => s.pinnedSamples[gNode.id]);
   const handles = spec?.outputHandles ?? [];

@@ -3,7 +3,7 @@ import { Image, ResizeBox } from "@arco-design/web-react";
 import { AlertCircle, CheckCircle2, ListTree, Loader2, Table2, X, XCircle, ZoomIn } from "lucide-react";
 import { Disclosure, DisclosureIndicator } from "@/components/ui/Disclosure";
 import { DatasetInspector } from "@/components/debugger/DatasetInspector";
-import { useWorkflowStore } from "@/store/useWorkflowStore";
+import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import type { StepTrace } from "@/protocol/types";
 import { readPreference, savePreference } from "@/engine/appearance";
 import { StudioButton } from "@/components/ui/StudioButton";
@@ -42,7 +42,7 @@ function TraceValues({ trace }: { trace: StepTrace }) {
 }
 
 function TraceInspector({ trace, onInspect }: { trace: StepTrace; onInspect: () => void }) {
-  const busy = useWorkflowStore((s) => s.isRunning || s.agentStreaming);
+  const busy = useWorkflowStore((s) => s.isRunning || isAgentEditing(s));
   const nodeExists = useWorkflowStore((s) => s.workflow.nodes.some((node) => node.id === trace.nodeId));
   const [running, setRunning] = useState(false);
   const [replayed, setReplayed] = useState<{ trace: StepTrace; pageRecovery: string } | null>(null);
@@ -50,7 +50,7 @@ function TraceInspector({ trace, onInspect }: { trace: StepTrace; onInspect: () 
 
   const replay = async () => {
     const state = useWorkflowStore.getState();
-    if (!trace.checkpointId || state.isRunning || state.agentStreaming) return;
+    if (!trace.checkpointId || state.isRunning || isAgentEditing(state)) return;
     state.setIsRunning(true);
     setRunning(true);
     setError("");
@@ -159,7 +159,8 @@ export function LiveDebugDock({ visible }: { visible: boolean }) {
       clearInterval(keepAlive);
       clearTimeout(retry);
       socket.onclose = null;
-      socket.close();
+      socket.onmessage = null;
+      socket.close(useWorkflowStore.getState().sessionId === sessionId ? 1000 : 4001);
     };
   }, [actuatorOnline, sessionId, handleActuatorEvent]);
 

@@ -170,16 +170,17 @@ class ActuatorRunner:
             if not compiled.entry_node_id:
                 raise ValueError("Workflow has no executable entry node.")
 
-            await self._exec_chain(
-                entry_ids=[compiled.entry_node_id],
-                compiled=compiled,
-                session=active_session,
-                scope=root_scope,
-                run_id=run_id,
-                traces=traces,
-                datasets=datasets,
-                node_outputs=node_outputs,
-            )
+            async with active_session.temporary_pages():
+                await self._exec_chain(
+                    entry_ids=[compiled.entry_node_id],
+                    compiled=compiled,
+                    session=active_session,
+                    scope=root_scope,
+                    run_id=run_id,
+                    traces=traces,
+                    datasets=datasets,
+                    node_outputs=node_outputs,
+                )
 
             status = "stopped" if self._stop_requested else "completed"
             duration_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -402,6 +403,8 @@ class ActuatorRunner:
             ), "live"
         if checkpoint.scope.loop_element is not None:
             raise StepReplayError("原 DOM 循环元素已不可用，请重新试跑以定位该元素。")
+        if not node.type.startswith(("extract.", "wait.")) and node.type != "data.transform":
+            raise StepReplayError("原页面现场已失效，请重新建立页面后再试跑此步骤。")
         url = checkpoint.page_url
         if url and url != "about:blank" and not url.startswith(("http://", "https://", "file://")):
             raise StepReplayError("原页面无法从其地址重新打开，请重新试跑。")
@@ -925,13 +928,20 @@ class ActuatorRunner:
                         worker_sess._started = True
                         try:
                             await _run_one_iteration(idx, item, len(data_list), worker_sess)
+                            worker_sess.transfer_retained_pages_to(session)
                         except (LoopBreakSignal, LoopContinueSignal):
                             return
                         finally:
-                            if not worker_page.is_closed():
-                                await worker_page.close()
+                            await worker_sess.close_pages()
 
-                await asyncio.gather(*(_concurrent_worker(i, it) for i, it in enumerate(data_list)))
+                workers = [asyncio.create_task(_concurrent_worker(i, item)) for i, item in enumerate(data_list)]
+                try:
+                    await asyncio.gather(*workers)
+                finally:
+                    for worker in workers:
+                        if not worker.done():
+                            worker.cancel()
+                    await asyncio.gather(*workers, return_exceptions=True)
             else:
                 for idx, item in enumerate(data_list):
                     if self._stop_requested:

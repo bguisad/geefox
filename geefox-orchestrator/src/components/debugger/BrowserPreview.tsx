@@ -2,8 +2,8 @@ import { StudioButton } from "@/components/ui/StudioButton";
 import { Disclosure } from "@/components/ui/Disclosure";
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type WheelEvent } from "react";
 import { ArrowLeft, ArrowRight, Check, Copy, Crosshair, Globe, Loader2, Monitor, MousePointer2, RotateCw, X } from "lucide-react";
-import type { BrowserElement } from "@/protocol/types";
-import { useWorkflowStore, type ElementPickerOptions } from "@/store/useWorkflowStore";
+import type { BrowserElement, PickerSelectorStrategy } from "@/protocol/types";
+import { isAgentEditing, useWorkflowStore, type ElementPickerOptions } from "@/store/useWorkflowStore";
 
 interface Size { width: number; height: number }
 interface Point { x: number; y: number }
@@ -16,6 +16,7 @@ type PreviewAction =
   | ({ action: "scroll"; deltaX: number; deltaY: number } & Point)
   | { action: "back" }
   | { action: "keyboard"; inputs: PreviewInput[] };
+type VersionedPreviewAction = PreviewAction & { pageVersion: string };
 
 const SELECTION_LABEL_HEIGHT = 20;
 const SELECTION_LABEL_GAP = 4;
@@ -61,32 +62,51 @@ function getImagePoint(event: MouseEvent<HTMLElement>, source: Size): Point | nu
 
 async function inspectPoint(
   sessionId: string, point: Point, signal: AbortSignal, includeAttributes = false, picker?: ElementPickerOptions | null,
-  navigation: ElementStep[] = [],
+  navigation: ElementStep[] = [], pageVersion?: string | null,
 ): Promise<BrowserElement | null> {
   const response = await fetch(`/api/actuator/sessions/${sessionId}/pick-element`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...point, includeAttributes, navigation, collection: picker?.collection, relativeTo: picker?.relativeTo, frameChain: picker?.frameChain }),
+    body: JSON.stringify({ ...point, pageVersion, includeAttributes, navigation, collection: picker?.collection,
+      relativeTo: picker?.relativeTo, relativeStrategy: picker?.relativeStrategy, frameChain: picker?.frameChain }),
     signal,
   });
-  if (!response.ok) throw new Error(`元素检查失败（HTTP ${response.status}）`);
+  if (!response.ok) {
+    const result = await response.json();
+    if (response.status === 409) await refreshPreviewFrame(sessionId);
+    throw new Error(typeof result.detail === "string" ? result.detail : "元素检查失败");
+  }
   return (await response.json()).element;
+}
+
+async function refreshPreviewFrame(sessionId: string, signal?: AbortSignal) {
+  const before = useWorkflowStore.getState();
+  const response = await fetch("/api/actuator/sessions/" + sessionId + "/screenshot", { cache: "no-store", signal });
+  if (!response.ok) return;
+  const data = await response.json();
+  const state = useWorkflowStore.getState();
+  if (!signal?.aborted && state.sessionId === sessionId && state.liveFrameBase64 === before.liveFrameBase64
+    && state.livePageVersion === before.livePageVersion) {
+    state.setLiveViewport(data.screenshotBase64, data.url || undefined, data.pageVersion);
+  }
 }
 
 export function BrowserPreview() {
   const sessionId = useWorkflowStore((s) => s.sessionId);
   const serverOnline = useWorkflowStore((s) => s.actuatorOnline);
-  const busy = useWorkflowStore((s) => s.isRunning || s.agentStreaming);
+  const busy = useWorkflowStore((s) => s.isRunning || isAgentEditing(s));
   const pickerActive = useWorkflowStore((s) => s.elementPickerActive);
   const pickerOptions = useWorkflowStore((s) => s.elementPickerOptions);
   const cancelElementPicker = useWorkflowStore((s) => s.cancelElementPicker);
   const frame = useWorkflowStore((s) => s.liveFrameBase64);
   const pageUrl = useWorkflowStore((s) => s.livePageUrl);
+  const pageVersion = useWorkflowStore((s) => s.livePageVersion);
 
   const [url, setUrl] = useState("");
   const [opening, setOpening] = useState(false);
   const [preparingPicker, setPreparingPicker] = useState(false);
   const [appliedSelection, setAppliedSelection] = useState<PickConfirmation | null>(null);
+  const [strategy, setStrategy] = useState<PickerSelectorStrategy>(pickerOptions?.strategy ?? "css");
   const [error, setError] = useState("");
   const [hoverEnabled, setHoverEnabled] = useState(true);
   const [keyboardFocused, setKeyboardFocused] = useState(false);
@@ -101,7 +121,7 @@ export function BrowserPreview() {
   const keyboardInput = useRef<HTMLTextAreaElement>(null);
   const operateButton = useRef<HTMLButtonElement>(null);
   const composing = useRef(false);
-  const queuedActions = useRef<PreviewAction[]>([]);
+  const queuedActions = useRef<VersionedPreviewAction[]>([]);
   const sendingActions = useRef(false);
   const hoverTimer = useRef<number | null>(null);
   const hoverRequest = useRef<AbortController | null>(null);
@@ -113,18 +133,65 @@ export function BrowserPreview() {
 
   const hasPicture = Boolean(frame && pageUrl && pageUrl !== "about:blank");
   const inspectEnabled = hoverEnabled || pickerActive;
-  const canInspect = hasPicture && inspectEnabled && serverOnline && !busy && !preparingPicker;
+  const canInspect = hasPicture && Boolean(pageVersion) && inspectEnabled && serverOnline && !busy && !preparingPicker;
   const element = canInspect ? pinned ?? hovered : null;
-  const selector = element ? [...(element.frameChain ?? []), element.cssSelector].join(" › ") : "";
+  const elementSelector = strategy === "xpath" ? element?.xpathSelector : element?.cssSelector;
+  const matchCount = strategy === "xpath" ? element?.xpathMatchCount : element?.matchCount;
+  const selector = element && elementSelector ? [...(element.frameChain ?? []), elementSelector].join(" › ") : "";
+  const strategyLabel = strategy === "xpath" ? "XPath" : "CSS";
   const scale = sourceSize.width && sourceSize.height
     ? Math.min(stageSize.width / sourceSize.width, stageSize.height / sourceSize.height) : 0;
+
+  useEffect(() => {
+    if (!serverOnline) return;
+    const controller = new AbortController();
+    void refreshPreviewFrame(sessionId, controller.signal).catch(() => undefined);
+    return () => controller.abort();
+  }, [sessionId, serverOnline, busy]);
+
+  useEffect(() => {
+    if (!serverOnline) return;
+    let release: (() => void) | undefined;
+    const update = () => {
+      if (document.visibilityState !== "visible") {
+        release?.();
+        release = undefined;
+        return;
+      }
+      if (release) return;
+      const prefix = "/api/actuator/sessions/" + sessionId + "/leases/preview-" + crypto.randomUUID();
+      let stopped = false;
+      let pending: Promise<unknown> | undefined;
+      const renew = () => {
+        if (stopped || pending) return;
+        pending = fetch(prefix, { method: "PUT" }).catch(() => undefined).finally(() => { pending = undefined; });
+      };
+      renew();
+      const timer = window.setInterval(renew, 12000);
+      release = () => {
+        stopped = true;
+        window.clearInterval(timer);
+        void (pending ?? Promise.resolve()).then(() =>
+          fetch(prefix, { method: "DELETE", keepalive: true })).catch(() => undefined);
+      };
+    };
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      document.removeEventListener("visibilitychange", update);
+      release?.();
+    };
+  }, [sessionId, serverOnline]);
 
   useEffect(() => {
     setUrl(pageUrl && pageUrl !== "about:blank" ? pageUrl : "");
   }, [pageUrl]);
 
   useEffect(() => {
-    if (pickerActive) setAppliedSelection(null);
+    if (pickerActive) {
+      setStrategy(pickerOptions?.strategy ?? "css");
+      setAppliedSelection(null);
+    }
   }, [pickerActive, pickerOptions]);
 
   useEffect(() => {
@@ -150,7 +217,7 @@ export function BrowserPreview() {
         const data = await response.json();
         if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "无法打开上游页面，请手动输入网址。");
         if (!data.screenshotBase64 || !data.url || data.url === "about:blank") throw new Error("上游节点未打开可点选的页面。");
-        if (!controller.signal.aborted) state.setLiveViewport(data.screenshotBase64, data.url);
+        if (!controller.signal.aborted) state.setLiveViewport(data.screenshotBase64, data.url, data.pageVersion);
       } catch (cause) {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "无法打开上游页面。");
       } finally {
@@ -211,7 +278,7 @@ export function BrowserPreview() {
       const request = new AbortController();
       hoverRequest.current = request;
       try {
-        const hit = await inspectPoint(sessionId, point, request.signal);
+        const hit = await inspectPoint(sessionId, point, request.signal, false, null, [], pageVersion);
         if (hoverRequest.current === request) setHovered(hit);
       } catch {
         if (hoverRequest.current === request) setHovered(null);
@@ -249,7 +316,7 @@ export function BrowserPreview() {
     clickRequest.current = request;
     setError("");
     try {
-      const hit = await inspectPoint(sessionId, point, request.signal, true, pickerOptions);
+      const hit = await inspectPoint(sessionId, point, request.signal, true, pickerOptions, [], pageVersion);
       if (clickRequest.current !== request) return;
       if (!hit?.cssSelector) {
         setHovered(null);
@@ -278,7 +345,7 @@ export function BrowserPreview() {
     setNavigating(true);
     setError("");
     try {
-      const hit = await inspectPoint(sessionId, selection.point, request.signal, true, pickerOptions, path);
+      const hit = await inspectPoint(sessionId, selection.point, request.signal, true, pickerOptions, path, pageVersion);
       if (clickRequest.current !== request) return;
       if (!hit) { setError("这个元素已变化，请重新点选。"); return; }
       setPinned(hit);
@@ -297,7 +364,7 @@ export function BrowserPreview() {
     if (!pinned || navigating || appliedSelection) return;
     const picker = useWorkflowStore.getState().onElementPicked;
     if (!picker) return;
-    const message = picker(pinned, choice);
+    const message = picker(pinned, choice, strategy);
     if (message) setError(message);
     else {
       setError("");
@@ -314,13 +381,13 @@ export function BrowserPreview() {
 
   const performAction = async (action: PreviewAction) => {
     const state = useWorkflowStore.getState();
-    if ((state.isRunning && !sendingActions.current) || state.agentStreaming || !state.actuatorOnline) return;
+    if (state.sessionId !== sessionId || !state.livePageVersion || (state.isRunning && !sendingActions.current) || isAgentEditing(state) || !state.actuatorOnline) return;
     const last = queuedActions.current.at(-1);
-    if (action.action === "keyboard" && last?.action === "keyboard"
+    if (action.action === "keyboard" && last?.action === "keyboard" && last.pageVersion === state.livePageVersion
       && last.inputs.length + action.inputs.length <= PREVIEW_INPUT_BATCH_SIZE) {
       last.inputs.push(...action.inputs);
     } else {
-      queuedActions.current.push(action);
+      queuedActions.current.push({ ...action, pageVersion: state.livePageVersion });
     }
     if (sendingActions.current) return;
     sendingActions.current = true;
@@ -332,9 +399,13 @@ export function BrowserPreview() {
         const response = await fetch(`/api/actuator/sessions/${sessionId}/preview-action`, {
           method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next),
         });
-        if (!response.ok) throw new Error(`网页操作失败（HTTP ${response.status}）`);
         const result = await response.json();
-        if (result.screenshotBase64) state.setLiveViewport(result.screenshotBase64, result.url);
+        if (!response.ok) {
+          if (response.status === 409) await refreshPreviewFrame(sessionId);
+          throw new Error(typeof result.detail === "string" ? result.detail : "网页操作失败。");
+        }
+        if (useWorkflowStore.getState().sessionId !== sessionId) break;
+        state.setLiveViewport(result.screenshotBase64, result.url, result.pageVersion);
       }
     } catch (err) {
       queuedActions.current = [];
@@ -387,7 +458,7 @@ export function BrowserPreview() {
   const loadPreview = async (navigate: boolean) => {
     const state = useWorkflowStore.getState();
     const address = url.trim();
-    if (preparingPicker || state.isRunning || state.agentStreaming || !state.actuatorOnline || (navigate && !address)) return;
+    if (preparingPicker || state.isRunning || isAgentEditing(state) || !state.actuatorOnline || (navigate && !address)) return;
     const target = /^[a-z][a-z0-9+.-]*:/i.test(address) ? address : `https://${address}`;
     state.setIsRunning(true);
     setOpening(true);
@@ -401,8 +472,11 @@ export function BrowserPreview() {
       }) : await fetch(`${prefix}/screenshot`, { cache: "no-store" });
       if (!response.ok) throw new Error(`浏览器预览更新失败（HTTP ${response.status}）`);
       const data = await response.json();
-      if (!data.screenshotBase64) throw new Error("浏览器暂未返回画面");
-      state.setLiveViewport(data.screenshotBase64, data.dom?.url ?? data.url ?? target);
+      if (!data.screenshotBase64) {
+        if (!navigate) state.setLiveViewport(null);
+        throw new Error(navigate ? "浏览器暂未返回画面" : "浏览器现场已回收，可以通过地址栏重新打开页面。");
+      }
+      state.setLiveViewport(data.screenshotBase64, data.dom?.url ?? data.url ?? target, data.pageVersion);
     } catch (err) {
       setError(err instanceof Error ? err.message : "浏览器预览更新失败");
     } finally {
@@ -412,10 +486,10 @@ export function BrowserPreview() {
   };
 
   const copySelector = async () => {
-    if (!element) return;
+    if (!element || !elementSelector) return;
     const value = element.frameChain?.length
-      ? JSON.stringify({ strategy: "css", selector: element.cssSelector, frameChain: element.frameChain }, null, 2)
-      : element.cssSelector;
+      ? JSON.stringify({ strategy, selector: elementSelector, frameChain: element.frameChain }, null, 2)
+      : elementSelector;
     try {
       await navigator.clipboard.writeText(value);
       setCopied(selector);
@@ -433,7 +507,16 @@ export function BrowserPreview() {
   const elementSize = box ? `${Math.round(box.width)} × ${Math.round(box.height)} px` : "";
   const labelPosition = box ? getSelectionLabelPosition(box, scale, sourceSize) : null;
   const attributes = pinned?.attributes ?? [];
-  const group = (pickerActive || appliedSelection) && element === pinned ? pinned?.collection : null;
+  const collection = (pickerActive || appliedSelection) && element === pinned ? pinned?.collection : null;
+  const collectionSelector = strategy === "xpath" ? collection?.xpathSelector : collection?.selector;
+  const group = collectionSelector ? collection : null;
+
+  const selectorModes = <div className="preview-selector-modes" role="group" aria-label="选择器类型">
+    <StudioButton type="button" className="studio-button" aria-pressed={strategy === "css"}
+      onClick={() => { setStrategy("css"); setError(""); }}>CSS</StudioButton>
+    <StudioButton type="button" className="studio-button" aria-pressed={strategy === "xpath"}
+      onClick={() => { setStrategy("xpath"); setError(""); }}>XPath</StudioButton>
+  </div>;
   const returnToFlow = () => useWorkflowStore.getState().setCenterView("flow");
   const clearSelection = () => {
     clickRequest.current?.abort();
@@ -449,7 +532,7 @@ export function BrowserPreview() {
     const phase = appliedSelection?.phase;
     const primary = phase === "return" || (!phase && (!group || choice === "collection"));
     return <StudioButton className={`studio-button preview-pick-button${primary ? " primary-button" : ""}`}
-      data-phase={phase} disabled={navigating} aria-disabled={phase === "success" || undefined}
+      data-phase={phase} disabled={navigating || (!phase && !elementSelector)} aria-disabled={phase === "success" || undefined}
       onClick={() => {
         if (phase === "return") returnToFlow();
         else if (!phase) useSelection(choice);
@@ -493,6 +576,7 @@ export function BrowserPreview() {
         {preparingPicker ? <Loader2 size={14} className="animate-spin" /> : <Crosshair size={14} />}
         <span role="status">{preparingPicker ? "正在打开上游页面"
           : pickerOptions?.label || "点选网页元素，确认后填回节点"}</span>
+        {selectorModes}
         <StudioButton type="button" className="studio-button" onClick={returnToFlow}>
           取消点选
         </StudioButton>
@@ -533,7 +617,7 @@ export function BrowserPreview() {
                 <div className="preview-highlight" aria-hidden="true"
                   style={{ left: box.x * scale, top: box.y * scale, width: box.width * scale, height: box.height * scale }} />
                 {!pinned && labelPosition && <span className="preview-selection-label" aria-hidden="true"
-                  style={labelPosition}>{element.cssSelector}</span>}
+                  style={labelPosition}>{elementSelector}</span>}
               </>
             )}
           </div>
@@ -541,7 +625,8 @@ export function BrowserPreview() {
           <div className="preview-empty">
             <span className="node-symbol"><Monitor size={26} /></span>
             <strong>{preparingPicker ? "正在载入点选页面" : serverOnline ? "打开网页开始预览" : "Actuator 未连接"}</strong>
-            {serverOnline && !preparingPicker && <p>输入网址，或运行当前工作流。</p>}
+            {serverOnline && !preparingPicker && <p>{pageUrl && pageUrl !== "about:blank"
+              ? "可在地址栏重新打开上次的网页。" : "输入网址，或运行当前工作流。"}</p>}
           </div>
         )}
       </div>
@@ -559,20 +644,21 @@ export function BrowserPreview() {
             <div className="preview-attributes-body">
               {group && <section className="preview-collection" aria-label="同类列表项">
                 <h3>发现 {group.count} 个同类列表项</h3>
-                <code data-tooltip={group.selector}>{group.selector}</code>
+                <code data-tooltip={collectionSelector ?? undefined}>{collectionSelector}</code>
                 {!!group.samples?.length && <ul>{group.samples.map((sample, index) => <li key={index}>{sample}</li>)}</ul>}
               </section>}
               <section className="preview-element-summary" aria-label="选中元素概览">
                 <div className="preview-summary-heading">
-                  <h3>CSS 选择器</h3>
+                  <h3>{strategyLabel} 选择器</h3>
+                  {!pickerActive && !appliedSelection && selectorModes}
                   <StudioButton className="studio-icon-button" title={copied === selector ? "已复制" : "复制选择器"}
-                    aria-label="复制详情中的选择器" onClick={() => void copySelector()}>
+                    aria-label="复制详情中的选择器" disabled={!elementSelector} onClick={() => void copySelector()}>
                     {copied === selector ? <Check size={14} /> : <Copy size={14} />}
                   </StudioButton>
                 </div>
-                <code className="preview-summary-selector">{selector}</code>
+                <code className="preview-summary-selector">{selector || `未返回 ${strategyLabel} 选择器`}</code>
                 <dl className="preview-summary-metrics">
-                  <div><dt>匹配数量</dt><dd>{element.matchCount}</dd></div>
+                  <div><dt>匹配数量</dt><dd>{matchCount ?? "—"}</dd></div>
                   <div><dt>元素尺寸</dt><dd>{elementSize}</dd></div>
                   {element.role && <div><dt>角色</dt><dd><code>{element.role}</code></dd></div>}
                 </dl>
@@ -627,17 +713,17 @@ export function BrowserPreview() {
             <div className="preview-element">
               <div className="preview-element-selector">
                 <span className="preview-tag">&lt;{element.tag}&gt;</span>
-                <code data-tooltip={selector}>{selector}</code>
+                <code data-tooltip={selector}>{selector || `未返回 ${strategyLabel} 选择器`}</code>
               </div>
               <div className="preview-element-detail">
-                <span>{element.matchCount} 匹配</span>
+                {matchCount != null && <span>{matchCount} 匹配</span>}
                 <span>{elementSize}</span>
                 {element.role && <span>{element.role}</span>}
                 {element.text && <span className="truncate" data-tooltip={element.text}>{element.text}</span>}
               </div>
             </div>
             <StudioButton type="button" className="studio-icon-button" title="复制选择器" aria-label="复制选择器"
-              onClick={() => void copySelector()}>{copied === selector ? <Check size={16} /> : <Copy size={15} />}</StudioButton>
+              disabled={!elementSelector} onClick={() => void copySelector()}>{copied === selector ? <Check size={16} /> : <Copy size={15} />}</StudioButton>
             {pinned && <StudioButton type="button" className="studio-icon-button" title="取消固定" aria-label="取消固定"
               onClick={clearSelection}><X size={15} /></StudioButton>}
           </>

@@ -17,7 +17,7 @@ import {
 import { NODE_CATALOG, NODE_LIBRARY, NODE_SPEC_MAP, type GFlowNode, type NodeLibraryEntry } from "@/protocol/types";
 import { BUILTIN_TEMPLATES } from "@/engine/templates";
 import { copyWorkflow } from "@/engine/workflowDrafts";
-import { useWorkflowStore } from "@/store/useWorkflowStore";
+import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { getNodeIcon } from "@/components/nodeVisuals";
 
 type LibraryTab = "nodes" | "vars" | "templates";
@@ -70,7 +70,7 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
       const workbench = useWorkflowStore.getState();
-      if (event.defaultPrevented || workbench.isRunning || workbench.agentStreaming) return;
+      if (event.defaultPrevented || workbench.isRunning || isAgentEditing(workbench)) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       const editable = target?.closest("input, textarea, select, [contenteditable=true]");
       if (!((event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey)) || (event.key === "/" && !editable))) return;

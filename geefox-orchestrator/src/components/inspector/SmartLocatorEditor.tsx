@@ -6,7 +6,7 @@ import React, { useState } from "react";
 import { Crosshair, Loader2, Plus, SlidersHorizontal, Sparkles, Trash2 } from "lucide-react";
 import { SmartLocator } from "@/protocol/types";
 import { ScopeGroup } from "@/engine/scopeAnalyzer";
-import { useWorkflowStore } from "@/store/useWorkflowStore";
+import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { VariablePickerPopover } from "./VariablePickerPopover";
 
 interface Props {
@@ -39,11 +39,11 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
   const sessionId = useWorkflowStore((s) => s.sessionId);
   const setLiveViewport = useWorkflowStore((s) => s.setLiveViewport);
   const startElementPicker = useWorkflowStore((s) => s.startElementPicker);
-  const browserReady = useWorkflowStore((s) => s.actuatorOnline && !s.isRunning && !s.agentStreaming);
+  const browserReady = useWorkflowStore((s) => s.actuatorOnline && !s.isRunning && !isAgentEditing(s));
 
   const runLiveTest = async () => {
     const state = useWorkflowStore.getState();
-    if (!loc.selector.trim() || !state.actuatorOnline || state.isRunning || state.agentStreaming) return;
+    if (!loc.selector.trim() || !state.actuatorOnline || state.isRunning || isAgentEditing(state)) return;
     state.setIsRunning(true);
     setTesting(true);
     setTestResult(null);
@@ -77,12 +77,14 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
             type="button"
             disabled={!browserReady}
             onClick={onPick ?? (() =>
-              startElementPicker((picked) => {
+              startElementPicker((picked, _choice, strategy) => {
+                const selector = strategy === "xpath" ? picked.xpathSelector : picked.cssSelector;
+                if (!selector) return "此元素没有可用的选择器。";
                 onChange({
-                  ...loc, strategy: "css", selector: picked.cssSelector,
+                  ...loc, strategy, selector,
                   frameChain: picked.frameChain ?? [], withinScope: "page",
                 });
-              })
+              }, { strategy: loc.strategy === "xpath" ? "xpath" : "css" })
             )}
             className="studio-button inspector-field-action"
             title="从浏览器预览点选网页元素"

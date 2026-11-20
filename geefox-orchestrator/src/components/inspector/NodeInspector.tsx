@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { CATEGORY_MAP, GFlowNode, NODE_LIBRARY_MAP, NODE_SPEC_MAP, NodeParamSpec, nodeDisplayName, type StepTrace, type StructuredFieldSpec } from "@/protocol/types";
 import { computeReachableScopeGroups, inferNodeOutputSchema, ScopeGroup } from "@/engine/scopeAnalyzer";
-import { useWorkflowStore } from "@/store/useWorkflowStore";
+import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { DatasetInspector } from "@/components/debugger/DatasetInspector";
 import { getNodeIcon } from "@/components/nodeVisuals";
 import { VariablePickerPopover } from "./VariablePickerPopover";
@@ -406,7 +406,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
   const pinnedSamples = useWorkflowStore((s) => s.pinnedSamples);
   const staleSamples = useWorkflowStore((s) => s.runSource !== null && s.runSource !== s.workflow);
   const sessionId = useWorkflowStore((s) => s.sessionId);
-  const browserBusy = useWorkflowStore((s) => s.isRunning || s.agentStreaming);
+  const browserBusy = useWorkflowStore((s) => s.isRunning || isAgentEditing(s));
   const actuatorOnline = useWorkflowStore((s) => s.actuatorOnline);
   const updateNodeLabel = useWorkflowStore((s) => s.updateNodeLabel);
   const renameNodeSlug = useWorkflowStore((s) => s.renameNodeSlug);
@@ -454,7 +454,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
 
   const handleRunSingleStep = async () => {
     const state = useWorkflowStore.getState();
-    if (state.isRunning || state.agentStreaming || !state.actuatorOnline) return;
+    if (state.isRunning || isAgentEditing(state) || !state.actuatorOnline) return;
     state.setIsRunning(true);
     setStepRunning(true);
     setStepContext(null);
@@ -487,7 +487,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
         });
       }
       if (data.screenshotBase64) {
-        setLiveViewport(data.screenshotBase64, data.pageUrl);
+        setLiveViewport(data.screenshotBase64, data.pageUrl, data.pageVersion);
       }
       setSubTab("output");
     } catch (err) {
@@ -505,27 +505,33 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
 
   const currentPreview = fieldPreview?.config === node.config ? fieldPreview : null;
   const isListExtraction = (node.config.mode ?? "list") === "list";
-  const pickListItems = () => useWorkflowStore.getState().startElementPicker((element, choice) => {
+  const pickListItems = () => useWorkflowStore.getState().startElementPicker((element, choice, strategy) => {
     const group = choice === "collection" ? element.collection : null;
+    const selectors = group ?? element;
+    const selector = strategy === "xpath" ? selectors.xpathSelector : group?.selector ?? element.cssSelector;
+    if (!selector) return "当前模式没有可用的列表定位器。";
     const current = useWorkflowStore.getState().workflow.nodes.find(({ id }) => id === node.id)?.config;
     if (!current) return "找不到要填回的节点。";
     const fields = current.fields;
     const defaults = NODE_SPEC_MAP["extract.structured"].defaultConfig.fields;
     const canFillFields = !Array.isArray(fields) || !fields.length || JSON.stringify(fields) === JSON.stringify(defaults);
-    const suggestedFields: StructuredFieldSpec[] | undefined = canFillFields && group?.fields ? [
-      { name: "title", selector: group.fields.titleSelector, type: "string", source: "innerText", strategy: "css", transforms: ["trim"] },
-      { name: "url", selector: group.fields.linkSelector, type: "url", source: "resolvedUrl", strategy: "css", attribute: "href", transforms: ["trim"] },
+    const title = strategy === "xpath" ? group?.fields?.titleXPath : group?.fields?.titleSelector;
+    const link = strategy === "xpath" ? group?.fields?.linkXPath : group?.fields?.linkSelector;
+    const suggestedFields: StructuredFieldSpec[] | undefined = canFillFields && title && link ? [
+      { name: "title", selector: title, type: "string", source: "innerText", strategy, transforms: ["trim"] },
+      { name: "url", selector: link, type: "url", source: "resolvedUrl", strategy, attribute: "href", transforms: ["trim"] },
     ] : undefined;
     updateNodeConfig(node.id, {
-      containerLocator: { strategy: "css", selector: group?.selector ?? element.cssSelector,
+      containerLocator: { strategy, selector,
         frameChain: element.frameChain ?? [], nth: group ? "all" : "first" },
       ...(suggestedFields ? { fields: suggestedFields } : {}),
     });
-  }, { collection: true, nodeId: node.id, label: "点选一条列表项，自动查找同类项" });
+  }, { collection: true, nodeId: node.id, strategy: node.config.containerLocator?.strategy === "xpath" ? "xpath" : "css",
+    label: "点选一条列表项，自动查找同类项" });
 
   const showFields = async () => {
     const state = useWorkflowStore.getState();
-    if (state.isRunning || state.agentStreaming) return;
+    if (state.isRunning || isAgentEditing(state)) return;
     if (!state.livePageUrl || state.livePageUrl === "about:blank") {
       setFieldPreview({ config: node.config, rows: [], error: "先在浏览器预览打开要采集的页面。" });
       state.setCenterView("browser");

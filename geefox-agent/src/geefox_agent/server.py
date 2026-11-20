@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from contextlib import aclosing
 from typing import Any
 
 import uvicorn
@@ -21,6 +22,7 @@ class AgentChatRequest(BaseModel):
     messages: list[dict[str, Any]]
     workflow: dict[str, Any] | None = None
     sessionId: str | None = None
+    workspaceSessionId: str | None = None
     llmConfig: dict[str, Any] | None = None
     workflowManagement: bool = False
 
@@ -76,17 +78,19 @@ def create_agent_app() -> FastAPI:
         agent = GeeFoxRuleAgent()
 
         async def _event_gen():
-            async for evt in agent.stream_session(
+            async with aclosing(agent.stream_session(
                 messages=req.messages,
                 current_workflow=req.workflow,
                 session_id=req.sessionId,
+                workspace_session_id=req.workspaceSessionId,
                 llm_override=req.llmConfig,
                 workflow_operations=workspace if req.workflowManagement else None,
-            ):
-                yield {
-                    "event": "agent",
-                    "data": json.dumps(evt, ensure_ascii=False, default=str),
-                }
+            )) as stream:
+                async for evt in stream:
+                    yield {
+                        "event": "agent",
+                        "data": json.dumps(evt, ensure_ascii=False, default=str),
+                    }
 
         return EventSourceResponse(_event_gen(), ping=5)
 

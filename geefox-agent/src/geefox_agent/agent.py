@@ -142,6 +142,7 @@ class GeeFoxRuleAgent:
         llm_override: dict[str, Any] | None = None,
         max_turns: int = 32,
         workflow_operations: WorkflowOperations | None = None,
+        workspace_session_id: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         cfg_dict = self.settings.model_dump()
         if llm_override:
@@ -172,6 +173,7 @@ class GeeFoxRuleAgent:
             graph_builder=graph_builder,
             actuator_url=active_cfg.actuatorUrl,
             session_id=session_id,
+            workspace_session_id=workspace_session_id,
         )
 
         workspace_enabled = workflow_operations is not None
@@ -250,7 +252,7 @@ class GeeFoxRuleAgent:
                             if (workflow.id == active.id or workflow.id != result.get("activeWorkflowId")
                                     or (action == "open" and workflow.id != operation["workflowId"])):
                                 raise ValueError("工作台没有切换到目标流程。")
-                            toolkit.switch_workflow(workflow)
+                            await toolkit.switch_workflow(workflow)
                             revision += 1
                             checked_revision = verified_revision = reviewed_revision = None
                             last_report = last_review = None

@@ -173,8 +173,10 @@ async def _extract_one_field_from_root(
         for frame_selector in field_spec.get("frameChain") or []:
             root = root.frame_locator(frame_selector)
 
-    # Support extracting from the container card itself when selector is empty or ':scope'
-    if selector in ("", ":scope", "self") and isinstance(root, Locator):
+    # A point-picked field may refer to the list item itself in either strategy.
+    if isinstance(root, Locator) and (selector in ("", ":scope", "self") or (
+        strategy == "xpath" and selector in (".", "xpath=.")
+    )):
         target_loc = root
         is_self = True
     else:

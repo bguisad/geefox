@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent, type RefObject } from "
 import { Card } from "@arco-design/web-react";
 import { Expand, Grip, LoaderCircle, Minus, Monitor } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
-import { useWorkflowStore } from "@/store/useWorkflowStore";
+import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 
 const GUTTER = 8;
 const MIN_WIDTH = 168;
@@ -46,7 +46,7 @@ function resizeBox(box: PreviewBox, edge: Edge, dx: number, dy: number, area: HT
 export function CanvasRunPreview({ workspace, suppressed }: {
   workspace: RefObject<HTMLElement | null>; suppressed: boolean;
 }) {
-  const busy = useWorkflowStore((s) => s.isRunning || s.agentStreaming);
+  const busy = useWorkflowStore((s) => s.isRunning || isAgentEditing(s));
   const canvas = useWorkflowStore((s) => s.centerView === "flow");
   const sessionId = useWorkflowStore((s) => s.sessionId);
   const online = useWorkflowStore((s) => s.actuatorOnline);
@@ -92,7 +92,7 @@ export function CanvasRunPreview({ workspace, suppressed }: {
         if (response.ok && !controller.signal.aborted) {
           const snapshot = await response.json();
           const state = useWorkflowStore.getState();
-          if (!controller.signal.aborted && snapshot.screenshotBase64 && snapshot.url !== "about:blank") {
+          if (!controller.signal.aborted && state.sessionId === sessionId && snapshot.screenshotBase64 && snapshot.url !== "about:blank") {
             if (state.liveFrameBase64 === lastFrame) state.setLiveViewport(snapshot.screenshotBase64, snapshot.url);
           }
         }

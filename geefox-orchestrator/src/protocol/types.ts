@@ -58,18 +58,25 @@ export interface SmartLocator {
 }
 
 type ElementBounds = { x: number; y: number; width: number; height: number };
+export type PickerSelectorStrategy = "css" | "xpath";
 
 export interface BrowserElement {
   cssSelector: string;
+  xpathSelector?: string;
+  xpathMatchCount?: number;
   relativeSelector?: string | null;
+  relativeXPath?: string | null;
   linkSelector?: string;
+  linkXPath?: string;
   linkRelativeSelector?: string | null;
+  linkRelativeXPath?: string | null;
   collection?: {
     selector: string;
+    xpathSelector?: string | null;
     count: number;
     samples: string[];
     boxes: ElementBounds[];
-    fields: { titleSelector: string; linkSelector: string } | null;
+    fields: { titleSelector: string; linkSelector: string; titleXPath?: string | null; linkXPath?: string | null } | null;
   } | null;
   frameChain?: string[];
   tag: string;
@@ -254,6 +261,7 @@ export interface StepTrace {
 }
 
 export interface RunReceipt {
+  workflowId?: string;
   runId: string;
   status: "completed" | "failed" | "stopped";
   traces: StepTrace[];

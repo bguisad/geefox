@@ -274,7 +274,7 @@ _DOM_DISTILLER_JS = r"""
 
 
 _POINT_PICKER_JS = r"""
-({ x, y, includeAttributes, collection, relativeTo, navigation = [] }) => {
+({ x, y, includeAttributes, collection, relativeTo, relativeStrategy, navigation = [] }) => {
   let el = document.elementFromPoint(x, y);
   for (const step of navigation) {
     el = step === 'parent' ? el?.parentElement : el?.children[step];
@@ -339,11 +339,61 @@ _POINT_PICKER_JS = r"""
     return `:scope > ${path.join(' > ')}`;
   };
 
+  const xpathLiteral = value => {
+    if (!value.includes("'")) return `'${value}'`;
+    if (!value.includes('"')) return `"${value}"`;
+    return `concat(${value.split("'").map(part => `'${part}'`).join(`, "'", `)})`;
+  };
+  const xpathNodes = (selector, root = document) => {
+    const result = document.evaluate(selector, root, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE);
+    return Array.from({length: result.snapshotLength}, (_, i) => result.snapshotItem(i));
+  };
+  const xpathTag = node => node.namespaceURI === 'http://www.w3.org/1999/xhtml' && /^[a-z][\w-]*$/.test(node.localName)
+    ? node.localName : `*[local-name()=${xpathLiteral(node.localName)} and namespace-uri()=${xpathLiteral(node.namespaceURI || '')}]`;
+  const xpathClass = cls => `[contains(concat(' ', normalize-space(@class), ' '), ${xpathLiteral(` ${cls} `)})]`;
+  const xpathStep = node => {
+    const name = xpathTag(node);
+    const siblings = Array.from(node.parentElement?.children || []).filter(sibling =>
+      sibling.localName === node.localName && sibling.namespaceURI === node.namespaceURI);
+    return siblings.length > 1 ? `${name}[${siblings.indexOf(node) + 1}]` : name;
+  };
+  const xpathSelector = (node, root = null) => {
+    if (root === node) return '.';
+    const path = [];
+    for (let current = node; current && current !== root; current = current.parentElement) {
+      if (!root && current.id && !/[0-9]{4,}/.test(current.id)) {
+        const anchor = `//*[@id=${xpathLiteral(current.id)}]`;
+        if (xpathNodes(anchor).length === 1) return [anchor, ...path].join('/');
+      }
+      path.unshift(xpathStep(current));
+    }
+    return (root ? './' : '/') + path.join('/');
+  };
+
+  const relativeXPath = (root, node, roots = [root], targets = [node]) => {
+    if (root === node && roots.every((row, i) => row === targets[i])) return '.';
+    const tag = xpathTag(node);
+    const leaf = tag + stableClasses(node).map(xpathClass).join('');
+    const candidates = [`.//${leaf}`, ...(node.matches('a[href]') ? [`.//${tag}[@href]`] : []),
+      `.//${tag}`, xpathSelector(node, root)];
+    return [...new Set(candidates)].find(selector =>
+      roots.every((row, i) => {
+        const matches = xpathNodes(selector, row);
+        return matches.length === 1 && matches[0] === targets[i];
+      })) || null;
+  };
+
   const bounds = node => {
     const { x, y, width, height } = node.getBoundingClientRect();
     return { x, y, width, height };
   };
   const textOf = node => (node?.innerText || '').trim().replace(/\s+/g, ' ');
+  const hasContent = node => {
+    const content = 'a[href], img[src], [aria-label], input:not([type="hidden"]), select, textarea, video';
+    return textOf(node) || node.matches(content) || node.querySelector(content);
+  };
+  const sampleOf = node => textOf(node) || node.getAttribute('aria-label') || node.getAttribute('alt')
+    || node.querySelector('img[alt]')?.getAttribute('alt') || '';
   const findCollection = () => {
     let best = null;
     let depth = 0;
@@ -351,26 +401,30 @@ _POINT_PICKER_JS = r"""
       const parent = item.parentElement;
       if (parent === document.body || parent === document.documentElement) break;
       const tag = segmentFor(item);
-      const classes = stableClasses(item).filter(c => !/^(odd|even|active|selected|current|is-active)$/.test(c)).map(CSS.escape);
-      const segments = new Set([[tag, ...classes].join('.'), ...classes.map(c => `${tag}.${c}`), tag]);
+      const classes = stableClasses(item).filter(c => !/^(odd|even|active|selected|current|is-active)$/.test(c));
+      const classGroups = [classes, ...(classes.length > 1 ? classes.map(cls => [cls]) : []), ...(classes.length ? [[]] : [])];
       const siblings = [...parent.children];
       const hasLink = node => node.matches('a[href]') || !!node.querySelector('a[href]');
       const linked = hasLink(item);
       let hasClassGroup = false;
-      for (const segment of segments) {
-        if (segment === tag && hasClassGroup) continue;
+      for (const groupClasses of classGroups) {
+        if (!groupClasses.length && hasClassGroup) continue;
+        const segment = [tag, ...groupClasses.map(CSS.escape)].join('.');
         const rows = siblings.filter(sibling => sibling.matches(segment));
-        if (rows.length < 2 || rows.some(row => hasLink(row) !== linked || !textOf(row))) continue;
+        if (rows.length < 2 || rows.some(row => hasLink(row) !== linked || !hasContent(row))) continue;
         hasClassGroup ||= segment !== tag;
         const score = 2 * Math.log2(rows.length) + Number(linked) * 4
           + Number(item.matches('article, li, tr, [role="listitem"]')) * 5
           + Number(segment !== tag) * .25 - depth;
-        if (!best || score > best.score) best = { item, parent, segment, rows, score };
+        if (!best || score > best.score) best = { item, parent, segment, groupClasses, rows, score };
       }
     }
     if (!best) return null;
-    const { item, parent, segment, rows } = best;
+    const { item, parent, segment, groupClasses, rows } = best;
     const selector = `${buildCss(parent)} > ${segment}`;
+    const xpath = `${xpathSelector(parent)}/${xpathTag(item)}${groupClasses.map(xpathClass).join('')}`;
+    const xpathRows = xpathNodes(xpath);
+    const xpathGroup = xpathRows.length === rows.length && rows.every((row, i) => xpathRows[i] === row) ? xpath : null;
     const readAll = (field) => rows.map(row => {
       if (field === ':scope') return row;
       const matches = row.querySelectorAll(field);
@@ -392,15 +446,18 @@ _POINT_PICKER_JS = r"""
         const titleSelector = [clickedText ? relativeSelector(item, el) : linkSelector, linkSelector]
           .find(field => readAll(field).every(candidate => textOf(candidate)));
         if (titleSelector) {
-          fields = { titleSelector, linkSelector };
           titles = readAll(titleSelector);
+          fields = { titleSelector, linkSelector,
+            titleXPath: relativeXPath(item, titles[rows.indexOf(item)], rows, titles),
+            linkXPath: relativeXPath(item, link, rows, readAll(linkSelector)) };
         }
       }
     }
     return {
       selector,
+      xpathSelector: xpathGroup,
       count: rows.length,
-      samples: titles.slice(0, 3).map(node => textOf(node).slice(0, 100)),
+      samples: titles.slice(0, 3).map(node => sampleOf(node).slice(0, 100)).filter(Boolean),
       boxes: rows.map(bounds).filter(box => box.width > 0 && box.height > 0 && box.x < innerWidth
         && box.y < innerHeight && box.x + box.width > 0 && box.y + box.height > 0).slice(0, 32),
       fields
@@ -408,11 +465,19 @@ _POINT_PICKER_JS = r"""
   };
 
   const cssSelector = buildCss(el);
+  const xpath = xpathSelector(el);
   const rect = el.getBoundingClientRect();
   const a = el.closest('a[href]');
   let root = null;
   if (relativeTo) {
-    try { root = el.closest(relativeTo); } catch { /* Report no relative match for invalid selectors. */ }
+    try {
+      if (relativeStrategy === 'xpath') {
+        const candidates = new Set(xpathNodes(relativeTo.replace(/^xpath=/, '')));
+        for (let node = el; node; node = node.parentElement) {
+          if (candidates.has(node)) { root = node; break; }
+        }
+      } else root = el.closest(relativeTo);
+    } catch { /* Report no relative match for invalid selectors. */ }
   }
   const frame = ['iframe', 'frame'].includes(el.localName) && el.offsetWidth > 0 && el.offsetHeight > 0
     ? {
@@ -426,13 +491,17 @@ _POINT_PICKER_JS = r"""
   return {
     tag: el.tagName.toLowerCase(),
     cssSelector,
+    xpathSelector: xpath,
+    xpathMatchCount: xpathNodes(xpath).length,
     matchCount: document.querySelectorAll(cssSelector).length,
     text: (el.innerText || el.textContent || '').trim().slice(0, 120),
     href: a ? a.href : '',
     ...(collection ? { collection: findCollection() } : {}),
-    ...(relativeTo ? { relativeSelector: root ? relativeSelector(root, el) : null } : {}),
+    ...(relativeTo ? { relativeSelector: root ? relativeSelector(root, el) : null,
+      relativeXPath: root ? relativeXPath(root, el) : null } : {}),
     ...(includeAttributes && a ? { linkSelector: buildCss(a),
-      linkRelativeSelector: root?.contains(a) ? relativeSelector(root, a) : null } : {}),
+      linkXPath: xpathSelector(a), linkRelativeSelector: root?.contains(a) ? relativeSelector(root, a) : null,
+      linkRelativeXPath: root?.contains(a) ? relativeXPath(root, a) : null } : {}),
     role: el.getAttribute('role') || '',
     ...(includeAttributes ? {
       attributes: Array.from(el.attributes, attr => ({ name: attr.name, value: attr.value })),
@@ -454,6 +523,7 @@ async def distill_live_dom(page: Page) -> dict[str, Any]:
 async def pick_element_at_point(
     page: Page, x: float, y: float, *, include_attributes: bool = False,
     collection: bool = False, relative_to: str | None = None, relative_frame_chain: list[str] | None = None,
+    relative_strategy: str = "css",
     navigation: list[int | str] | None = None,
 ) -> dict[str, Any] | None:
     """Inspect rendered DOM element at viewport coordinates (x, y) and synthesize a clean selector."""
@@ -480,7 +550,8 @@ async def pick_element_at_point(
     for _ in range(8):
         args = {"x": x, "y": y, "includeAttributes": include_attributes and not navigation,
                 "collection": collection and not navigation,
-                "relativeTo": relative_to if frame_chain == (relative_frame_chain or []) else None}
+                "relativeTo": relative_to if frame_chain == (relative_frame_chain or []) else None,
+                "relativeStrategy": relative_strategy}
         try:
             info = await current.evaluate(_POINT_PICKER_JS, args)
         except PlaywrightError:

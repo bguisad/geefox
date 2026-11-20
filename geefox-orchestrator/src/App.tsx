@@ -16,7 +16,7 @@ import { NodePaletteSidebar } from "@/components/sidebar/NodePaletteSidebar";
 import { WorkflowFiles, type WorkflowFilesHandle } from "@/components/WorkflowFiles";
 import { WorkflowRunControls, type RunFeedback } from "@/components/WorkflowRunControls";
 import { analyzeWorkflowDiagnostics } from "@/engine/diagnostics";
-import { useWorkflowStore } from "@/store/useWorkflowStore";
+import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { readPreference, savePreference } from "@/engine/appearance";
 
 async function serviceOnline(service: "actuator" | "agent", signal: AbortSignal) {
@@ -49,11 +49,15 @@ export function App() {
   const actuatorOnline = useWorkflowStore((s) => s.actuatorOnline);
   const agentOnline = useWorkflowStore((s) => s.agentOnline);
   const isRunning = useWorkflowStore((s) => s.isRunning);
+  const switchingBlocked = useWorkflowStore((s) => s.isRunning && s.manualRunWorkflowId !== s.workflow.id);
+  const agentEditing = useWorkflowStore(isAgentEditing);
+  const agentWorkflowId = useWorkflowStore((s) => s.agentWorkflowId);
   const agentStreaming = useWorkflowStore((s) => s.agentStreaming);
   const canUndo = useWorkflowStore((s) => s.past.length > 0);
   const canRedo = useWorkflowStore((s) => s.future.length > 0);
-  const [runFeedback, setRunFeedback] = useState<RunFeedback | null>(null);
-  const [saveFeedback, setSaveFeedback] = useState<RunFeedback | null>(null);
+  const [lastRunFeedback, setRunFeedback] = useState<RunFeedback | null>(null);
+  const runFeedback = lastRunFeedback?.workflowId === workflow.id ? lastRunFeedback : null;
+  const [saveFeedback, setSaveFeedback] = useState<Omit<RunFeedback, "workflowId"> | null>(null);
   const showSaveFeedback = useCallback((saved: boolean) => {
     setSaveFeedback(saved ? { state: "success", title: "流程保存成功" }
       : { state: "error", title: "流程保存失败", detail: "请重试或导出 JSON。" });
@@ -109,7 +113,7 @@ export function App() {
   };
   const showPalette = centerView === "flow" && libraryOpen && !focused;
   const issues = useMemo(() => analyzeWorkflowDiagnostics(workflow), [workflow]);
-  const busy = isRunning || agentStreaming;
+  const busy = isRunning || agentEditing;
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     const saved = readPreference("theme");
     if (saved === "dark" || saved === "light") return saved;
@@ -187,7 +191,7 @@ export function App() {
               setQuickDrop(null);
               setInsertEdgeId(null);
             }}><FilePlus2 size={16} /><span>新建流程</span></StudioButton>
-          <WorkflowFiles busy={busy} saveAnchor={saveAnchor} operationsRef={workflowFiles} onSaveFeedback={showSaveFeedback} />
+          <WorkflowFiles busy={busy} agentWorkflowId={agentWorkflowId} switchingBlocked={switchingBlocked} saveAnchor={saveAnchor} operationsRef={workflowFiles} onSaveFeedback={showSaveFeedback} />
           <WorkflowRunControls onFeedback={setRunFeedback} />
           <StudioButton className="studio-icon-button theme-switch" aria-label={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"}
             title={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
@@ -318,7 +322,7 @@ export function App() {
   );
 }
 
-function WorkspaceNotice({ feedback, dismissLabel, onDismiss }: { feedback: RunFeedback; dismissLabel: string; onDismiss: () => void }) {
+function WorkspaceNotice({ feedback, dismissLabel, onDismiss }: { feedback: Omit<RunFeedback, "workflowId">; dismissLabel: string; onDismiss: () => void }) {
   const Icon = { running: LoaderCircle, success: Check, stopped: Square, error: CircleAlert }[feedback.state];
   const metadata = [feedback.rows == null ? null : `${feedback.rows} 条数据`,
     feedback.durationMs == null ? null : `${feedback.durationMs} ms`].filter(Boolean).join(" · ");

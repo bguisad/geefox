@@ -13,6 +13,7 @@ import mimetypes
 import re
 import uuid
 from collections import deque
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 from playwright.async_api import BrowserContext, Page, Response, TimeoutError as PlaywrightTimeout
@@ -141,11 +142,14 @@ class BrowserSession:
         artifact_dir: str | Path = "artifacts",
     ) -> None:
         self.session_id = session_id or f"sess_{uuid.uuid4().hex[:10]}"
+        self.generation = uuid.uuid4().hex
         self.headless = headless
         self.provider = provider or create_browser_provider("playwright", headless=headless)
         self.artifacts = ArtifactStore(artifact_dir)
         self.context: BrowserContext | None = None
         self._page_stack: list[Page] = []
+        self._owned_pages: set[Page] = set()
+        self._retained_pages: set[Page] = set()
         self._preview_sources: dict[str, BrowserSession] = {}
         self.network_taps: dict[str, NetworkTapBuffer] = {}
         self.recent_api_log: deque[dict[str, Any]] = deque(maxlen=60)
@@ -154,20 +158,18 @@ class BrowserSession:
         self.browser_revision = 0
 
     async def ensure_started(self, **context_opts: Any) -> Page:
-        if self._started and self.context and self._page_stack:
+        if self._started and self.context:
             # Prune closed pages except if stack becomes empty
             self._page_stack = [p for p in self._page_stack if not p.is_closed()]
             if not self._page_stack:
                 page = await self.context.new_page()
-                self._attach_page_listeners(page)
-                self._page_stack.append(page)
+                self.push_page(page)
             return self._page_stack[-1]
 
         context_opts.setdefault("viewport", {"width": 1440, "height": 900})
         self.context = await self.provider.new_context(**context_opts)
         page = await self.context.new_page()
-        self._attach_page_listeners(page)
-        self._page_stack = [page]
+        self.push_page(page)
         self._started = True
         return page
 
@@ -179,13 +181,51 @@ class BrowserSession:
         raise RuntimeError("No active Page available in BrowserSession.")
 
     def push_page(self, page: Page) -> None:
+        self.track_page(page)
         self._attach_page_listeners(page)
         self._page_stack.append(page)
+
+    def track_page(self, page: Page) -> None:
+        if page.is_closed() or page in self._owned_pages:
+            return
+        self._owned_pages.add(page)
+        def forget(_: Page) -> None:
+            self._owned_pages.discard(page)
+            self._retained_pages.discard(page)
+
+        page.once("close", forget)
+        page.on("popup", self.track_page)
+
+    @property
+    def page_version(self) -> str:
+        return f"{self.generation}:{getattr(self.current_page, '_geefox_document_version', '')}"
+
+    async def close_pages(self, pages: set[Page] | None = None) -> None:
+        targets = self._owned_pages.copy() if pages is None else pages
+        await asyncio.gather(*(page.close() for page in targets if not page.is_closed()), return_exceptions=True)
+
+    @asynccontextmanager
+    async def temporary_pages(self):
+        existing = self._owned_pages.union(self._page_stack)
+        try:
+            yield
+        finally:
+            await self.close_pages(self._owned_pages - existing - self._retained_pages - set(self._page_stack))
+
+    def transfer_retained_pages_to(self, session: BrowserSession) -> None:
+        for page in self._retained_pages.copy():
+            page.remove_listener("popup", self.track_page)
+            session.track_page(page)
+            session._retained_pages.add(page)
+            self._owned_pages.discard(page)
+            self._retained_pages.discard(page)
 
     async def pop_page(self, close_tab: bool = True) -> None:
         if len(self._page_stack) <= 1:
             return
         top = self._page_stack.pop()
+        if not close_tab and not top.is_closed():
+            self._retained_pages.add(top)
         if close_tab and not top.is_closed():
             try:
                 await top.close()
@@ -201,9 +241,11 @@ class BrowserSession:
         if getattr(page, "_geefox_listeners_attached", False):
             return
         setattr(page, "_geefox_listeners_attached", True)
+        setattr(page, "_geefox_document_version", uuid.uuid4().hex)
         def _on_navigation(frame: Any) -> None:
             if frame == page.main_frame:
                 self.browser_revision += 1
+                setattr(page, "_geefox_document_version", uuid.uuid4().hex)
 
         page.on("framenavigated", _on_navigation)
 
@@ -311,6 +353,7 @@ class BrowserSession:
                 await asyncio.sleep(settle_ms / 1000.0)
 
         dom_summary = await distill_live_dom(page)
+        page_version = self.page_version
         screenshot_b64 = await self.capture_viewport_base64(quality=75)
 
         # Summarize captured JSON APIs discovered during real page rendering
@@ -342,6 +385,7 @@ class BrowserSession:
             "dom": dom_summary,
             "capturedJsonApis": api_endpoints,
             "screenshotBase64": screenshot_b64,
+            "pageVersion": page_version,
         }
 
     async def test_locator(
@@ -355,12 +399,13 @@ class BrowserSession:
     async def pick_element(
         self, x: float, y: float, *, include_attributes: bool = False,
         collection: bool = False, relative_to: str | None = None, relative_frame_chain: list[str] | None = None,
+        relative_strategy: str = "css",
         navigation: list[int | str] | None = None,
     ) -> dict[str, Any] | None:
         page = await self.ensure_started()
         return await pick_element_at_point(
             page, x, y, include_attributes=include_attributes, collection=collection,
-            relative_to=relative_to, relative_frame_chain=relative_frame_chain,
+            relative_to=relative_to, relative_frame_chain=relative_frame_chain, relative_strategy=relative_strategy,
             navigation=navigation,
         )
 
@@ -403,6 +448,7 @@ class BrowserSession:
             if popup:
                 page = popup
                 self.push_page(page)
+            await self.close_pages({child for child in popups if child is not popup})
             try:
                 await page.wait_for_load_state("domcontentloaded", timeout=2000)
             except PlaywrightTimeout:
@@ -411,12 +457,14 @@ class BrowserSession:
             parent.remove_listener("popup", listener)
 
     async def close(self) -> None:
-        if self.context:
+        if self.context and self.provider.owns_context(self.context):
             try:
                 await self.context.close()
             except Exception:
                 pass
-            self.context = None
+        else:
+            await self.close_pages()
+        self.context = None
         await self.provider.close()
         self._page_stack.clear()
         self._started = False

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 import httpx
+from fastapi.testclient import TestClient
 
 from geefox_actuator.browser.session import BrowserSession
 from geefox_actuator.engine.kernel import ActuatorRunner
@@ -23,10 +25,54 @@ from geefox_agent.agent import GeeFoxRuleAgent
 from geefox_agent.quality import OutputReview, review_output
 from geefox_actuator.models.ir import GFlowWorkflow
 from geefox_actuator.server.app import create_actuator_app
+from geefox_actuator.server.sessions import workflow_session_id
 from geefox_agent.toolkit import ActuatorToolkit
 from geefox_agent.workspace import WorkflowOperations
 
 LONG_ARTICLE_BODY = "完整正文" * 1800 + "末尾"
+
+
+def test_observers_do_not_launch_an_actuator_browser(tmp_path):
+    app = create_actuator_app(str(tmp_path))
+    with TestClient(app) as client, client.websocket_connect("/ws/sessions/workbench") as ws:
+        assert ws.receive_json()["pageVersion"] is None
+        ws.send_text("ping")
+        assert ws.receive_json() == {"event": "pong"}
+        for query in ("", "?live=true"):
+            result = client.get("/sessions/workbench/screenshot" + query)
+            assert result.status_code == 200 and result.json()["screenshotBase64"] is None
+        assert client.get("/sessions").json() == {"sessions": []}
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_reserves_queued_operations_and_expires_abandoned_leases(tmp_path):
+    hub = create_actuator_app(str(tmp_path)).state.hub
+    hub.idle_seconds = 0
+    acquired = asyncio.Event()
+
+    async def queued():
+        async with hub.use("workbench") as session:
+            assert session is original
+            acquired.set()
+
+    async with hub.use("workbench") as original:
+        task = asyncio.create_task(queued())
+        await asyncio.sleep(0)
+        assert hub.activity["workbench"].pending == 2
+        await hub.reclaim_idle()
+        assert not acquired.is_set()
+    await task
+    assert await hub.delete("workbench")
+
+    await hub.set_lease("workbench", "abandoned-agent", active=True)
+    async with hub.use("workbench"):
+        pass
+    await hub.reclaim_idle()
+    assert "workbench" in hub.sessions
+    hub.activity["workbench"].leases["abandoned-agent"] = time.monotonic() - 1
+    await hub.reclaim_idle()
+    assert "workbench" not in hub.sessions
+    await hub.close_all()
 
 
 class _MockTargetSiteHandler(BaseHTTPRequestHandler):
@@ -734,6 +780,39 @@ async def test_extended_playwright_nodes_and_actionability(target_base_url: str,
 
 
 @pytest.mark.asyncio
+async def test_workflow_browser_recovery_rejects_stale_preview_actions(target_base_url, tmp_path):
+    app = create_actuator_app(str(tmp_path))
+    hub = app.state.hub
+    hub.idle_seconds = 0
+    a = f"/sessions/{workflow_session_id('workbench', '流程 A')}"
+    b = f"/sessions/{workflow_session_id('workbench', '流程 B')}"
+    url_a = f"{target_base_url}/detail/a"
+    url_b = f"{target_base_url}/detail/b"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://actuator") as client:
+        try:
+            await client.put(a + "/leases/agent-test")
+            first = (await client.post(a + "/recon", json={"url": url_a, "settleMs": 0})).json()
+            assert first["dom"]["url"] == url_a
+            second = (await client.post(b + "/recon", json={"url": url_b, "settleMs": 0})).json()
+            assert second["dom"]["url"] == url_b
+            await hub.reclaim_idle()
+            assert (await client.get(a + "/screenshot")).json()["pageVersion"] == first["pageVersion"]
+            assert (await client.get(b + "/screenshot")).json()["pageVersion"] is None
+            await client.delete(a + "/leases/agent-test")
+            await hub.reclaim_idle()
+            assert (await client.get(a + "/screenshot")).json()["pageVersion"] is None
+            action = {"action": "click", "x": 50, "y": 50, "pageVersion": first["pageVersion"]}
+            assert (await client.post(a + "/preview-action", json=action)).status_code == 409
+            assert a.split("/")[-1] not in hub.sessions
+            reopened = (await client.post(a + "/recon", json={"url": url_a, "settleMs": 0})).json()
+            assert reopened["pageVersion"] != first["pageVersion"]
+            assert (await client.post(a + "/preview-action", json=action)).status_code == 409
+            assert (await client.post(a + "/preview-action", json={**action, "pageVersion": reopened["pageVersion"]})).status_code == 200
+        finally:
+            await hub.close_all()
+
+
+@pytest.mark.asyncio
 async def test_preview_keyboard_types_pastes_and_submits_in_order(target_base_url: str, tmp_path: Path):
     app = create_actuator_app(str(tmp_path))
     async with app.router.lifespan_context(app), httpx.AsyncClient(
@@ -763,7 +842,8 @@ async def test_preview_keyboard_types_pastes_and_submits_in_order(target_base_ur
 
 
 @pytest.mark.asyncio
-async def test_picker_opens_nearest_navigation_and_selects_repeated_links(target_base_url: str, tmp_path: Path):
+@pytest.mark.parametrize("strategy", ["css", "xpath"])
+async def test_picker_opens_nearest_navigation_and_selects_repeated_links(target_base_url: str, tmp_path: Path, strategy: str):
     workflow = {"id": "picker", "nodes": [
         {"id": "old", "slug": "old", "type": "page.navigate", "label": "Old page",
          "config": {"url": f"{target_base_url}/detail/old"}},
@@ -793,21 +873,39 @@ async def test_picker_opens_nearest_navigation_and_selects_repeated_links(target
         picked.raise_for_status()
         element = picked.json()["element"]
         assert element["matchCount"] == 1
+        assert element["xpathMatchCount"] == 1
+        assert await page.locator("xpath=" + element["xpathSelector"]).inner_text() == "Headline 1"
         group = element["collection"]
         assert group["selector"] == "#headlines > li.story"
         assert group["count"] == 4 and len(group["boxes"]) == 4
         assert group["samples"] == ["Headline 1", "Headline 2", "Headline 3"]
         fields = group["fields"]
+        container = group["xpathSelector" if strategy == "xpath" else "selector"]
+        title = fields["titleXPath" if strategy == "xpath" else "titleSelector"]
+        link = fields["linkXPath" if strategy == "xpath" else "linkSelector"]
+        assert container and title and link
+        field_pick = await client.post("/sessions/picker/pick-element", json={
+            "x": bounds["x"] + bounds["width"] / 2, "y": bounds["y"] + bounds["height"] / 2,
+            "includeAttributes": True, "relativeTo": container, "relativeStrategy": strategy,
+        })
+        field_pick.raise_for_status()
+        # Mixed strategies and the self selector must also work with an XPath list root.
+        relative = field_pick.json()["element"]
+        assert relative["relativeSelector"] and relative["relativeXPath"]
+        assert relative["linkRelativeSelector"] and relative["linkRelativeXPath"]
         workflow["nodes"][-1]["config"] = {
-            "mode": "list", "containerLocator": {"selector": group["selector"]}, "fields": [
-                {"name": "title", "selector": fields["titleSelector"], "source": "innerText"},
-                {"name": "url", "selector": fields["linkSelector"], "source": "resolvedUrl"},
+            "mode": "list", "containerLocator": {"strategy": strategy, "selector": container}, "fields": [
+                {"name": "title", "selector": title, "strategy": strategy, "source": "innerText"},
+                {"name": "url", "selector": link, "strategy": strategy, "source": "resolvedUrl"},
+                {"name": "custom", "selector": relative["relativeXPath"], "strategy": "xpath", "source": "innerText"},
+                {"name": "class", "selector": ".", "strategy": "xpath", "source": "attribute", "attribute": "class"},
             ],
         }
         result = await client.post("/sessions/picker/step", json={"workflow": workflow, "nodeId": "extract", "sampleLimit": 5})
         result.raise_for_status()
         assert result.json()["trace"]["output"]["items"] == [
-            {"title": f"Headline {index}", "url": f"{target_base_url}/detail/hot-{index}"} for index in range(1, 5)
+            {"title": f"Headline {index}", "url": f"{target_base_url}/detail/hot-{index}",
+             "custom": f"Headline {index}", "class": "story odd" if index % 2 else "story even"} for index in range(1, 5)
         ]
         # An existing page stays in place; a fresh unconnected canvas uses the latest navigation.
         workflow["edges"] = []
@@ -845,6 +943,7 @@ async def test_preview_element_picker_resolves_unique_elements_inside_frames(tmp
         inside = await inspect(frame.get_by_role("button", name="Inside two"))
         assert inside["frameChain"] == ["#content"]
         assert await frame.locator(inside["cssSelector"]).inner_text() == "Inside two"
+        assert await frame.locator("xpath=" + inside["xpathSelector"]).inner_text() == "Inside two"
 
         rect = await page.locator("#details").bounding_box()
         assert rect
@@ -859,6 +958,17 @@ async def test_preview_element_picker_resolves_unique_elements_inside_frames(tmp
 
         blank = await session.pick_element(500, 400)
         assert blank and blank["cssSelector"] == "body"
+
+        await page.set_content("""<section id="gallery">
+            <img class="tile" src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E" alt="Hill" width="40" height="30">
+            <img class="tile" src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E" alt="Lake" width="40" height="30">
+        </section>""")
+        photo = await page.locator(".tile").last.bounding_box()
+        assert photo
+        picked = await session.pick_element(photo["x"] + 5, photo["y"] + 5, collection=True)
+        group = picked["collection"]
+        assert group["samples"] == ["Hill", "Lake"] and group["count"] == 2
+        assert await page.locator(group["selector"]).count() == await page.locator("xpath=" + group["xpathSelector"]).count() == 2
     finally:
         await session.close()
 

@@ -23,6 +23,9 @@ class BrowserProvider(ABC):
     async def new_context(self, **context_kwargs: Any) -> BrowserContext:
         """Create an isolated BrowserContext."""
 
+    def owns_context(self, context: BrowserContext) -> bool:
+        return True
+
     @abstractmethod
     async def close(self) -> None:
         """Release browser and underlying Playwright resources."""
@@ -111,6 +114,7 @@ class CDPBrowserProvider(BrowserProvider):
         self.cdp_endpoint = cdp_endpoint
         self._pw: Playwright | None = None
         self._browser: Browser | None = None
+        self._borrowed_context: BrowserContext | None = None
 
     async def start(self) -> Browser:
         if self._browser and self._browser.is_connected():
@@ -122,12 +126,17 @@ class CDPBrowserProvider(BrowserProvider):
     async def new_context(self, **context_kwargs: Any) -> BrowserContext:
         browser = await self.start()
         if browser.contexts:
-            return browser.contexts[0]
+            self._borrowed_context = browser.contexts[0]
+            return self._borrowed_context
         return await browser.new_context(**context_kwargs)
+
+    def owns_context(self, context: BrowserContext) -> bool:
+        return context is not self._borrowed_context
 
     async def close(self) -> None:
         # Disconnect cleanly without killing external user-managed browser process
         self._browser = None
+        self._borrowed_context = None
         if self._pw:
             try:
                 await self._pw.stop()

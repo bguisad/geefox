@@ -6,7 +6,7 @@ import { StudioButton } from "@/components/ui/StudioButton";
 import { WorkflowThumbnail } from "@/components/WorkflowThumbnail";
 import { copyWorkflow, createWorkflow, deleteDraft, listDrafts, parseWorkflow, saveDraft, type WorkflowDraft } from "@/engine/workflowDrafts";
 import type { GFlowWorkflow, WorkflowOperation, WorkflowOperationResult } from "@/protocol/types";
-import { useWorkflowStore } from "@/store/useWorkflowStore";
+import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 
 export interface WorkflowFilesHandle {
   runOperation: (operation: WorkflowOperation) => WorkflowOperationResult;
@@ -16,8 +16,8 @@ function summarize({ id, name, nodes }: GFlowWorkflow) {
   return { id, name, nodeCount: nodes.length };
 }
 
-export function WorkflowFiles({ busy, saveAnchor, operationsRef, onSaveFeedback }: {
-  busy: boolean; saveAnchor: HTMLElement | null; operationsRef: Ref<WorkflowFilesHandle>; onSaveFeedback: (saved: boolean) => void;
+export function WorkflowFiles({ busy, switchingBlocked, agentWorkflowId, saveAnchor, operationsRef, onSaveFeedback }: {
+  busy: boolean; switchingBlocked: boolean; agentWorkflowId: string | null; saveAnchor: HTMLElement | null; operationsRef: Ref<WorkflowFilesHandle>; onSaveFeedback: (saved: boolean) => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLDivElement>(null);
@@ -26,6 +26,7 @@ export function WorkflowFiles({ busy, saveAnchor, operationsRef, onSaveFeedback 
   const timer = useRef<number | undefined>(undefined);
   const skippingAutosave = useRef(false);
   const activeId = useWorkflowStore((state) => state.workflow.id);
+  const manualRunWorkflowId = useWorkflowStore((state) => state.manualRunWorkflowId);
   const [recent, setRecent] = useState<WorkflowDraft[] | null>(null);
   const [pendingDelete, setPendingDelete] = useState<GFlowWorkflow | null>(null);
   const [status, setStatus] = useState<"saving" | "saved" | "error" | null>(null);
@@ -53,7 +54,7 @@ export function WorkflowFiles({ busy, saveAnchor, operationsRef, onSaveFeedback 
 
   const saveCurrentWorkflow = useCallback(() => {
     const state = useWorkflowStore.getState();
-    if (state.isRunning || state.agentStreaming) return;
+    if (state.isRunning || isAgentEditing(state)) return;
     onSaveFeedback(persist(state.workflow));
   }, [onSaveFeedback, persist]);
 
@@ -151,9 +152,11 @@ export function WorkflowFiles({ busy, saveAnchor, operationsRef, onSaveFeedback 
             : entries.find(({ workflow }) => workflow.id === operation.workflowId)?.workflow;
         if (!target) return { ok: false, error: "没有找到指定流程，请重新查看流程列表。" };
         if (operation.action === "delete") {
+          if (target.id === state.manualRunWorkflowId) return { ok: false, error: "请等待目标流程运行结束。" };
           removeWorkflow(target.id);
           const workflow = useWorkflowStore.getState().workflow;
-          return { ok: true, activeWorkflowId: workflow.id, target: summarize(target), ...(workflow !== active ? { workflow } : {}) };
+          return { ok: true, activeWorkflowId: workflow.id, target: summarize(target),
+            ...(target.id === state.agentWorkflowId ? { workflow } : {}) };
         }
         if (operation.action === "rename") {
           const name = operation.name.trim();
@@ -183,7 +186,8 @@ export function WorkflowFiles({ busy, saveAnchor, operationsRef, onSaveFeedback 
   }));
 
   const confirmDelete = () => {
-    if (!pendingDelete || busy) return;
+    if (!pendingDelete || busy || pendingDelete.id === agentWorkflowId
+      || pendingDelete.id === useWorkflowStore.getState().manualRunWorkflowId) return;
     try {
       removeWorkflow(pendingDelete.id);
       setError("");
@@ -232,7 +236,7 @@ export function WorkflowFiles({ busy, saveAnchor, operationsRef, onSaveFeedback 
       </StudioButton>
       <span className="sr-only" aria-live="polite">{saveStatus}</span>
     </>, saveAnchor)}
-    <StudioButton ref={menuButton} className="studio-button" disabled={busy} title="管理工作流" aria-label="流程"
+    <StudioButton ref={menuButton} className="studio-button" disabled={switchingBlocked} title="管理工作流" aria-label="流程"
       aria-expanded={menuOpen} aria-controls="workflow-file-list" onClick={() => {
         setError("");
         if (menuOpen) { setRecent(null); return; }
@@ -265,9 +269,10 @@ export function WorkflowFiles({ busy, saveAnchor, operationsRef, onSaveFeedback 
           const name = workflow.name || "未命名流程";
           const date = new Date(savedAt);
           return <li key={workflow.id} data-active={workflow.id === activeId}>
-            <StudioButton className="workflow-file-row" disabled={busy} onClick={() => {
+            <StudioButton className="workflow-file-row" disabled={switchingBlocked} onClick={() => {
               const state = useWorkflowStore.getState();
-              if (state.workflow.id !== workflow.id) state.loadWorkflow(workflow);
+              const latest = listDrafts().find((draft) => draft.workflow.id === workflow.id)?.workflow;
+              if (latest && state.workflow.id !== latest.id) state.loadWorkflow(latest);
               state.setCenterView("flow");
               setRecent(null);
             }}>
@@ -278,7 +283,8 @@ export function WorkflowFiles({ busy, saveAnchor, operationsRef, onSaveFeedback 
               </span>
             </StudioButton>
             <StudioButton className="studio-icon-button workflow-delete-button" aria-label={`删除流程 ${name}`} title="删除流程"
-              disabled={busy} onClick={() => setPendingDelete(workflow)}><Trash2 size={15} /></StudioButton>
+              disabled={busy || workflow.id === agentWorkflowId || workflow.id === manualRunWorkflowId}
+              onClick={() => setPendingDelete(workflow)}><Trash2 size={15} /></StudioButton>
           </li>;
         })}
       </ul>

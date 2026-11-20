@@ -9,7 +9,7 @@ import { createContainerNodePlugin } from "@flowgram.ai/free-container-plugin";
 import { createMinimapPlugin, FlowMinimapService, MinimapRender } from "@flowgram.ai/minimap-plugin";
 import { LayoutDashboard, Maximize, Minus, Plus, Redo2, Undo2 } from "lucide-react";
 import { NODE_LIBRARY_MAP, NODE_SPEC_MAP } from "@/protocol/types";
-import { useWorkflowStore, type NodeConnection } from "@/store/useWorkflowStore";
+import { isAgentEditing, useWorkflowStore, type NodeConnection } from "@/store/useWorkflowStore";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { ActionNodeCard, ContainerNodeCard, branchPortY, nodeCardHeight, NODE_CARD_WIDTH } from "./NodeCards";
 import { fromFlowgram, scopeSize, sourcePort, toFlowgram } from "./flowgramDocument";
@@ -354,7 +354,7 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
 
   const pauseFollow = () => {
     const state = useWorkflowStore.getState();
-    if (state.autoFollow && (state.isRunning || state.agentStreaming)) state.setAutoFollow(false);
+    if (state.autoFollow && (state.isRunning || isAgentEditing(state))) state.setAutoFollow(false);
   };
 
   useEffect(() => {
@@ -517,7 +517,7 @@ export function FlowCanvas({ editingLocked, workspace, inspectorVisible, agentVi
         && !from.node.lines.allInputNodes.includes(to.node),
       async onDragLineEnd(ctx, { event, fromPort, toPort, mousePos, line, originLine }) {
         const state = useWorkflowStore.getState();
-        if (!line || originLine || fromPort && toPort || state.centerView !== "flow" || state.isRunning || state.agentStreaming) return;
+        if (!line || originLine || fromPort && toPort || state.centerView !== "flow" || state.isRunning || isAgentEditing(state)) return;
         if (Math.hypot(event.endPos.x - event.startPos.x, event.endPos.y - event.startPos.y) < 9) return;
         const area = workspace.current;
         const hit = document.elementFromPoint(event.clientX, event.clientY);

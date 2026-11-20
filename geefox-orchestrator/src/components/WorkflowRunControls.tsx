@@ -3,11 +3,12 @@ import { useState, type FormEvent } from "react";
 import { Input, Modal } from "@arco-design/web-react";
 import { FlaskConical, Loader2, Play, Square } from "lucide-react";
 import { readSse } from "@/engine/sse";
-import { useWorkflowStore } from "@/store/useWorkflowStore";
+import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import type { FieldSchema, StepTrace } from "@/protocol/types";
 
 type RunMode = "sample" | "full";
 export type RunFeedback = {
+  workflowId: string;
   state: "running" | "success" | "stopped" | "error";
   title: string;
   detail?: string;
@@ -38,21 +39,24 @@ function readInputs(data: FormData, fields: FieldSchema[]) {
 
 export function WorkflowRunControls({ onFeedback }: { onFeedback: (feedback: RunFeedback | null) => void }) {
   const inputFields = useWorkflowStore((s) => s.workflow.inputs);
-  const enabled = useWorkflowStore((s) => !s.isRunning && !s.agentStreaming && s.actuatorOnline && s.workflow.nodes.length > 0);
+  const enabled = useWorkflowStore((s) => !s.isRunning && !isAgentEditing(s) && s.actuatorOnline && s.workflow.nodes.length > 0);
   const [configOpen, setConfigOpen] = useState(false);
   const [mode, setMode] = useState<RunMode>("sample");
   const [launchError, setLaunchError] = useState("");
-  const [run, setRun] = useState<{ id: string; ready: boolean; stopping?: boolean } | null>(null);
+  const [run, setRun] = useState<{ id: string; workflowId: string; ready: boolean; stopping?: boolean } | null>(null);
 
   const runWorkflow = async (runMode: RunMode, inputs: Record<string, unknown> = {}, sampleLimit = 5) => {
     const state = useWorkflowStore.getState();
-    if (state.isRunning || state.agentStreaming || !state.actuatorOnline) return;
+    if (state.isRunning || state.manualRunWorkflowId || isAgentEditing(state) || !state.actuatorOnline) return;
     const id = crypto.randomUUID();
+    const workflowId = state.workflow.id;
+    const isActiveWorkflow = () => useWorkflowStore.getState().workflow.id === workflowId;
+    const notify = (feedback: Omit<RunFeedback, "workflowId">) => onFeedback({ ...feedback, workflowId });
     state.resetRunState();
-    state.setIsRunning(true);
-    setRun({ id, ready: false });
+    state.setManualRun(workflowId);
+    setRun({ id, workflowId, ready: false });
     const title = runMode === "sample" ? "样本试跑" : "正式运行";
-    onFeedback({ state: "running", title: `${title}中`, detail: runMode === "sample" ? `每个数据集最多 ${sampleLimit} 条` : undefined });
+    notify({ state: "running", title: `${title}中`, detail: runMode === "sample" ? `每个数据集最多 ${sampleLimit} 条` : undefined });
     try {
       const response = await fetch("/api/actuator/runs/stream", {
         method: "POST",
@@ -66,9 +70,9 @@ export function WorkflowRunControls({ onFeedback }: { onFeedback: (feedback: Run
       for await (const frame of readSse(response.body)) {
         if (frame.event === "trace") {
           state.handleActuatorEvent(frame.data);
-          if (frame.data.event === "run.started") setRun({ id, ready: true });
+          if (frame.data.event === "run.started") setRun({ id, workflowId, ready: true });
           if (frame.data.event === "node.started" && frame.data.label) {
-            onFeedback({ state: "running", title: `${title}中`, detail: frame.data.label });
+            notify({ state: "running", title: `${title}中`, detail: frame.data.label });
           }
         } else if (frame.event === "error") throw new Error(frame.data.error || "执行连接失败。");
         else if (frame.event === "result") {
@@ -77,13 +81,15 @@ export function WorkflowRunControls({ onFeedback }: { onFeedback: (feedback: Run
           const traces: StepTrace[] = result.traces ?? [];
           const firstFailure = traces.findIndex((trace) => trace.status === "error");
           if (result.status === "failed") {
-            if (firstFailure >= 0) state.selectTrace(firstFailure);
-            else state.setBottomDockTab("traces");
-            onFeedback({ state: "error", title: runMode === "sample" ? "试跑失败" : "运行失败", detail: result.error || "请查看执行轨迹。" });
+            if (isActiveWorkflow()) {
+              if (firstFailure >= 0) state.selectTrace(firstFailure);
+              else state.setBottomDockTab("traces");
+            }
+            notify({ state: "error", title: runMode === "sample" ? "试跑失败" : "运行失败", detail: result.error || "请查看执行轨迹。" });
           } else {
             const rows = Object.values((result.datasets ?? {}) as Record<string, unknown[]>).reduce((sum, records) => sum + records.length, 0);
-            state.setBottomDockTab(rows ? "datasets" : "traces");
-            onFeedback(result.status === "stopped"
+            if (isActiveWorkflow()) state.setBottomDockTab(rows ? "datasets" : "traces");
+            notify(result.status === "stopped"
               ? { state: "stopped", title: "运行已停止", detail: `已保留 ${rows} 条数据` }
               : { state: "success", title: runMode === "sample" ? "试跑完成" : "执行完成",
                   rows, durationMs: Math.round(result.durationMs) });
@@ -93,9 +99,9 @@ export function WorkflowRunControls({ onFeedback }: { onFeedback: (feedback: Run
       }
       throw new Error("连接在收到执行结果前结束。");
     } catch (error) {
-      onFeedback({ state: "error", title: "运行失败", detail: error instanceof Error ? error.message : "无法连接 Actuator" });
+      notify({ state: "error", title: "运行失败", detail: error instanceof Error ? error.message : "无法连接 Actuator" });
     } finally {
-      state.setIsRunning(false);
+      state.setManualRun(null);
       setRun(null);
     }
   };
@@ -108,7 +114,7 @@ export function WorkflowRunControls({ onFeedback }: { onFeedback: (feedback: Run
       const response = await fetch(`/api/actuator/runs/${id}/stop`, { method: "POST" });
       if (!response.ok) throw new Error(`停止请求失败（HTTP ${response.status}）`);
     } catch (error) {
-      onFeedback({ state: "error", title: "停止请求失败", detail: error instanceof Error ? error.message : undefined });
+      onFeedback({ state: "error", workflowId: run.workflowId, title: "停止请求失败", detail: error instanceof Error ? error.message : undefined });
       setRun((current) => current?.id === id ? { ...current, stopping: false } : current);
     }
   };
@@ -134,7 +140,7 @@ export function WorkflowRunControls({ onFeedback }: { onFeedback: (feedback: Run
 
   return <>
     <StudioButton type="button" className="studio-button sample-run" aria-label="样本试跑" title="样本试跑"
-      disabled={!enabled} onClick={() => openConfig("sample")}>
+      disabled={!enabled || Boolean(run)} onClick={() => openConfig("sample")}>
       <FlaskConical size={15} /><span>样本试跑</span>
     </StudioButton>
     {run ? (

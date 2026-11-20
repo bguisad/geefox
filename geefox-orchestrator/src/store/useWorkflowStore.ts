@@ -7,6 +7,7 @@ import {
   GraphPatchOp,
   NODE_LIBRARY_MAP,
   NODE_SPEC_MAP,
+  PickerSelectorStrategy,
   RunReceipt,
   StepTrace,
 } from "@/protocol/types";
@@ -14,8 +15,16 @@ import { layoutGFlowNodes } from "@/engine/autoLayout";
 import { createWorkflow, restoreDraft } from "@/engine/workflowDrafts";
 
 export type NodeExecStatus = "idle" | "running" | "success" | "error" | "skipped";
-export type ElementPickerOptions = { label?: string; collection?: boolean; relativeTo?: string; frameChain?: string[]; nodeId?: string };
-type ApplyPickedElement = (element: BrowserElement, choice: "element" | "collection") => string | void;
+export type ElementPickerOptions = {
+  label?: string;
+  collection?: boolean;
+  strategy?: PickerSelectorStrategy;
+  relativeTo?: string;
+  relativeStrategy?: PickerSelectorStrategy;
+  frameChain?: string[];
+  nodeId?: string;
+};
+type ApplyPickedElement = (element: BrowserElement, choice: "element" | "collection", strategy: PickerSelectorStrategy) => string | void;
 export type NodeConnection = { sourceId: string; handle?: string } | { targetId: string; handle?: string };
 
 interface WorkflowState {
@@ -38,6 +47,8 @@ interface WorkflowState {
   actuatorOnline: boolean;
   agentOnline: boolean;
   agentStreaming: boolean;
+  agentWorkflowId: string | null;
+  manualRunWorkflowId: string | null;
   isRunning: boolean;
   nodeStatuses: Record<string, NodeExecStatus>;
   loopIterations: Record<string, number>;
@@ -52,6 +63,7 @@ interface WorkflowState {
   selectedTrace: number | null;
   liveFrameBase64: string | null;
   livePageUrl: string;
+  livePageVersion: string | null;
   elementPickerActive: boolean;
   elementPickerOptions: ElementPickerOptions | null;
   onElementPicked: ApplyPickedElement | null;
@@ -68,7 +80,7 @@ interface WorkflowState {
   setBottomDockOpen: (open: boolean) => void;
   setBottomDockTab: (tab: "traces" | "datasets") => void;
   setServiceHealth: (actuator: boolean, agent: boolean) => void;
-  setAgentStreaming: (streaming: boolean) => void;
+  setAgentStreaming: (streaming: boolean, workflowId?: string) => void;
 
   loadWorkflow: (wf: GFlowWorkflow, keepHistory?: boolean) => void;
   clearCanvas: () => void;
@@ -101,10 +113,11 @@ interface WorkflowState {
   // Execution & Viewport mutations
   resetRunState: () => void;
   setIsRunning: (running: boolean) => void;
+  setManualRun: (workflowId: string | null) => void;
   handleActuatorEvent: (evt: any) => void;
   applyRunResult: (res: RunReceipt, runSource?: GFlowWorkflow, fromAgent?: boolean) => void;
   recordStepTraces: (traces: StepTrace[]) => void;
-  setLiveViewport: (frameBase64: string | null, url?: string) => void;
+  setLiveViewport: (frameBase64: string | null, url?: string, pageVersion?: string | null) => void;
   startElementPicker: (cb: ApplyPickedElement, options?: ElementPickerOptions) => void;
   cancelElementPicker: () => void;
 }
@@ -170,6 +183,50 @@ function subtreeIds(nodes: GFlowNode[], rootId: string) {
   return ids;
 }
 
+export function isAgentEditing(state: Pick<WorkflowState, "workflow" | "agentWorkflowId">) {
+  return state.agentWorkflowId === state.workflow.id;
+}
+
+function getWorkspaceSessionId() {
+  const id = crypto.randomUUID();
+  try {
+    const key = "geefox.workspace-session";
+    const saved = sessionStorage.getItem(key);
+    if (saved && /^[a-f0-9-]{36}$/.test(saved)) return saved;
+    sessionStorage.setItem(key, id);
+  } catch { /* The current document can still use the workbench. */ }
+  return id;
+}
+
+export const workspaceSessionId = getWorkspaceSessionId();
+function workflowSessionId(id: string) {
+  const encoded = Array.from(new TextEncoder().encode(id), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return workspaceSessionId + "_" + encoded;
+}
+
+const runStates = new Map<string, Partial<WorkflowState>>();
+
+function storeRunState(id: string, result: Partial<WorkflowState>) {
+  const { isRunning: _, ...run } = result;
+  runStates.delete(id);
+  runStates.set(id, run);
+  if (runStates.size > 12) runStates.delete(runStates.keys().next().value!);
+}
+
+function changeWorkflow(state: WorkflowState, id: string): Partial<WorkflowState> {
+  if (state.workflow.id === id) return {};
+  const { traces, datasets, runSource, runFromAgent, pinnedSamples, nodeStatuses, nodeDurations, nodeErrors } = state;
+  if (traces.length || Object.keys(datasets).length) {
+    storeRunState(state.workflow.id, { traces, datasets, runSource, runFromAgent, pinnedSamples, nodeStatuses, nodeDurations, nodeErrors });
+  }
+  return {
+    ...workflowRunState(), ...runStates.get(id), sessionId: workflowSessionId(id),
+    isRunning: state.manualRunWorkflowId === id,
+    liveFrameBase64: null, livePageUrl: "", livePageVersion: null, elementPickerActive: false,
+    elementPickerOptions: null, onElementPicked: null, centerView: "flow",
+  };
+}
+
 function workflowRunState() {
   return {
     nodeFocus: null,
@@ -186,6 +243,49 @@ function workflowRunState() {
     activeAgentRunId: null,
     selectedTrace: null,
   };
+}
+
+export function patchWorkflow(workflow: GFlowWorkflow, patches: GraphPatchOp[]) {
+  const wf = patches.some((patch) => patch.op !== "pin_sample_output") ? cloneWf(workflow) : workflow;
+  const introduced = new Set<string>();
+  let shouldLayout = false;
+
+  for (const p of patches) {
+    if (p.op === "reset_workflow") {
+      wf.nodes = [];
+      wf.edges = [];
+      introduced.clear();
+    } else if (p.op === "set_workflow_meta" && p.meta) {
+      if (p.meta.name) wf.name = p.meta.name;
+      if (p.meta.description !== undefined) wf.description = p.meta.description;
+    } else if (p.op === "add_node" && p.node) {
+      const idx = wf.nodes.findIndex((n) => n.id === p.node!.id);
+      if (idx >= 0) wf.nodes[idx] = p.node;
+      else {
+        wf.nodes.push(p.node);
+        introduced.add(p.node.id);
+      }
+    } else if (p.op === "update_node" && p.node) {
+      wf.nodes = wf.nodes.map((n) => (n.id === p.node!.id ? p.node! : n));
+    } else if (p.op === "remove_node" && p.nodeId) {
+      const removed = subtreeIds(wf.nodes, p.nodeId);
+      wf.nodes = wf.nodes.filter((n) => !removed.has(n.id));
+      wf.edges = wf.edges.filter((e) => !removed.has(e.source) && !removed.has(e.target));
+    } else if (p.op === "add_edge" && p.edge) {
+      if (!wf.edges.some((e) => e.id === p.edge!.id)) {
+        wf.edges.push(p.edge);
+      }
+    } else if (p.op === "remove_edge" && p.edgeId) {
+      wf.edges = wf.edges.filter((e) => e.id !== p.edgeId);
+    } else if (p.op === "auto_layout") {
+      shouldLayout = true;
+    }
+  }
+
+  if (shouldLayout) {
+    wf.nodes = layoutGFlowNodes(wf.nodes, wf.edges);
+  }
+  return { workflow: wf, introduced };
 }
 
 let lastFormEdit: { key: string; at: number; workflow: GFlowWorkflow } | null = null;
@@ -213,10 +313,12 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   bottomDockOpen: false,
   bottomDockTab: "traces",
 
-  sessionId: `live_${Math.random().toString(36).slice(2, 9)}`,
+  sessionId: workflowSessionId(initialWorkflow.id),
   actuatorOnline: false,
   agentOnline: false,
   agentStreaming: false,
+  agentWorkflowId: null,
+  manualRunWorkflowId: null,
   isRunning: false,
   nodeStatuses: {},
   loopIterations: {},
@@ -231,6 +333,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   selectedTrace: null,
   liveFrameBase64: null,
   livePageUrl: "",
+  livePageVersion: null,
   elementPickerActive: false,
   elementPickerOptions: null,
   onElementPicked: null,
@@ -280,7 +383,10 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   setBottomDockOpen: (open) => set({ bottomDockOpen: open }),
   setBottomDockTab: (tab) => set({ bottomDockTab: tab, bottomDockOpen: true }),
   setServiceHealth: (actuator, agent) => set({ actuatorOnline: actuator, agentOnline: agent }),
-  setAgentStreaming: (streaming) => set({ agentStreaming: streaming, ...(!streaming && { activeAgentRunId: null }) }),
+  setAgentStreaming: (streaming, workflowId) => set((s) => ({
+    agentStreaming: streaming, agentWorkflowId: streaming ? workflowId ?? s.workflow.id : null,
+    ...(!streaming && { activeAgentRunId: null }),
+  })),
 
   loadWorkflow: (wf, keepHistory = true) =>
     set((s) => ({
@@ -294,6 +400,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
       elementPickerOptions: null,
       onElementPicked: null,
       ...workflowRunState(),
+      ...changeWorkflow(s, wf.id),
     })),
 
   clearCanvas: () => get().loadWorkflow(createWorkflow(undefined, true)),
@@ -307,7 +414,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
       const prev = s.past[s.past.length - 1];
       return {
         workflow: prev,
-        ...(prev.id !== s.workflow.id ? workflowRunState() : {}),
+        ...changeWorkflow(s, prev.id),
         selectedNodeId: prev.nodes.some((n) => n.id === s.selectedNodeId) ? s.selectedNodeId : null,
         past: s.past.slice(0, -1),
         future: [cloneWf(s.workflow), ...s.future.slice(0, 30)],
@@ -320,7 +427,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
       const nxt = s.future[0];
       return {
         workflow: nxt,
-        ...(nxt.id !== s.workflow.id ? workflowRunState() : {}),
+        ...changeWorkflow(s, nxt.id),
         selectedNodeId: nxt.nodes.some((n) => n.id === s.selectedNodeId) ? s.selectedNodeId : null,
         past: [...s.past.slice(-30), cloneWf(s.workflow)],
         future: s.future.slice(1),
@@ -549,53 +656,17 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
 
   applyGraphPatches: (patches, { checkpoint = false, fresh = false, focusId } = {}) =>
     set((s) => {
-      const hasEdits = patches.some((patch) => patch.op !== "pin_sample_output");
-      const wf = fresh ? createWorkflow() : hasEdits ? cloneWf(s.workflow) : s.workflow;
+      const { workflow: wf, introduced } = patchWorkflow(fresh ? createWorkflow() : s.workflow, patches);
       const nextSamples = fresh ? {} : { ...s.pinnedSamples };
       const nextStatuses: Record<string, NodeExecStatus> = fresh ? {} : { ...s.nodeStatuses };
-      const introduced = new Set<string>();
       const createdAt = Date.now();
       const agentNodeCreatedAt = fresh ? {} : Object.fromEntries(
         Object.entries(s.agentNodeCreatedAt).filter(([, time]) => createdAt - time < 500));
-      let shouldLayout = false;
-
-      for (const p of patches) {
-        if (p.op === "reset_workflow") {
-          wf.nodes = [];
-          wf.edges = [];
-          introduced.clear();
-        } else if (p.op === "set_workflow_meta" && p.meta) {
-          if (p.meta.name) wf.name = p.meta.name;
-          if (p.meta.description !== undefined) wf.description = p.meta.description;
-        } else if (p.op === "add_node" && p.node) {
-          const idx = wf.nodes.findIndex((n) => n.id === p.node!.id);
-          if (idx >= 0) wf.nodes[idx] = p.node;
-          else {
-            wf.nodes.push(p.node);
-            introduced.add(p.node.id);
-          }
-        } else if (p.op === "update_node" && p.node) {
-          wf.nodes = wf.nodes.map((n) => (n.id === p.node!.id ? p.node! : n));
-        } else if (p.op === "remove_node" && p.nodeId) {
-          const removed = subtreeIds(wf.nodes, p.nodeId);
-          wf.nodes = wf.nodes.filter((n) => !removed.has(n.id));
-          wf.edges = wf.edges.filter((e) => !removed.has(e.source) && !removed.has(e.target));
-        } else if (p.op === "add_edge" && p.edge) {
-          if (!wf.edges.some((e) => e.id === p.edge!.id)) {
-            wf.edges.push(p.edge);
-          }
-        } else if (p.op === "remove_edge" && p.edgeId) {
-          wf.edges = wf.edges.filter((e) => e.id !== p.edgeId);
-        } else if (p.op === "auto_layout") {
-          shouldLayout = true;
-        } else if (p.op === "pin_sample_output" && p.nodeId) {
-          nextSamples[p.nodeId] = p.sampleOutput;
-          nextStatuses[p.nodeId] = "success";
+      for (const patch of patches) {
+        if (patch.op === "pin_sample_output" && patch.nodeId) {
+          nextSamples[patch.nodeId] = patch.sampleOutput;
+          nextStatuses[patch.nodeId] = "success";
         }
-      }
-
-      if (shouldLayout) {
-        wf.nodes = layoutGFlowNodes(wf.nodes, wf.edges);
       }
 
       const nodeIds = new Set(wf.nodes.map((node) => node.id));
@@ -620,7 +691,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
         if (!nodeIds.has(id)) delete nextStatuses[id];
       }
       return {
-        ...(fresh ? workflowRunState() : {}),
+        ...(fresh ? changeWorkflow(s, wf.id) : {}),
         ...(s.autoFollow && focusId && nodeIds.has(focusId) ? {
           centerView: "flow" as const, nodeFocus: { id: focusId, automatic: true, creation: introduced.has(focusId) },
         } : s.nodeFocus && !nodeIds.has(s.nodeFocus.id) ? { nodeFocus: null } : {}),
@@ -636,13 +707,29 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
     }),
 
   resetRunState: () =>
-    set(workflowRunState()),
+    set((s) => {
+      runStates.delete(s.workflow.id);
+      return workflowRunState();
+    }),
 
   setIsRunning: (running) => set({ isRunning: running }),
 
+  setManualRun: (workflowId) => set((s) => ({
+    manualRunWorkflowId: workflowId,
+    ...(s.workflow.id === (workflowId ?? s.manualRunWorkflowId) ? { isRunning: Boolean(workflowId) } : {}),
+  })),
+
   handleActuatorEvent: (evt) =>
     set((s) => {
-      if (s.agentStreaming && !s.isRunning && evt.event === "run.started" && evt.runId) {
+      if (evt.sessionId && evt.sessionId !== s.sessionId) return s;
+      if (evt.event === "browser.snapshot") {
+        return { liveFrameBase64: evt.screenshotBase64, livePageUrl: evt.url || s.livePageUrl, livePageVersion: evt.pageVersion };
+      }
+      if (evt.event === "browser.reclaimed") {
+        if (s.livePageVersion && !s.livePageVersion.startsWith(evt.generation + ":")) return s;
+        return { liveFrameBase64: null, livePageVersion: null };
+      }
+      if (isAgentEditing(s) && !s.isRunning && evt.event === "run.started" && evt.runId) {
         return {
           activeAgentRunId: evt.runId, runFromAgent: true, runSource: s.workflow,
           traces: [], datasets: {}, selectedTrace: null, bottomDockOpen: true, bottomDockTab: "traces",
@@ -653,7 +740,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
         const iteration = evt.output.index + 1;
         return { loopIterations: { ...s.loopIterations, [evt.nodeId]: Math.max(s.loopIterations[evt.nodeId] ?? 0, iteration) } };
       }
-      const followingNode = evt.event === "node.started" && s.autoFollow && (s.isRunning || s.agentStreaming)
+      const followingNode = evt.event === "node.started" && s.autoFollow && (s.isRunning || isAgentEditing(s))
         && (s.centerView !== "flow" || s.nodeFocus?.id !== evt.nodeId)
         && s.workflow.nodes.some((node) => node.id === evt.nodeId);
       const nextStatuses = { ...s.nodeStatuses };
@@ -712,15 +799,19 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
         traces,
         liveFrameBase64: frame,
         livePageUrl: url,
+        livePageVersion: evt.screenshotBase64 ? evt.pageVersion ?? null : s.livePageVersion,
       };
     }),
 
   applyRunResult: (res, runSource, fromAgent = false) =>
     set((s) => {
-      const nextSamples = { ...s.pinnedSamples };
-      const nextStatuses = { ...s.nodeStatuses };
-      const nextDurations = { ...s.nodeDurations };
-      const nextErrors = { ...s.nodeErrors };
+      const workflowId = res.workflowId ?? runSource?.id ?? s.workflow.id;
+      const background = workflowId !== s.workflow.id;
+      const previous = background ? runStates.get(workflowId) : s;
+      const nextSamples = { ...previous?.pinnedSamples };
+      const nextStatuses = { ...previous?.nodeStatuses };
+      const nextDurations = { ...previous?.nodeDurations };
+      const nextErrors = { ...previous?.nodeErrors };
 
       const traces = res.traces ?? [];
       const datasets = res.datasets ?? {};
@@ -734,7 +825,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
         else delete nextErrors[t.nodeId];
       }
 
-      return {
+      const result: Partial<WorkflowState> = {
         isRunning: false,
         traces, datasets,
         runSource: runSource ?? s.workflow,
@@ -751,6 +842,11 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
         nodeDurations: nextDurations,
         nodeErrors: nextErrors,
       };
+      if (background) {
+        storeRunState(workflowId, result);
+        return s;
+      }
+      return result;
     }),
 
   recordStepTraces: (traces) => set((state) => {
@@ -762,9 +858,10 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
     };
   }),
 
-  setLiveViewport: (frameBase64, url) =>
+  setLiveViewport: (frameBase64, url, pageVersion = null) =>
     set((s) => ({
       liveFrameBase64: frameBase64,
+      livePageVersion: pageVersion,
       livePageUrl: url !== undefined ? url : s.livePageUrl,
     })),
 
