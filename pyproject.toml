@@ -1,0 +1,13 @@
+[project]
+name = "geefox-core-workspace"
+version = "0.1.0"
+description = "GeeFox Core Workspace: Visual Crawler Orchestrator, Playwright Actuator, and Recon Agent"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv.workspace]
+members = [
+    "geefox-actuator",
+    "geefox-agent",
+]

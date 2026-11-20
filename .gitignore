@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# Node / Frontend
+node_modules/
+geefox-orchestrator/dist/
+.vite/
+*.tsbuildinfo
+
+# Runtime artifacts & env
+.env
+.geefox-agent-settings.json
+artifacts/
+*.log

@@ -1,0 +1,83 @@
+"""OpenAI-Compatible LLM & Actuator endpoint configuration.
+
+Supports initialization from environment variables AND live runtime updates
+from the `geefox-orchestrator` frontend Settings modal.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from pydantic import BaseModel, Field
+
+
+class LLMSettings(BaseModel):
+    baseUrl: str = Field(
+        default_factory=lambda: os.getenv("GEEFOX_LLM_BASE_URL", "https://api.openai.com/v1")
+    )
+    apiKey: str = Field(
+        default_factory=lambda: os.getenv("GEEFOX_LLM_API_KEY", os.getenv("OPENAI_API_KEY", ""))
+    )
+    model: str = Field(
+        default_factory=lambda: os.getenv("GEEFOX_LLM_MODEL", "gpt-4o")
+    )
+    temperature: float = Field(
+        default_factory=lambda: float(os.getenv("GEEFOX_LLM_TEMPERATURE", "0.2"))
+    )
+    actuatorUrl: str = Field(
+        default_factory=lambda: os.getenv("GEEFOX_ACTUATOR_URL", "http://127.0.0.1:8765")
+    )
+
+    def masked_dict(self) -> dict[str, object]:
+        key = self.apiKey or ""
+        masked = f"{key[:6]}...{key[-4:]}" if len(key) > 12 else ("***" if key else "")
+        return {
+            "baseUrl": self.baseUrl,
+            "apiKeyMasked": masked,
+            "hasApiKey": bool(key.strip()),
+            "model": self.model,
+            "temperature": self.temperature,
+            "actuatorUrl": self.actuatorUrl,
+        }
+
+
+_SETTINGS_FILE = Path(os.getenv("GEEFOX_AGENT_CONFIG_PATH", ".geefox-agent-settings.json"))
+_CURRENT_SETTINGS: LLMSettings | None = None
+
+
+def get_llm_settings() -> LLMSettings:
+    global _CURRENT_SETTINGS
+    if _CURRENT_SETTINGS is not None:
+        return _CURRENT_SETTINGS
+    if _SETTINGS_FILE.exists():
+        try:
+            raw = json.loads(_SETTINGS_FILE.read_text(encoding="utf-8"))
+            _CURRENT_SETTINGS = LLMSettings.model_validate(raw)
+            return _CURRENT_SETTINGS
+        except Exception:
+            pass
+    _CURRENT_SETTINGS = LLMSettings()
+    return _CURRENT_SETTINGS
+
+
+def update_llm_settings(patch: dict[str, object], persist: bool = True) -> LLMSettings:
+    current = get_llm_settings()
+    merged = current.model_dump()
+    for k, v in patch.items():
+        if k == "apiKey" and (v is None or v == ""):
+            continue
+        if k in merged and v is not None:
+            merged[k] = v
+    updated = LLMSettings.model_validate(merged)
+    global _CURRENT_SETTINGS
+    _CURRENT_SETTINGS = updated
+    if persist:
+        try:
+            _SETTINGS_FILE.write_text(
+                json.dumps(updated.model_dump(), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+    return updated

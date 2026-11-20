@@ -1,0 +1,179 @@
+import { StudioButton } from "@/components/ui/StudioButton";
+import { useState, type FormEvent } from "react";
+import { Input, Modal } from "@arco-design/web-react";
+import { FlaskConical, Loader2, Play, Square } from "lucide-react";
+import { readSse } from "@/engine/sse";
+import { useWorkflowStore } from "@/store/useWorkflowStore";
+import type { FieldSchema, StepTrace } from "@/protocol/types";
+
+type RunMode = "sample" | "full";
+export type RunFeedback = {
+  state: "running" | "success" | "stopped" | "error";
+  title: string;
+  detail?: string;
+  rows?: number;
+  durationMs?: number;
+};
+
+function readInputs(data: FormData, fields: FieldSchema[]) {
+  const result: Record<string, unknown> = {};
+  for (const field of fields) {
+    const raw = String(data.get(`input-${field.name}`) ?? "");
+    if (!raw && !field.required) continue;
+    if (field.type === "boolean") result[field.name] = raw === "true";
+    else if (field.type === "number") result[field.name] = Number(raw);
+    else if (["object", "array", "any"].includes(field.type)) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (field.type === "array" && !Array.isArray(parsed)) throw new Error();
+        if (field.type === "object" && (!parsed || typeof parsed !== "object" || Array.isArray(parsed))) throw new Error();
+        result[field.name] = parsed;
+      } catch {
+        throw new Error(`「${field.name}」需要有效的 ${field.type === "array" ? "JSON 数组" : field.type === "object" ? "JSON 对象" : "JSON 值"}。`);
+      }
+    } else result[field.name] = raw;
+  }
+  return result;
+}
+
+export function WorkflowRunControls({ onFeedback }: { onFeedback: (feedback: RunFeedback | null) => void }) {
+  const inputFields = useWorkflowStore((s) => s.workflow.inputs);
+  const enabled = useWorkflowStore((s) => !s.isRunning && !s.agentStreaming && s.actuatorOnline && s.workflow.nodes.length > 0);
+  const [configOpen, setConfigOpen] = useState(false);
+  const [mode, setMode] = useState<RunMode>("sample");
+  const [launchError, setLaunchError] = useState("");
+  const [run, setRun] = useState<{ id: string; ready: boolean; stopping?: boolean } | null>(null);
+
+  const runWorkflow = async (runMode: RunMode, inputs: Record<string, unknown> = {}, sampleLimit = 5) => {
+    const state = useWorkflowStore.getState();
+    if (state.isRunning || state.agentStreaming || !state.actuatorOnline) return;
+    const id = crypto.randomUUID();
+    state.resetRunState();
+    state.setIsRunning(true);
+    setRun({ id, ready: false });
+    const title = runMode === "sample" ? "样本试跑" : "正式运行";
+    onFeedback({ state: "running", title: `${title}中`, detail: runMode === "sample" ? `每个数据集最多 ${sampleLimit} 条` : undefined });
+    try {
+      const response = await fetch("/api/actuator/runs/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workflow: state.workflow, sessionId: state.sessionId, inputs, requestId: id,
+          captureStepInputs: true, ...(runMode === "sample" ? { sampleLimit } : {}),
+        }),
+      });
+      if (!response.ok || !response.body) throw new Error(`运行启动失败（HTTP ${response.status}）`);
+      for await (const frame of readSse(response.body)) {
+        if (frame.event === "trace") {
+          state.handleActuatorEvent(frame.data);
+          if (frame.data.event === "run.started") setRun({ id, ready: true });
+          if (frame.data.event === "node.started" && frame.data.label) {
+            onFeedback({ state: "running", title: `${title}中`, detail: frame.data.label });
+          }
+        } else if (frame.event === "error") throw new Error(frame.data.error || "执行连接失败。");
+        else if (frame.event === "result") {
+          const result = frame.data;
+          state.applyRunResult(result, state.workflow);
+          const traces: StepTrace[] = result.traces ?? [];
+          const firstFailure = traces.findIndex((trace) => trace.status === "error");
+          if (result.status === "failed") {
+            if (firstFailure >= 0) state.selectTrace(firstFailure);
+            else state.setBottomDockTab("traces");
+            onFeedback({ state: "error", title: runMode === "sample" ? "试跑失败" : "运行失败", detail: result.error || "请查看执行轨迹。" });
+          } else {
+            const rows = Object.values((result.datasets ?? {}) as Record<string, unknown[]>).reduce((sum, records) => sum + records.length, 0);
+            state.setBottomDockTab(rows ? "datasets" : "traces");
+            onFeedback(result.status === "stopped"
+              ? { state: "stopped", title: "运行已停止", detail: `已保留 ${rows} 条数据` }
+              : { state: "success", title: runMode === "sample" ? "试跑完成" : "执行完成",
+                  rows, durationMs: Math.round(result.durationMs) });
+          }
+          return;
+        }
+      }
+      throw new Error("连接在收到执行结果前结束。");
+    } catch (error) {
+      onFeedback({ state: "error", title: "运行失败", detail: error instanceof Error ? error.message : "无法连接 Actuator" });
+    } finally {
+      state.setIsRunning(false);
+      setRun(null);
+    }
+  };
+
+  const stop = async () => {
+    if (!run?.ready || run.stopping) return;
+    const { id } = run;
+    setRun({ ...run, stopping: true });
+    try {
+      const response = await fetch(`/api/actuator/runs/${id}/stop`, { method: "POST" });
+      if (!response.ok) throw new Error(`停止请求失败（HTTP ${response.status}）`);
+    } catch (error) {
+      onFeedback({ state: "error", title: "停止请求失败", detail: error instanceof Error ? error.message : undefined });
+      setRun((current) => current?.id === id ? { ...current, stopping: false } : current);
+    }
+  };
+
+  const openConfig = (kind: RunMode) => {
+    if (kind === "full" && !inputFields.length) { void runWorkflow(kind); return; }
+    setLaunchError("");
+    setMode(kind);
+    setConfigOpen(true);
+  };
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    try {
+      const inputs = readInputs(data, inputFields);
+      setConfigOpen(false);
+      void runWorkflow(mode, inputs, Number(data.get("sampleLimit") || 5));
+    } catch (error) {
+      setLaunchError(error instanceof Error ? error.message : "请输入有效参数。");
+    }
+  };
+
+  return <>
+    <StudioButton type="button" className="studio-button sample-run" aria-label="样本试跑" title="样本试跑"
+      disabled={!enabled} onClick={() => openConfig("sample")}>
+      <FlaskConical size={15} /><span>样本试跑</span>
+    </StudioButton>
+    {run ? (
+      <StudioButton type="button" className="studio-button run-stop" disabled={!run.ready || run.stopping} onClick={() => void stop()}>
+        {run.stopping ? <Loader2 size={14} className="animate-spin" /> : <Square size={14} />}
+        <span>{run.stopping ? "正在停止" : "停止运行"}</span>
+      </StudioButton>
+    ) : (
+      <StudioButton type="button" className="studio-button primary-button" aria-label="运行完整流程"
+        disabled={!enabled} onClick={() => openConfig("full")}><Play size={15} fill="currentColor" /><span>运行</span></StudioButton>
+    )}
+    <Modal visible={configOpen} title={mode === "sample" ? "样本试跑" : "正式运行"}
+      className="workbench-modal" footer={null} unmountOnExit onCancel={() => setConfigOpen(false)}>
+      <form key={mode} onSubmit={submit} className="space-y-4">
+        {mode === "sample" && <>
+          <label className="run-input">每个数据集的记录上限<Input name="sampleLimit" type="number" min={1} max={50} defaultValue="5" required /></label>
+          <p className="text-xs text-slate-400">循环按相同上限试跑。结果仅在工作台预览，输出节点的文件导出和 Webhook 已关闭。</p>
+        </>}
+        {inputFields.map((field) => (
+          <label key={field.name} className="run-input">
+            <span>{field.name}{field.required && " *"}{field.description && <small>{field.description}</small>}</span>
+            {field.type === "boolean" ? (
+              <select name={`input-${field.name}`} defaultValue={field.default == null ? "" : String(field.default)} required={field.required}>
+                <option value="">使用流程默认值</option><option value="true">是</option><option value="false">否</option>
+              </select>
+            ) : ["object", "array", "any"].includes(field.type) ? (
+              <Input.TextArea name={`input-${field.name}`} rows={2} defaultValue={JSON.stringify(field.default) ?? ""} required={field.required} />
+            ) : (
+              <Input name={`input-${field.name}`} type={field.type === "number" ? "number" : "text"} step={field.type === "number" ? "any" : undefined}
+                defaultValue={field.default == null ? "" : String(field.default)} required={field.required} />
+            )}
+          </label>
+        ))}
+        {launchError && <p className="text-xs text-rose-300" role="alert">{launchError}</p>}
+        <div className="flex justify-end gap-2">
+          <StudioButton type="button" className="studio-button" onClick={() => setConfigOpen(false)}>取消</StudioButton>
+          <StudioButton type="submit" className="studio-button primary-button">{mode === "sample" ? "开始试跑" : "确认运行"}</StudioButton>
+        </div>
+      </form>
+    </Modal>
+  </>;
+}
