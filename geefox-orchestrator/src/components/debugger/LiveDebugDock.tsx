@@ -37,6 +37,14 @@ function TraceValues({ trace }: { trace: StepTrace }) {
       <pre>{JSON.stringify(preview, null, 2)}</pre>
     </Disclosure>}
     {trace.output != null && <Disclosure defaultOpen label="输出"><pre>{JSON.stringify(trace.output, null, 2)}</pre></Disclosure>}
+    {!!trace.children?.length && <Disclosure defaultOpen label={`内部步骤 · ${trace.children.length}`}>
+      <div className="composite-trace">
+        {trace.children.map((child, index) => <Disclosure key={index} defaultOpen={child.status === "error"}
+          label={`${child.label}${child.iteration != null ? ` · 第 ${child.iteration + 1} 轮` : ""}${child.status === "error" ? " · 失败" : ""}`}>
+          <TraceValues trace={child} />
+        </Disclosure>)}
+      </div>
+    </Disclosure>}
     {trace.screenshotArtifact?.url && <TraceScreenshot url={trace.screenshotArtifact.url} />}
   </div>;
 }
@@ -47,10 +55,13 @@ function TraceInspector({ trace, onInspect }: { trace: StepTrace; onInspect: () 
   const [running, setRunning] = useState(false);
   const [replayed, setReplayed] = useState<{ trace: StepTrace; pageRecovery: string } | null>(null);
   const [error, setError] = useState("");
+  const checkpoint = (step: StepTrace): string | undefined =>
+    step.checkpointId ?? step.children?.filter(child => child.status === "error").map(checkpoint).find(Boolean) ?? undefined;
+  const checkpointId = checkpoint(trace);
 
   const replay = async () => {
     const state = useWorkflowStore.getState();
-    if (!trace.checkpointId || state.isRunning || isAgentEditing(state)) return;
+    if (!checkpointId || state.isRunning || isAgentEditing(state)) return;
     state.setIsRunning(true);
     setRunning(true);
     setError("");
@@ -58,7 +69,7 @@ function TraceInspector({ trace, onInspect }: { trace: StepTrace; onInspect: () 
     try {
       const response = await fetch("/api/actuator/sessions/" + state.sessionId + "/replay-step", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ nodeId: trace.nodeId, checkpointId: trace.checkpointId, workflow: state.workflow }),
+        body: JSON.stringify({ nodeId: trace.nodeId, checkpointId, workflow: state.workflow }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "复验请求失败。");
@@ -77,7 +88,7 @@ function TraceInspector({ trace, onInspect }: { trace: StepTrace; onInspect: () 
       {nodeExists && <StudioButton type="button" className="studio-button" onClick={onInspect}>查看节点参数</StudioButton>}
     </header>
     <TraceValues trace={trace} />
-    {trace.checkpointId && nodeExists && <StudioButton type="button" className="studio-button" disabled={busy} onClick={() => void replay()}>
+    {checkpointId && nodeExists && <StudioButton type="button" className="studio-button" disabled={busy} onClick={() => void replay()}>
       {running && <Loader2 size={13} className="animate-spin" />}从失败处单步复验
     </StudioButton>}
     {error && <p role="alert" className="text-rose-300">{error}</p>}

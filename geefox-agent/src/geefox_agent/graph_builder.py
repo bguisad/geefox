@@ -37,7 +37,8 @@ def _sanitize_slug(raw: str, fallback: str) -> str:
 class CanvasGraphBuilder:
     """Tracks live workflow state and produces validated GraphPatch operations."""
 
-    def __init__(self, initial_workflow: dict[str, Any] | None = None) -> None:
+    def __init__(self, initial_workflow: dict[str, Any] | None = None,
+                 installed_specs: list[dict[str, Any]] | None = None) -> None:
         if initial_workflow:
             self.workflow = GFlowWorkflow.model_validate(initial_workflow)
         else:
@@ -49,7 +50,23 @@ class CanvasGraphBuilder:
                 nodes=[],
                 edges=[],
             )
-        self._spec_map = get_node_spec_map()
+        self._spec_map = {**get_node_spec_map(), **{
+            spec["type"]: spec for spec in installed_specs or [] if spec.get("packageId")
+        }}
+
+    def describe_node(self, node_type: str) -> dict[str, Any] | None:
+        return self._spec_map.get(node_type)
+
+    def search_custom_nodes(self, query: str) -> list[dict[str, Any]]:
+        terms = query.casefold().split()
+        results = []
+        for spec in self._spec_map.values():
+            if not spec.get("preferred") or not spec.get("available"):
+                continue
+            text = " ".join([spec["type"], spec["label"], spec["description"], *spec.get("keywords", [])]).casefold()
+            if all(term in text for term in terms):
+                results.append({key: spec[key] for key in ("type", "label", "description", "requiresPage")})
+        return results[:20]
 
     def ensure_start_node(self) -> list[dict[str, Any]]:
         for n in self.workflow.nodes:
@@ -183,18 +200,24 @@ class CanvasGraphBuilder:
             )
 
         spec = self._spec_map[node_type]
+        if spec.get("available") is False:
+            raise ValueError(f"节点 {node_type} 缺少依赖，请先安装所需节点。")
         clean_slug = _sanitize_slug(slug or node_id, spec.get("defaultSlug", "step"))
         if not node_id.strip():
             raise ValueError("A non-empty node ID is required.")
 
         by_id = {n.id: n for n in self.workflow.nodes}
         existing = by_id.get(node_id) or next((n for n in self.workflow.nodes if n.slug == clean_slug), None)
+        if existing and existing.type == node_type and existing.packageDigest and existing.packageDigest != spec.get("digest"):
+            raise ValueError(f"节点「{existing.label}」需要重新安装原始版本 {node_type}。")
         base_config = existing.config if existing and existing.type == node_type else copy.deepcopy(spec.get("defaultConfig", {}))
         merged_cfg = {**base_config, **(config or {})}
         if node_type == "control.loop" and "loopMode" in merged_cfg:
             merged_cfg["loopMode"] = canonical_loop_mode(merged_cfg["loopMode"])
         for param in spec.get("params", []):
             key = param["key"]
+            if spec.get("packageId") and param.get("required") and merged_cfg.get(key) is None:
+                raise ValueError(f"封装节点参数「{param['label']}」必填。")
             if param["kind"] != "select" or key not in merged_cfg:
                 continue
             value = merged_cfg[key]
@@ -256,6 +279,7 @@ class CanvasGraphBuilder:
             previous_parent = existing.parentId
             existing.config = merged_cfg
             existing.type = node_type
+            existing.packageDigest = spec.get("digest")
             existing.label = label or existing.label or spec["label"]
             if previous_parent != next_parent:
                 existing.position = self._compute_next_position(next_parent, connect_from_id, connect_from_handle)
@@ -286,6 +310,7 @@ class CanvasGraphBuilder:
                 id=node_id,
                 slug=clean_slug,
                 type=node_type,
+                packageDigest=spec.get("digest"),
                 label=label or spec["label"],
                 parentId=next_parent,
                 position=pos,

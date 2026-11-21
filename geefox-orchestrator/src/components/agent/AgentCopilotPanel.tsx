@@ -152,6 +152,7 @@ const TOOL_LABELS: Record<string, string> = {
   workspace_rename_workflow: "重命名流程",
   workspace_delete_workflow: "删除流程",
   canvas_describe_node: "查看节点参数",
+  canvas_search_custom_nodes: "搜索自定义节点",
   canvas_upsert_node: "写入节点",
   canvas_remove_node: "移除节点",
   actuator_dry_run_workflow: "真机试跑",

@@ -220,6 +220,7 @@
           "description": "Semantic variable identifier used by downstream references"
         },
         "type": { "type": "string" },
+        "packageDigest": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
         "label": { "type": "string" },
         "parentId": {
           "type": ["string", "null"],

@@ -20,6 +20,8 @@ import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { DatasetInspector } from "@/components/debugger/DatasetInspector";
 import { getNodeIcon } from "@/components/nodeVisuals";
 import { VariablePickerPopover } from "./VariablePickerPopover";
+import { CompositeNodeContents } from "./CompositeNodeContents";
+import { useNodeCatalog } from "@/engine/nodePackages";
 import { SmartLocatorEditor } from "./SmartLocatorEditor";
 import { FieldExtractorTable } from "./FieldExtractorTable";
 
@@ -428,12 +430,13 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
     [workflow.nodes, selectedNodeId]
   );
 
+  const catalog = useNodeCatalog();
   const scopeGroups = useMemo(
     () => computeReachableScopeGroups(selectedNodeId, workflow, pinnedSamples),
-    [selectedNodeId, workflow, pinnedSamples]
+    [selectedNodeId, workflow, pinnedSamples, catalog]
   );
 
-  const outputSchema = useMemo(() => (node ? inferNodeOutputSchema(node) : null), [node]);
+  const outputSchema = useMemo(() => (node ? inferNodeOutputSchema(node) : null), [node, catalog]);
 
   if (!node) {
     return (
@@ -663,6 +666,12 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
       {/* Sub-Tab 1: Parameters */}
       {subTab === "params" && (
         <div className="inspector-form">
+          {node.type.startsWith("custom.") && !spec && <p className="composite-error" role="alert">
+            缺少 {node.type}，请从节点库重新安装对应版本。
+          </p>}
+          {spec?.packageId && (spec.available === false || node.packageDigest && node.packageDigest !== spec.digest)
+            && <p className="composite-error" role="alert">此节点需要重新安装原始版本或缺少的依赖。</p>}
+          {spec?.packageId && <CompositeNodeContents key={node.type} type={node.type} />}
           {params.filter((param) => !isAdvancedParam(param)).map(renderParam)}
           {(scalarPreset || node.type === "page.navigate") && <>
             <StudioButton className="disclosure-trigger inspector-advanced-trigger" aria-expanded={advancedOpen}

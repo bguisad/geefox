@@ -32,8 +32,12 @@ export function analyzeWorkflowDiagnostics(workflow: GFlowWorkflow): DiagnosticI
   for (const node of workflow.nodes) {
     const spec = NODE_SPEC_MAP[node.type];
     if (!spec) {
-      issues.push({ nodeId: node.id, severity: "error", message: `未知的节点类型: ${node.type}` });
+      issues.push({ nodeId: node.id, severity: "error", message: node.type.startsWith("custom.")
+        ? `缺少封装节点 ${node.type}，请从节点库重新安装。` : `未知的节点类型: ${node.type}` });
       continue;
+    }
+    if (spec.packageId && (spec.available === false || node.packageDigest && node.packageDigest !== spec.digest)) {
+      issues.push({ nodeId: node.id, severity: "error", message: `「${node.label}」缺少依赖或所需版本，请重新安装节点包。` });
     }
 
     if (!spec.isEntry && !node.parentId && workflow.nodes.length > 1) {
@@ -52,7 +56,7 @@ export function analyzeWorkflowDiagnostics(workflow: GFlowWorkflow): DiagnosticI
       }
       const val = node.config?.[p.key];
       if (p.kind === "locator") {
-        if (!val || (!val.selector && typeof val !== "string")) {
+        if (!val || (!val.selector && !val.$kind && typeof val !== "string")) {
           issues.push({ nodeId: node.id, severity: "error", message: `「${node.label}」缺少必填定位器: ${p.label}` });
         }
       } else if (val === undefined || val === null || val === "") {

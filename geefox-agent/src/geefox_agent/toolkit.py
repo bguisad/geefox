@@ -20,7 +20,6 @@ from geefox_actuator.engine.compiler import compile_workflow
 from geefox_actuator.engine.debug import sample_value
 from geefox_actuator.engine.kernel import ActuatorRunner
 from geefox_actuator.models.ir import GFlowWorkflow
-from geefox_actuator.protocol import get_node_spec_map
 from geefox_actuator.server.sessions import workflow_session_id
 from geefox_agent.graph_builder import CanvasGraphBuilder, ConnectionScopeError
 from geefox_agent.quality import OutputReview, has_sample, output_samples, preview_rows, review_output
@@ -110,6 +109,14 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "description": {"type": "string"},
                 },
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "canvas_search_custom_nodes",
+            "description": "Find installed composite nodes by label, purpose or keyword. Use an empty query to browse available custom nodes.",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
         },
     },
     {
@@ -340,10 +347,12 @@ class ActuatorToolkit:
             patches = self.graph.set_meta(str(args.get("name", "爬虫流程")), str(args.get("description", "")))
             return {"ok": True, "name": self.graph.workflow.name}, patches, None
         if name == "canvas_describe_node":
-            spec = get_node_spec_map().get(args["type"])
+            spec = self.graph.describe_node(args["type"])
             if spec is None:
                 raise ValueError(f"节点类型 {args['type']!r} 未注册。")
             return {"ok": True, "spec": spec}, [], None
+        if name == "canvas_search_custom_nodes":
+            return {"ok": True, "nodes": self.graph.search_custom_nodes(str(args.get("query", "")))}, [], None
         if name == "canvas_upsert_node":
             checkpoint = self.graph.workflow.model_copy(deep=True)
             try:
@@ -551,12 +560,24 @@ class ActuatorToolkit:
         result["outputSample"] = sample_value(trace.get("output"), text_previews=text_previews)
         if text_previews:
             result["textPreviews"] = text_previews
-        result["hasReplayCheckpoint"] = bool(trace.get("checkpointId"))
+        result["hasReplayCheckpoint"] = bool(self._step_checkpoint(trace))
+        children = trace.get("children") or []
+        if children:
+            important = sorted(enumerate(children), key=lambda item: item[1].get("status") != "error")[:5]
+            result["internalSteps"] = [self._step_details(child) for _, child in sorted(important)]
         return result
+
+    def _step_checkpoint(self, trace: dict[str, Any]) -> str | None:
+        if checkpoint := trace.get("checkpointId"):
+            return checkpoint
+        for child in reversed(trace.get("children") or []):
+            if child.get("status") == "error" and (checkpoint := self._step_checkpoint(child)):
+                return checkpoint
+        return None
 
     async def _tool_replay_step(self, args: dict[str, Any]):
         step = self._find_step(args)
-        checkpoint_id = step.get("checkpointId")
+        checkpoint_id = self._step_checkpoint(step)
         if not checkpoint_id:
             raise ValueError("这个步骤没有失败检查点。请先试跑，或用 inspect_step 查看已有输出。")
         node_id = step["nodeId"]
@@ -585,7 +606,7 @@ class ActuatorToolkit:
                        inputSource="previous_dry_run", hasReplayCheckpoint=False)
         if raw["nodeType"] == "page.tab_scope":
             details["replayMode"] = "tab_open"
-        patches = [{"op": "pin_sample_output", "nodeId": node_id, "sampleOutput": raw["output"]}] if verified else []
+        patches = [{"op": "pin_sample_output", "nodeId": node_id, "sampleOutput": raw["output"]}] if verified and step.get("checkpointId") else []
         return details, patches, None
 
     def _tool_review_output(self, args: dict[str, Any]):

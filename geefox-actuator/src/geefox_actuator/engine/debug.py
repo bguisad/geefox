@@ -53,8 +53,9 @@ def sample_value(
     return f"<{type(value).__name__}>"
 
 
-def inspect_step_inputs(node: GFlowNode, scope: ExecutionScope, page: Page | None) -> dict[str, Any]:
-    spec = get_node_spec_map().get(node.type, {})
+def inspect_step_inputs(node: GFlowNode, scope: ExecutionScope, page: Page | None,
+                        spec: dict[str, Any] | None = None) -> dict[str, Any]:
+    spec = spec if spec is not None else get_node_spec_map().get(node.type, {})
     config = {**spec.get("defaultConfig", {}), **node.config}
     configured = {}
     resolved = {}
@@ -84,6 +85,9 @@ class StepCheckpoint:
     page: Page | None
     page_url: str | None
     created_at: float
+    composite_path: tuple[tuple[str, str, str, str | None, dict[str, Any]], ...] = ()
+    page_version: str | None = None
+    browser_revision: int | None = None
 
     @property
     def expired(self) -> bool:

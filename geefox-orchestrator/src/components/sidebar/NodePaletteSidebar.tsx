@@ -1,6 +1,6 @@
 import { StudioButton } from "@/components/ui/StudioButton";
 import { DisclosureContent, DisclosureIndicator } from "@/components/ui/Disclosure";
-import { Input, Tabs } from "@arco-design/web-react";
+import { Input, Modal, Tabs } from "@arco-design/web-react";
 import { StudioSelect as Select } from "@/components/ui/StudioSelect";
 import type { QuickNodeDrop } from "@/components/canvas/FlowCanvas";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -8,17 +8,19 @@ import {
   Blocks,
   Database,
   Layers,
+  PackagePlus,
   Plus,
   Search,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
-import { NODE_CATALOG, NODE_LIBRARY, NODE_SPEC_MAP, type GFlowNode, type NodeLibraryEntry } from "@/protocol/types";
+import { NODE_CATALOG, NODE_LIBRARY, NODE_SPEC_MAP, type GFlowNode, type NodeLibraryEntry, type NodeSpec } from "@/protocol/types";
 import { BUILTIN_TEMPLATES } from "@/engine/templates";
 import { copyWorkflow } from "@/engine/workflowDrafts";
 import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { getNodeIcon } from "@/components/nodeVisuals";
+import { inspectNodePackage, installNodePackage, removeNodePackage, useNodeCatalog } from "@/engine/nodePackages";
 
 type LibraryTab = "nodes" | "vars" | "templates";
 
@@ -46,6 +48,15 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
   const [search, setSearch] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const searchInput = useRef<React.ComponentRef<typeof Input>>(null);
+  const packageFile = useRef<HTMLInputElement>(null);
+  const catalog = useNodeCatalog();
+  const [packageError, setPackageError] = useState("");
+  const [packageNotice, setPackageNotice] = useState("");
+  const [packageBusy, setPackageBusy] = useState(false);
+  const [remove, setRemove] = useState<NodeLibraryEntry | null>(null);
+  const [pendingInstall, setPendingInstall] = useState<{ file: File; spec: NodeSpec } | null>(null);
+  const actuatorOnline = useWorkflowStore(state => state.actuatorOnline);
+  const editingLocked = useWorkflowStore(state => state.isRunning || isAgentEditing(state));
 
   const workflow = useWorkflowStore((s) => s.workflow);
   const selectedNodeId = useWorkflowStore((s) => s.selectedNodeId);
@@ -100,7 +111,53 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
         }),
       }))
       .filter((g) => g.nodes.length > 0);
-  }, [search, quickDrop]);
+  }, [search, quickDrop, catalog]);
+
+  const selectPackage = async (file: File) => {
+    setPackageBusy(true);
+    setPackageError("");
+    setPackageNotice("");
+    try {
+      setPendingInstall({ file, spec: await inspectNodePackage(file) });
+    } catch (error) {
+      setPackageError(error instanceof Error ? error.message : "无法读取节点包。");
+    } finally {
+      setPackageBusy(false);
+    }
+  };
+  const install = async (file: File) => {
+    setPackageBusy(true);
+    setPackageError("");
+    setPackageNotice("");
+    try {
+      const type = await installNodePackage(file);
+      const spec = NODE_SPEC_MAP[type];
+      if (spec) setCollapsed(value => ({ ...value, [spec.category]: false }));
+      setSearch("");
+      setPackageNotice(`已安装 ${spec?.label ?? type}`);
+    } catch (error) {
+      setPackageError(error instanceof Error ? error.message : "安装失败。");
+    } finally {
+      setPackageBusy(false);
+      setPendingInstall(null);
+    }
+  };
+  const removeSelected = async () => {
+    if (!remove) return;
+    const versions = catalog?.nodes.filter(spec => spec.packageId === remove.packageId) ?? [remove];
+    setPackageBusy(true);
+    setPackageError("");
+    setPackageNotice("");
+    try {
+      for (const spec of versions) await removeNodePackage(spec.type);
+      setPackageNotice(`已移除 ${remove.label}`);
+    } catch (error) {
+      setPackageError(error instanceof Error ? error.message : "移除失败。");
+    } finally {
+      setPackageBusy(false);
+      setRemove(null);
+    }
+  };
 
   const handleQuickInsert = ({ type, libraryId }: NodeLibraryEntry) => {
     const isEntry = NODE_SPEC_MAP[type]?.isEntry;
@@ -157,6 +214,15 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
     <aside className="library-content" aria-label="节点库与模板">
       <div className="library-header">
         <div className="library-title"><Blocks size={18} /><h2>{quickDrop?.connection ? "添加并连接节点" : quickDrop ? "新增节点" : edgeId ? "插入节点" : "节点库"}</h2></div>
+        {!quickDrop && !edgeId && tab === "nodes" && <StudioButton className="studio-button library-install"
+          disabled={editingLocked || !actuatorOnline || packageBusy} onClick={() => packageFile.current?.click()}>
+          <PackagePlus size={14} />安装节点
+        </StudioButton>}
+        <input type="file" accept=".gfn" hidden ref={packageFile} aria-label="节点包文件" onChange={event => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file) void selectPackage(file);
+        }} />
         <StudioButton className="studio-icon-button" aria-label="收起节点库" title="收起节点库"
           onClick={onClose}><X size={17} /></StudioButton>
       </div>
@@ -194,6 +260,8 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
                 placeholder="搜索名称或能力"
               />
           </div>
+          {packageError && <p className="library-package-feedback composite-error" role="alert">{packageError}</p>}
+          {packageNotice && <p className="library-package-feedback" role="status">{packageNotice}</p>}
 
           <div className="library-groups">
             {!filteredByCategory.length && (
@@ -221,13 +289,14 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
                     <div className="library-node-list">
                       {nodes.map((node) => {
                         const Icon = getNodeIcon(node.type, node.category);
-                        const unavailable = edgeId
+                        const unavailable = node.available === false || (edgeId
                           ? !node.hasInput || !node.outputHandles.some(({ id }) => id === "out") || !edge
-                          : node.isEntry && workflow.nodes.some((n) => NODE_SPEC_MAP[n.type]?.isEntry);
+                          : node.isEntry && workflow.nodes.some((n) => NODE_SPEC_MAP[n.type]?.isEntry));
                         return (
-                          <StudioButton key={node.libraryId} type="button" draggable={!unavailable && !edgeId && !quickDrop}
+                          <div className="library-node-row" key={node.libraryId}>
+                          <StudioButton type="button" draggable={!unavailable && !edgeId && !quickDrop}
                             aria-label={`添加${node.label}`} aria-disabled={unavailable || undefined}
-                            title={unavailable ? edgeId ? "此节点需要常规输入和输出端口" : "画布已有入口节点" : node.description}
+                            title={node.available === false ? "此封装节点缺少依赖" : unavailable ? edgeId ? "此节点需要常规输入和输出端口" : "画布已有入口节点" : node.description}
                             onDragStart={(e) => {
                               e.dataTransfer.setData("application/geefox-node", node.libraryId);
                               e.dataTransfer.effectAllowed = "move";
@@ -236,8 +305,12 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
                             className="library-node">
                             <span className="library-node-icon"><Icon size={15} /></span>
                             <span className="library-node-copy"><strong>{node.label}</strong><code>{node.type}</code></span>
-                            <Plus size={14} className="library-node-add" aria-hidden="true" />
+                            {!node.packageId && <Plus size={14} className="library-node-add" aria-hidden="true" />}
                           </StudioButton>
+                          {node.packageId && !quickDrop && !edgeId && <StudioButton
+                            className="studio-icon-button library-node-remove" disabled={editingLocked || !actuatorOnline || packageBusy}
+                            aria-label={`移除自定义节点 ${node.label}`} onClick={() => setRemove(node)}><X size={14} /></StudioButton>}
+                          </div>
                         );
                       })}
                     </div>
@@ -364,6 +437,23 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
           ))}
         </div>
       )}
+      {pendingInstall && <Modal visible title={`安装「${pendingInstall.spec.label}」`} className="workbench-modal"
+        okText="安装节点" confirmLoading={packageBusy} onOk={() => void install(pendingInstall.file)}
+        onCancel={() => { if (!packageBusy) setPendingInstall(null); }}>
+        <div className="composite-form">
+          <code>{pendingInstall.spec.type}</code>
+          {pendingInstall.spec.description && <p>{pendingInstall.spec.description}</p>}
+          {!!pendingInstall.spec.dependencies?.length && <section>
+            <h3>所需节点</h3>
+            {pendingInstall.spec.dependencies.map(dependency => <div key={dependency}><code>{dependency}</code>
+              {!NODE_SPEC_MAP[dependency] && <small> · 待安装</small>}</div>)}
+          </section>}
+        </div>
+      </Modal>}
+      {remove && <Modal visible title={`移除「${remove.label}」`} className="workbench-modal"
+        okText="移除节点" confirmLoading={packageBusy} onOk={() => void removeSelected()} onCancel={() => { if (!packageBusy) setRemove(null); }}>
+        <p>将移除此节点的所有已安装版本。引用它的流程和封装节点会保留内容，并提示重新安装依赖。</p>
+      </Modal>}
     </aside>
   );
 }

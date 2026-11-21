@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from anyio import CancelScope
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from playwright.async_api import Error as PlaywrightError
@@ -26,7 +26,7 @@ from geefox_actuator.engine.scope import ExecutionScope, StateStore
 from geefox_actuator.engine.step_context import StepHistory, picker_navigation
 from geefox_actuator.models.events import ActuatorEvent, utc_now_iso
 from geefox_actuator.models.ir import GFlowWorkflow
-from geefox_actuator.protocol import load_node_specs
+from geefox_actuator.node_packages import MAX_PACKAGE_BYTES, NodePackage, NodeRegistry, validate_package
 from geefox_actuator.server.preview import PreviewStream, VIEWPORT_JS
 from geefox_actuator.server.sessions import LEASE_SECONDS, SessionHub
 
@@ -34,6 +34,12 @@ from geefox_actuator.server.sessions import LEASE_SECONDS, SessionHub
 class SessionCreateRequest(BaseModel):
     sessionId: str | None = None
     headless: bool = True
+
+
+class PackageTrialRequest(BaseModel):
+    package: NodePackage
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    sessionId: str
 
 
 class ReconRequest(BaseModel):
@@ -140,6 +146,7 @@ def page_version_check(session: BrowserSession, expected: str | None) -> None:
 
 def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
     hub = SessionHub(artifact_dir=artifact_dir)
+    registry = NodeRegistry(Path(artifact_dir) / "node-packages")
     preview_streams: dict[str, PreviewStream] = {}
 
     async def verify_viewport(session: BrowserSession, expected: PreviewViewport | None) -> None:
@@ -196,14 +203,97 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
 
     @app.get("/protocol/node-specs")
     async def node_specs() -> dict[str, Any]:
-        return load_node_specs()
+        return registry.catalog()
+
+    @app.post("/node-packages/export")
+    async def export_node_package(package: NodePackage) -> Response:
+        try:
+            validate_package(package)
+            registry.resolve(package.type, {**registry.packages, package.type: package})
+            data = package.encode()
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return Response(data, media_type="application/zip")
+
+    async def read_node_package(request: Request) -> NodePackage:
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > MAX_PACKAGE_BYTES:
+                raise HTTPException(413, "节点包超过大小限制。")
+        try:
+            return NodePackage.decode(bytes(data))
+        except (ValueError, RecursionError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.post("/node-packages/inspect")
+    async def inspect_node_package(request: Request) -> dict[str, Any]:
+        package = await read_node_package(request)
+        try:
+            validate_package(package)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return package.spec(available=False, preferred=False)
+
+    @app.post("/node-packages")
+    async def install_node_package(request: Request) -> dict[str, Any]:
+        package = await read_node_package(request)
+        try:
+            registry.install(package)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"type": package.type, "catalog": registry.catalog()}
+
+    @app.get("/node-packages/schema")
+    async def node_package_schema() -> dict[str, Any]:
+        return NodePackage.model_json_schema()
+
+    @app.get("/node-packages/{node_type}")
+    async def get_node_package(node_type: str) -> NodePackage:
+        if package := registry.packages.get(node_type):
+            return package
+        raise HTTPException(404, "找不到此封装节点版本。")
+
+    @app.delete("/node-packages/{node_type}")
+    async def remove_node_package(node_type: str) -> dict[str, Any]:
+        try:
+            registry.remove(node_type)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return registry.catalog()
+
+    @app.post("/node-packages/test")
+    async def test_node_package(req: PackageTrialRequest) -> dict[str, Any]:
+        package = req.package
+        packages = {**registry.packages, package.type: package}
+        try:
+            validate_package(package)
+            registry.resolve(package.type, packages)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        workflow = GFlowWorkflow.model_validate({
+            "id": "package-draft", "nodes": [{"id": "draft", "slug": "draft", "type": package.type,
+                                             "label": package.node.label, "config": {
+                                                 key: {"$kind": "literal", "value": value} for key, value in req.inputs.items()
+                                             }}],
+        })
+        async with hub.use(req.sessionId) as sess:
+            runner = ActuatorRunner(artifact_dir=artifact_dir, capture_step_inputs=True, max_iterations_cap=3,
+                                    preview_limit=5, node_packages=packages)
+            return (await runner.run(workflow, session=sess)).model_dump()
 
     @app.post("/validate")
     async def validate_workflow(payload: dict[str, Any]) -> dict[str, Any]:
         wf = GFlowWorkflow.model_validate(payload.get("workflow", payload))
-        compiled = compile_workflow(wf)
+        compiled = compile_workflow(wf, set(registry.packages))
+        error = None
+        try:
+            ActuatorRunner(node_packages=registry.packages)._compile(wf)
+        except ValueError as exc:
+            error = str(exc)
+            compiled.warnings.append(error)
         return {
-            "valid": compiled.entry_node_id is not None,
+            "valid": compiled.entry_node_id is not None and error is None,
             "entryNodeId": compiled.entry_node_id,
             "nodeCount": len(wf.nodes),
             "edgeCount": len(wf.edges),
@@ -412,6 +502,7 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
             capture_step_frames=req.sampleLimit is None,
             capture_step_inputs=True,
             preview_limit=req.sampleLimit,
+            node_packages=registry.packages,
         )
         try:
             if req.sampleLimit is not None or req.priorOutputs:
@@ -461,6 +552,7 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
             max_iterations_cap=req.maxIterationsCap if req.sampleLimit is None else min(req.maxIterationsCap or req.sampleLimit, req.sampleLimit),
             capture_step_inputs=req.captureStepInputs,
             preview_limit=req.sampleLimit,
+            node_packages=registry.packages,
         )
         request_id = req.requestId
         if request_id:
@@ -511,7 +603,8 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
         async def forward(evt: ActuatorEvent) -> None:
             await hub.broadcast(session_id, evt.model_dump())
 
-        runner = ActuatorRunner(on_event=forward, capture_step_frames=True, capture_step_inputs=True)
+        runner = ActuatorRunner(on_event=forward, capture_step_frames=True, capture_step_inputs=True,
+                                artifact_dir=artifact_dir, node_packages=registry.packages)
         try:
             trace, recovery = await runner.replay_single_step(req.workflow, req.nodeId, sess, checkpoint)
         except StepReplayError as exc:

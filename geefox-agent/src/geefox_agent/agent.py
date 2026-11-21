@@ -6,6 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from typing import Any
+import httpx
 from openai import AsyncOpenAI
 
 from geefox_actuator.models.events import utc_now_iso
@@ -80,6 +81,7 @@ def build_agent_system_prompt(current_workflow: dict[str, Any], *, workspace_ena
 2. **确认节点契约、验收条件与真实选择器**：
    - 明确用户要求的记录数、字段和数据层级。关键卡片、详情链接、正文字段和翻页按钮先用 `actuator_test_locator` 检验真实命中及样本；零命中或结构与目标不符时继续勘探。
    - 对参数、枚举或输出结构拿不准时先调用 `canvas_describe_node` 查看完整契约，绑定路径以实际输出结构为准。
+   - 优先用 `canvas_search_custom_nodes` 查找与任务匹配的已安装封装节点，再查看契约和 requiresPage。只引用公开输出，失败时通过步骤详情查看内部轨迹。
 3. **逐步可视化生成最优规则**：
    - 先调用 `canvas_set_workflow_meta` 设置清晰的工作流名称。
    - 用 `canvas_upsert_node` 的 `reason` 简述该节点为何新增或修改。修复时说明实际观察到的输入、输出或错误。
@@ -160,7 +162,15 @@ class GeeFoxRuleAgent:
             return
 
         try:
-            graph_builder = CanvasGraphBuilder(current_workflow)
+            installed_specs = []
+            try:
+                async with httpx.AsyncClient(timeout=3) as registry_client:
+                    response = await registry_client.get(f"{active_cfg.actuatorUrl.rstrip('/')}/protocol/node-specs")
+                    response.raise_for_status()
+                    installed_specs = response.json().get("nodes", [])
+            except (httpx.HTTPError, ValueError):
+                pass
+            graph_builder = CanvasGraphBuilder(current_workflow, installed_specs)
             client = AsyncOpenAI(
                 base_url=active_cfg.baseUrl,
                 api_key=active_cfg.apiKey,

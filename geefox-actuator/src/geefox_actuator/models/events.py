@@ -27,6 +27,7 @@ class StepTrace(BaseModel):
     inputPreview: dict[str, Any] | None = None
     checkpointId: str | None = None
     screenshotArtifact: dict[str, Any] | None = None
+    children: list[StepTrace] | None = None
 
 
 class ActuatorEvent(BaseModel):

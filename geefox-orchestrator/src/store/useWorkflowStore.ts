@@ -467,7 +467,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
     const entry = NODE_LIBRARY_MAP[libraryId];
     const type = entry?.type ?? libraryId;
     const spec = NODE_SPEC_MAP[type];
-    if (!spec) return "";
+    if (!spec || spec.available === false) return "";
     const state = get();
     const replacement = spliceEdgeId ? state.workflow.edges.find(({ id }) => id === spliceEdgeId) : undefined;
     if (spliceEdgeId && (!replacement || !spec.hasInput || !spec.outputHandles.some(({ id }) => id === "out"))) return "";
@@ -479,6 +479,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
       id,
       slug,
       type,
+      ...(spec.digest && { packageDigest: spec.digest }),
       label: spec.label,
       parentId,
       position,

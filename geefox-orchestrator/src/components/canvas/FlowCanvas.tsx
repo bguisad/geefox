@@ -7,12 +7,15 @@ import {
 } from "@flowgram.ai/free-layout-editor";
 import { createContainerNodePlugin } from "@flowgram.ai/free-container-plugin";
 import { createMinimapPlugin, FlowMinimapService, MinimapRender } from "@flowgram.ai/minimap-plugin";
-import { LayoutDashboard, Maximize, Minus, Plus, Redo2, Undo2 } from "lucide-react";
+import { Modal } from "@arco-design/web-react";
+import { LayoutDashboard, Maximize, Minus, PackagePlus, Plus, Redo2, Undo2 } from "lucide-react";
 import { NODE_LIBRARY_MAP, NODE_SPEC_MAP } from "@/protocol/types";
 import { isAgentEditing, useWorkflowStore, type NodeConnection } from "@/store/useWorkflowStore";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { ActionNodeCard, ContainerNodeCard, branchPortY, nodeCardHeight, NODE_CARD_WIDTH } from "./NodeCards";
 import { fromFlowgram, scopeSize, sourcePort, toFlowgram } from "./flowgramDocument";
+import { prepareComposite, type CompositeDraft } from "@/engine/compositeDraft";
+import { CompositeNodeDialog } from "./CompositeNodeDialog";
 
 const MIN_ZOOM = 0.08;
 const MAX_ZOOM = 1.8;
@@ -229,8 +232,11 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
   const workflowId = useRef(workflow.id);
   const fittedLayout = useRef(layoutRevision);
   const pointerStart = useRef<{ x: number; y: number } | null>(null);
+  const contextSelection = useRef<string[]>([]);
   const menuRef = useRef<HTMLDivElement>(null);
-  const [contextMenu, setContextMenu] = useState<QuickNodeDrop | null>(null);
+  const [contextMenu, setContextMenu] = useState<(QuickNodeDrop & { selection: string[] }) | null>(null);
+  const [draft, setDraft] = useState<CompositeDraft | null>(null);
+  const [draftError, setDraftError] = useState("");
   const canUndo = useWorkflowStore((s) => s.past.length > 0);
   const canRedo = useWorkflowStore((s) => s.future.length > 0);
   const [insert, setInsert] = useState<{ id: string; x: number; y: number } | null>(null);
@@ -402,6 +408,7 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
 
   const animateZoom = () => !matchMedia("(prefers-reduced-motion: reduce)").matches;
   const runMenuAction = (action: () => void) => { setContextMenu(null); action(); };
+  const readSelection = () => ctx.selection.selection.map(item => item.id).filter(id => workflow.nodes.some(node => node.id === id));
   return <div className="flow-surface" data-editor="flowgram"
     onWheelCapture={pauseFollow}
     onContextMenuCapture={(event) => {
@@ -410,7 +417,12 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
       if (!ready || (event.target instanceof Element && event.target.closest(".canvas-context-menu"))) return;
       const area = event.currentTarget.getBoundingClientRect();
       const cursor = { x: event.clientX - area.left, y: event.clientY - area.top };
-      setContextMenu({ ...nodePlacement(event), menu: cursor });
+      const hit = event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-workflow-node]")?.dataset.workflowNode : undefined;
+      const selected = contextSelection.current.length ? contextSelection.current : readSelection();
+      contextSelection.current = [];
+      const selection = hit && !selected.includes(hit) ? [hit] : selected;
+      setContextMenu({ ...nodePlacement(event), menu: cursor, selection });
     }}
     onDragOver={(event) => {
       if (!editingLocked && event.dataTransfer.types.includes("application/geefox-node")) {
@@ -420,6 +432,7 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
     }} onDrop={dropNode}
     onPointerDownCapture={(event) => {
       const target = event.target;
+      contextSelection.current = event.button === 2 ? readSelection() : [];
       pointerStart.current = event.button === 0 && !event.shiftKey
         && target instanceof Element && !target.closest(".geefox-flow-node, .canvas-controls, .canvas-minimap")
         ? { x: event.clientX, y: event.clientY } : null;
@@ -439,7 +452,7 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
     <EditorRenderer className="flowgram-editor" />
     {contextMenu && <div className="canvas-context-menu floating-panel" role="menu" aria-label="画布操作"
       data-canvas-obstacle tabIndex={-1} ref={menuRef}
-      style={{ left: `clamp(8px, ${contextMenu.menu.x}px, calc(100% - 176px))`, top: `clamp(8px, ${contextMenu.menu.y}px, calc(100% - 148px))` }}
+      style={{ left: `clamp(8px, ${contextMenu.menu.x}px, calc(100% - 176px))`, top: `clamp(8px, ${contextMenu.menu.y}px, calc(100% - 184px))` }}
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setContextMenu(null); }}
       onKeyDown={(event) => {
         if (event.key === "Escape") { event.preventDefault(); setContextMenu(null); return; }
@@ -454,6 +467,11 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
       <StudioButton role="menuitem" disabled={editingLocked} onClick={() => runMenuAction(() => onQuickAdd(contextMenu))}>
         <Plus size={15} /> 新增节点
       </StudioButton>
+      {contextMenu.selection.length > 0 && <StudioButton role="menuitem" disabled={editingLocked}
+        onClick={() => runMenuAction(() => {
+          try { setDraft(prepareComposite(workflow, contextMenu.selection)); }
+          catch (cause) { setDraftError(cause instanceof Error ? cause.message : "无法封装此选区。"); }
+        })}><PackagePlus size={15} /> 封装为节点</StudioButton>}
       <StudioButton role="menuitem" disabled={editingLocked || !canUndo} onClick={() => runMenuAction(useWorkflowStore.getState().undo)}>
         <Undo2 size={15} /> 撤销
       </StudioButton>
@@ -485,6 +503,11 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
         panelStyles={theme === "dark" ? { backgroundColor: "transparent", border: "none", boxShadow: "none" } : undefined}
         inactiveStyle={{ opacity: 1, scale: 1, translateX: 0, translateY: 0 }} />
     </div>}
+    {draft && <CompositeNodeDialog draft={draft} close={() => setDraft(null)} />}
+    {draftError && <Modal visible title="无法封装此选区" className="workbench-modal"
+      cancelButtonProps={{ style: { display: "none" } }} onOk={() => setDraftError("")} onCancel={() => setDraftError("")}>
+      <p role="alert">{draftError}</p>
+    </Modal>}
   </div>;
 }
 

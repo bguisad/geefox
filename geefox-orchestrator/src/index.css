@@ -1119,6 +1119,28 @@ body[data-theme="dark"] :is(.preview-selector-modes, .preview-discovery-tabs) {
 .workflow-files-error { color: var(--danger); }
 .workbench-modal.arco-modal { max-width: calc(100vw - 24px); border-radius: 13px; overflow: hidden; }
 .workbench-modal .arco-modal-content { max-height: 68dvh; overflow: auto; }
+.composite-dialog.arco-modal { width: min(690px, calc(100vw - 24px)); }
+.composite-form, .composite-section, .composite-trace { display: grid; gap: 10px; }
+.composite-form label { display: grid; min-width: 0; gap: 4px; }
+.composite-boundary { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; border-radius: 8px; background: var(--surface-inset); }
+.composite-boundary span, .composite-row small { color: var(--muted); }
+.composite-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.composite-section { padding-block: 10px; border-block-start: 1px solid var(--line); }
+.composite-section > button { justify-self: start; }
+.composite-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(70px, .7fr) auto; gap: 6px; align-items: end; }
+.composite-row small { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.composite-input-options { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; }
+.composite-form .arco-checkbox { display: inline-flex; align-items: center; white-space: nowrap; }
+.composite-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; }
+.composite-error { color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; }
+.composite-result { max-height: 230px; overflow: auto; padding: 8px; background: var(--surface-inset); }
+.library-header .library-install { min-height: 29px; margin-inline-start: auto; margin-inline-end: 5px; padding-inline: 7px; }
+.library-node-row { position: relative; }
+.library-node-row:has(.library-node-remove) .library-node { padding-inline-end: 35px; }
+.library-node-remove { position: absolute; inset-inline-end: 4px; inset-block-start: 50%; transform: translateY(-50%); width: 27px; height: 27px; opacity: 0; }
+.library-node-row:is(:hover, :focus-within) .library-node-remove { opacity: 1; }
+@media (hover: none) { .library-node-remove { opacity: 1; } }
+.library-package-feedback { margin: 0 12px 8px; font-size: 12px; }
 .run-input { display: grid; gap: 6px; color: var(--fg); font-size: 12px; }
 .run-input small { display: block; color: var(--muted); }
 .run-input :is(input, select, textarea), .dataset-filters :is(input, select), .field-pick-controls :is(input, select) {

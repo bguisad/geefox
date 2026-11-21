@@ -82,6 +82,7 @@ class GFlowNode(BaseModel):
     id: str
     slug: str
     type: str
+    packageDigest: str | None = None
     label: str
     parentId: str | None = None
     position: Position = Field(default_factory=Position)

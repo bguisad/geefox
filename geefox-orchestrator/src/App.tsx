@@ -16,6 +16,7 @@ import { NodePaletteSidebar } from "@/components/sidebar/NodePaletteSidebar";
 import { WorkflowFiles, type WorkflowFilesHandle } from "@/components/WorkflowFiles";
 import { WorkflowRunControls, type RunFeedback } from "@/components/WorkflowRunControls";
 import { analyzeWorkflowDiagnostics } from "@/engine/diagnostics";
+import { refreshNodeCatalog, useNodeCatalog } from "@/engine/nodePackages";
 import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { readPreference, savePreference } from "@/engine/appearance";
 
@@ -47,6 +48,15 @@ export function App() {
   const autoFollow = useWorkflowStore((s) => s.autoFollow);
   const setAutoFollow = useWorkflowStore((s) => s.setAutoFollow);
   const actuatorOnline = useWorkflowStore((s) => s.actuatorOnline);
+  const catalog = useNodeCatalog();
+  useEffect(() => {
+    if (!actuatorOnline) return;
+    const controller = new AbortController();
+    const refresh = () => void refreshNodeCatalog(controller.signal).catch(() => {});
+    refresh();
+    const timer = window.setInterval(refresh, 12000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [actuatorOnline]);
   const agentOnline = useWorkflowStore((s) => s.agentOnline);
   const isRunning = useWorkflowStore((s) => s.isRunning);
   const switchingBlocked = useWorkflowStore((s) => s.isRunning && s.manualRunWorkflowId !== s.workflow.id);
@@ -112,7 +122,7 @@ export function App() {
     savePreference("agent-open", String(!showAgent));
   };
   const showPalette = centerView === "flow" && libraryOpen && !focused;
-  const issues = useMemo(() => analyzeWorkflowDiagnostics(workflow), [workflow]);
+  const issues = useMemo(() => analyzeWorkflowDiagnostics(workflow), [workflow, catalog]);
   const busy = isRunning || agentEditing;
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     const saved = readPreference("theme");

@@ -68,15 +68,15 @@ class CompiledWorkflow:
         return [e.target for e in edges if e.sourceHandle in ("body", "try")]
 
 
-def compile_workflow(workflow: GFlowWorkflow) -> CompiledWorkflow:
-    spec_map = get_node_spec_map()
+def compile_workflow(workflow: GFlowWorkflow, extension_types: set[str] | None = None) -> CompiledWorkflow:
+    known_types = get_node_spec_map().keys() | (extension_types or set())
     compiled = CompiledWorkflow(workflow=workflow)
 
     seen_slugs: set[str] = set()
     for node in workflow.nodes:
         compiled.nodes_by_id[node.id] = node
         compiled.children_by_parent.setdefault(node.parentId, []).append(node)
-        if node.type not in spec_map:
+        if node.type not in known_types:
             compiled.warnings.append(f"Unknown node type '{node.type}' on node '{node.id}'.")
         if node.slug in seen_slugs:
             compiled.warnings.append(f"Duplicate node slug '{node.slug}'; downstream references may shadow.")

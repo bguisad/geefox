@@ -125,6 +125,7 @@ export interface GFlowNode {
   id: string;
   slug: string;
   type: string;
+  packageDigest?: string | null;
   label: string;
   parentId?: string | null;
   position: { x: number; y: number };
@@ -194,6 +195,13 @@ export interface NodeSpec {
   params: NodeParamSpec[];
   outputSchema?: TypeDescriptor;
   outputSchemaRule?: string;
+  packageId?: string;
+  packageVersion?: string;
+  digest?: string;
+  available?: boolean;
+  preferred?: boolean;
+  requiresPage?: boolean;
+  dependencies?: string[];
 }
 
 export interface CategorySpec {
@@ -244,6 +252,29 @@ export const NODE_LIBRARY: NodeLibraryEntry[] = NODE_CATALOG.nodes.flatMap((spec
 
 export const NODE_LIBRARY_MAP = Object.fromEntries(NODE_LIBRARY.map((node) => [node.libraryId, node]));
 
+export function loadExtensionSpecs(catalog: NodeCatalog) {
+  for (const spec of Object.values(NODE_SPEC_MAP)) {
+    if (spec.packageId) delete NODE_SPEC_MAP[spec.type];
+  }
+  for (const key of Object.keys(NODE_LIBRARY_MAP)) {
+    if (NODE_LIBRARY_MAP[key].packageId) delete NODE_LIBRARY_MAP[key];
+  }
+  const firstExtension = NODE_LIBRARY.findIndex(entry => entry.packageId);
+  if (firstExtension !== -1) NODE_LIBRARY.splice(firstExtension);
+  const preferred = new Set(catalog.nodes.filter((spec) => spec.preferred).map((spec) => spec.packageId));
+  const firstUnavailable = new Set<string>();
+  for (const spec of catalog.nodes) {
+    if (!spec.packageId) continue;
+    NODE_SPEC_MAP[spec.type] = spec;
+    const entry = { ...spec, libraryId: spec.type };
+    NODE_LIBRARY_MAP[spec.type] = entry;
+    if (spec.preferred || (!preferred.has(spec.packageId) && !firstUnavailable.has(spec.packageId))) {
+      firstUnavailable.add(spec.packageId);
+      NODE_LIBRARY.push(entry);
+    }
+  }
+}
+
 export function nodeDisplayName(node: GFlowNode): string {
   if (node.type !== "extract.scalar" || node.label !== NODE_SPEC_MAP[node.type]?.label) return node.label;
   const target = node.config.target ?? "text";
@@ -259,6 +290,7 @@ export interface StepTrace {
   startedAt?: string;
   durationMs: number;
   output?: any;
+  children?: StepTrace[] | null;
   error?: string | null;
   pageUrl?: string | null;
   iteration?: number | null;
