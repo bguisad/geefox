@@ -1,0 +1,70 @@
+import { Minus, Square, X } from "lucide-react";
+import { StudioButton } from "@/components/ui/StudioButton";
+
+declare global {
+  interface Window {
+    geefoxDesktop?: {
+      isElectron?: boolean;
+      platform?: string;
+      getBackendPort?: () => number;
+      setCloseBehavior?: (behavior: "minimize" | "quit") => void;
+      minimize?: () => void;
+      toggleMaximize?: () => void;
+      close?: () => void;
+      chooseDataDirectory?: () => Promise<{ id: string } | { error: string } | null>;
+      checkDataDirectory?: (id: string) => Promise<{ id: string; source: string; target: string } | { error: string }>;
+      migrateDataDirectory?: (id: string) => Promise<{ dataDir: string; warning?: string } | { error: string }>;
+    };
+  }
+}
+
+function isElectronEnv(): boolean {
+  if (typeof window === "undefined") return false;
+  if (window.geefoxDesktop?.isElectron) return true;
+  if (window.location.protocol === "geefox:" || window.location.protocol === "file:") return true;
+  return typeof navigator !== "undefined" && navigator.userAgent.includes("Electron");
+}
+
+function sendWindowCommand(action: "minimize" | "toggle-maximize" | "close") {
+  const bridge = window.geefoxDesktop;
+  if (bridge?.isElectron) {
+    if (action === "minimize") bridge.minimize?.();
+    else if (action === "toggle-maximize") bridge.toggleMaximize?.();
+    else if (action === "close") bridge.close?.();
+    return;
+  }
+  window.open(`geefox://app/__win__/${action}`);
+}
+
+export function WindowControls() {
+  if (!isElectronEnv()) return null;
+
+  return (
+    <div className="desktop-window-controls" aria-label="窗口控制">
+      <StudioButton
+        className="studio-icon-button desktop-win-btn"
+        aria-label="最小化窗口"
+        title="最小化"
+        onClick={() => sendWindowCommand("minimize")}
+      >
+        <Minus size={15} />
+      </StudioButton>
+      <StudioButton
+        className="studio-icon-button desktop-win-btn"
+        aria-label="最大化或还原窗口"
+        title="最大化 / 还原"
+        onClick={() => sendWindowCommand("toggle-maximize")}
+      >
+        <Square size={13} />
+      </StudioButton>
+      <StudioButton
+        className="studio-icon-button desktop-win-btn desktop-win-close"
+        aria-label="关闭窗口"
+        title="关闭"
+        onClick={() => sendWindowCommand("close")}
+      >
+        <X size={16} />
+      </StudioButton>
+    </div>
+  );
+}

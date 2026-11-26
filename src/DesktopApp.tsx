@@ -1,0 +1,930 @@
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Modal } from "@arco-design/web-react";
+import { ChevronsRight, ListChecks, MonitorCog, Moon, Play, Settings, Sun, Waypoints } from "lucide-react";
+import { StudioButton } from "@/components/ui/StudioButton";
+import { StudioSelect } from "@/components/ui/StudioSelect";
+import { StudioTooltipLayer } from "@/components/ui/StudioTooltipLayer";
+import { WindowControls } from "./WindowControls";
+import { DesktopNotice, SETTINGS_SAVED_TITLE, type OperationNotice } from "./DesktopNotice";
+import { DesktopSystemStatus } from "./DesktopSystemStatus";
+import { DesktopWorkflowList } from "./DesktopWorkflowList";
+import { clearDataMigrationNotice, readDataMigrationNotice, readDesktopGeneralSettings, readLastDesktopPage, saveDesktopGeneralSettings,
+  type DesktopGeneralSettings, type DesktopPage, type DesktopTheme } from "./desktopPreferences";
+import type { RunFeedback } from "@/components/WorkflowRunControls";
+import {
+  RulesManagerView,
+  RuntimeEnvView,
+  TaskCenterView,
+  EMPTY_TASK_STATS,
+  isActiveTaskStatus,
+  type DesktopRuleRecord,
+  type DesktopRuntimeProfile,
+  type DesktopTaskDetail,
+  type DesktopTaskAction,
+  type DesktopTaskPage,
+  type DesktopTaskStatusFilter,
+  type DesktopTaskSummary,
+} from "./DesktopViews";
+import { refreshNodeCatalog } from "@/engine/nodePackages";
+import { copyWorkflow, createWorkflow, parseWorkflow } from "@/engine/workflowDrafts";
+import { readPreference, savePreference } from "@/engine/appearance";
+import { useWorkflowStore } from "@/store/useWorkflowStore";
+import type { FieldSchema, GFlowWorkflow } from "@/protocol/types";
+import type { InitialBootstrapPayload } from "./boot";
+
+// Load secondary workbench pages only when opened.
+const CoreStudioHost = lazy(() => import("./CoreStudioHost"));
+const DesktopSettingsView = lazy(() => import("./DesktopSettingsView"));
+
+type DesktopNavTab = DesktopPage | "studio-edit" | "studio-readonly";
+const DESKTOP_NAV_ITEMS = [
+  { id: "rules", label: "流程管理", Icon: Waypoints },
+  { id: "tasks", label: "任务中心", Icon: ListChecks },
+  { id: "runtime", label: "运行环境", Icon: MonitorCog },
+  { id: "settings", label: "设置", Icon: Settings },
+] as const;
+const TASK_PAGE_SIZE = 30;
+
+function parseTaskInputs(fields: FieldSchema[], values: Record<string, string>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const field of fields) {
+    const raw = values[field.name] ?? "";
+    if (!raw.trim()) {
+      if (field.required && field.default == null) throw new Error(`请填写「${field.name}」。`);
+      continue;
+    }
+    switch (field.type) {
+      case "boolean": result[field.name] = raw === "true"; break;
+      case "number": {
+        const value = Number(raw);
+        if (!Number.isFinite(value)) throw new Error(`「${field.name}」需要有效的数值。`);
+        result[field.name] = value;
+        break;
+      }
+      case "object": case "array": case "any": {
+        try {
+          const value: unknown = JSON.parse(raw);
+          if (field.type === "array" && !Array.isArray(value)) throw new Error();
+          if (field.type === "object" && (!value || typeof value !== "object" || Array.isArray(value))) throw new Error();
+          result[field.name] = value;
+        } catch {
+          throw new Error(`「${field.name}」需要有效的${field.type === "array" ? " JSON 数组" : field.type === "object" ? " JSON 对象" : " JSON 值"}。`);
+        }
+        break;
+      }
+      default: result[field.name] = raw;
+    }
+  }
+  return result;
+}
+
+function showTaskResult(detail: DesktopTaskDetail) {
+  const state = useWorkflowStore.getState();
+  if (isActiveTaskStatus(detail.status)) {
+    useWorkflowStore.setState({ traces: detail.traces, datasets: detail.datasets });
+    return;
+  }
+  const selectedTrace = state.selectedTrace;
+  state.applyRunResult({
+    runId: detail.runId, workflowId: detail.workflowSnapshot.id,
+    status: detail.status === "completed" ? "completed" : detail.status === "stopped" ? "stopped" : "failed",
+    traces: detail.traces, datasets: detail.datasets,
+  }, detail.workflowSnapshot, false);
+  if (selectedTrace !== null && selectedTrace < detail.traces.length) useWorkflowStore.setState({ selectedTrace });
+}
+
+async function requireSuccess(response: Response, fallback: string) {
+  if (response.ok) return;
+  const payload = await response.json().catch(() => null);
+  const detail = typeof payload?.detail === "string" ? payload.detail : "";
+  throw new Error(detail || `${fallback}（HTTP ${response.status}）`);
+}
+
+async function serviceOnline(service: "actuator" | "agent", signal: AbortSignal) {
+  try {
+    const response = await fetch(`/api/${service}/health`, { signal, cache: "no-store" });
+    return response.ok && (await response.json()).service === `geefox-${service}`;
+  } catch {
+    return false;
+  }
+}
+
+export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBootstrapPayload | null }) {
+  const actuatorOnline = useWorkflowStore((s) => s.actuatorOnline);
+  const agentOnline = useWorkflowStore((s) => s.agentOnline);
+  const activeWorkflowId = useWorkflowStore((s) => s.workflow.id);
+  const [migrationNotice] = useState(readDataMigrationNotice);
+  const [generalSettings, setGeneralSettings] = useState(readDesktopGeneralSettings);
+  const [navTab, setNavTab] = useState<DesktopNavTab>(() => {
+    if (migrationNotice) return "settings";
+    return generalSettings.startupPage === "last" ? readLastDesktopPage() : generalSettings.startupPage;
+  });
+  const [menuExpanded, setMenuExpanded] = useState(() =>
+    generalSettings.rememberMenu && readPreference("desktop.menu-expanded") === "true");
+  const menuToggle = useRef<HTMLButtonElement>(null);
+  const [operationNotice, setOperationNotice] = useState<OperationNotice | null>(() => {
+    if (!migrationNotice) return null;
+    return migrationNotice.warning
+      ? { state: "error", title: "数据已迁移，旧目录未完全清理", detail: migrationNotice.warning }
+      : { state: "success", title: SETTINGS_SAVED_TITLE };
+  });
+  const [lastRunFeedback, setRunFeedback] = useState<RunFeedback | null>(null);
+  useEffect(() => {
+    if (migrationNotice) clearDataMigrationNotice();
+  }, [migrationNotice]);
+  useEffect(() => {
+    const saved = () => setOperationNotice({ state: "success", title: SETTINGS_SAVED_TITLE });
+    window.addEventListener("geefox:settings-saved", saved);
+    return () => window.removeEventListener("geefox:settings-saved", saved);
+  }, []);
+  useEffect(() => {
+    if (navTab !== "studio-edit") setRunFeedback(null);
+  }, [navTab]);
+  useEffect(() => {
+    if (!operationNotice || operationNotice.state === "error") return;
+    const timer = window.setTimeout(() => setOperationNotice(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [operationNotice]);
+  const [rules, setRules] = useState<DesktopRuleRecord[]>(
+    () => (initialBootstrap?.rules as DesktopRuleRecord[] | undefined) ?? [],
+  );
+  const [taskResult, setTaskResult] = useState<DesktopTaskPage>(() => ({
+    tasks: initialBootstrap?.tasks ?? [], stats: initialBootstrap?.taskStats ?? EMPTY_TASK_STATS,
+    total: initialBootstrap?.taskTotal ?? 0, page: 1, pageSize: TASK_PAGE_SIZE,
+    maxParallel: initialBootstrap?.taskMaxParallel ?? 3,
+  }));
+  const [taskPage, setTaskPage] = useState(1);
+  const [taskQuery, setTaskQuery] = useState("");
+  const [taskStatus, setTaskStatus] = useState<DesktopTaskStatusFilter>("all");
+  const [taskRevision, reloadTasks] = useState(0);
+  const [taskLoading, setTaskLoading] = useState(false);
+  const [taskListUnavailable, setTaskListUnavailable] = useState(false);
+  const [taskDetailUnavailable, setTaskDetailUnavailable] = useState(false);
+  const [pendingTaskAction, setPendingTaskAction] = useState<{ runId: string; action: DesktopTaskAction } | null>(null);
+  const [pendingTaskDelete, setPendingTaskDelete] = useState<DesktopTaskSummary | null>(null);
+  const taskLimitEpoch = useRef(0);
+  const [pendingRuleDelete, setPendingRuleDelete] = useState<DesktopRuleRecord | null>(null);
+  const [deletingRule, setDeletingRule] = useState(false);
+  const replayRequest = useRef(0);
+  const ruleWriteEpoch = useRef(0);
+  useLayoutEffect(() => {
+    if (navTab !== "tasks") replayRequest.current += 1;
+  }, [navTab]);
+  const [runtimes, setRuntimes] = useState<DesktopRuntimeProfile[]>(
+    () => (initialBootstrap?.runtimes as DesktopRuntimeProfile[] | undefined) ?? [],
+  );
+  const [activeRuntime, setActiveRuntime] = useState<DesktopRuntimeProfile | null>(() => {
+    const active = initialBootstrap?.activeRuntime as DesktopRuntimeProfile | undefined;
+    if (active) return active;
+    const list = initialBootstrap?.runtimes as DesktopRuntimeProfile[] | undefined;
+    return list?.[0] ?? null;
+  });
+  const [activeTaskDetail, setActiveTaskDetail] = useState<DesktopTaskDetail | null>(null);
+  const [taskRule, setTaskRule] = useState<DesktopRuleRecord | null>(null);
+  const [taskPickerOpen, setTaskPickerOpen] = useState(false);
+  const [taskRuntimeId, setTaskRuntimeId] = useState("");
+  const [taskInputs, setTaskInputs] = useState<Record<string, string>>({});
+  const [submittingTask, setSubmittingTask] = useState(false);
+  const taskSubmission = useRef(false);
+  const ruleWrites = useRef<Promise<boolean>>(Promise.resolve(true));
+
+  const [bootstrapLive, setBootstrapLive] = useState(() => Boolean(initialBootstrap?.fromLive));
+  const [dataDir, setDataDir] = useState(migrationNotice?.dataDir ?? initialBootstrap?.dataDir);
+  const [themePreview, setThemePreview] = useState<DesktopTheme | null>(null);
+  const [systemTheme, setSystemTheme] = useState<"light" | "dark">(() =>
+    matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  const themeChoice = (navTab === "settings" ? themePreview : null) ?? generalSettings.theme;
+  const theme = themeChoice === "system" ? systemTheme : themeChoice;
+
+  useEffect(() => {
+    const media = matchMedia("(prefers-color-scheme: dark)");
+    const update = () => setSystemTheme(media.matches ? "dark" : "light");
+    media.addEventListener("change", update);
+    update();
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  useLayoutEffect(() => {
+    document.body.dataset.theme = theme;
+    if (theme === "dark") document.body.setAttribute("arco-theme", "dark");
+    else document.body.removeAttribute("arco-theme");
+  }, [theme]);
+
+  useEffect(() => {
+    if (window.location.protocol === "geefox:") {
+      void fetch(`/__win__/theme?value=${generalSettings.theme}`, { method: "POST" }).catch(() => {});
+    }
+  }, [generalSettings.theme]);
+
+  useEffect(() => {
+    window.geefoxDesktop?.setCloseBehavior?.(generalSettings.closeBehavior);
+  }, [generalSettings.closeBehavior]);
+
+  useEffect(() => {
+    if (navTab !== "studio-edit" && navTab !== "studio-readonly") savePreference("desktop.last-page", navTab);
+  }, [navTab]);
+
+  useEffect(() => {
+    if (generalSettings.rememberMenu) savePreference("desktop.menu-expanded", String(menuExpanded));
+  }, [generalSettings.rememberMenu, menuExpanded]);
+
+  useEffect(() => {
+    if (initialBootstrap?.fromLive) {
+      const currentAgent = useWorkflowStore.getState().agentOnline;
+      useWorkflowStore.getState().setServiceHealth(true, currentAgent);
+    }
+  }, [initialBootstrap]);
+
+  const toggleTheme = useCallback(() => {
+    const next: DesktopGeneralSettings = { ...generalSettings, theme: theme === "dark" ? "light" : "dark" };
+    saveDesktopGeneralSettings(next);
+    setThemePreview(null);
+    setGeneralSettings(next);
+  }, [generalSettings, theme]);
+
+  const handleSaveGeneral = (settings: DesktopGeneralSettings) => {
+    if (!saveDesktopGeneralSettings(settings)) {
+      throw new Error("无法写入通用设置，请重试。");
+    }
+    setGeneralSettings(settings);
+  };
+
+  const fetchBootstrap = useCallback(async () => {
+    const epoch = ruleWriteEpoch.current;
+    const limitEpoch = taskLimitEpoch.current;
+    try {
+      const resp = await fetch("/api/actuator/desktop/bootstrap", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!resp.ok) return false;
+      const fromCache = resp.headers.get("X-Geefox-Source") === "cache";
+      if (fromCache) return false;
+      const data = await resp.json();
+      if (epoch === ruleWriteEpoch.current) setRules(data.rules ?? []);
+      if (data.taskStats) setTaskResult((current) => ({
+        ...current, stats: data.taskStats,
+        maxParallel: limitEpoch === taskLimitEpoch.current ? data.taskMaxParallel ?? current.maxParallel : current.maxParallel,
+      }));
+      if (typeof data.dataDir === "string") setDataDir(data.dataDir);
+      setRuntimes(data.runtimes ?? []);
+      setActiveRuntime(data.activeRuntime ?? data.runtimes?.[0] ?? null);
+      if (!fromCache) {
+        setBootstrapLive(true);
+        const currentAgent = useWorkflowStore.getState().agentOnline;
+        useWorkflowStore.getState().setServiceHealth(true, currentAgent);
+      }
+      return !fromCache;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  // Poll until live Python sidecar responds (cached fallback populates UI immediately in <1ms)
+  useEffect(() => {
+    if (bootstrapLive) return;
+    let cancelled = false;
+    let timer: number;
+    const poll = async () => {
+      const isLive = await fetchBootstrap();
+      if (!isLive && !cancelled) {
+        timer = window.setTimeout(poll, 450);
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [bootstrapLive, fetchBootstrap]);
+
+  useEffect(() => {
+    if (actuatorOnline) void fetchBootstrap();
+  }, [fetchBootstrap, actuatorOnline]);
+
+  const refreshTaskRows = navTab === "tasks";
+  const refreshTaskTotals = !refreshTaskRows && (taskResult.stats.running > 0 || taskResult.stats.queued > 0 || (taskResult.stats.paused ?? 0) > 0);
+  useEffect(() => {
+    if (!refreshTaskRows && !refreshTaskTotals) return;
+    const controller = new AbortController();
+    let timer: number;
+    const refresh = async () => {
+      const limitEpoch = taskLimitEpoch.current;
+      try {
+        const params = new URLSearchParams(refreshTaskRows
+          ? { page: String(taskPage), pageSize: String(TASK_PAGE_SIZE), q: taskQuery.trim() }
+          : { pageSize: "1" });
+        if (refreshTaskRows && taskStatus !== "all") params.set("status", taskStatus);
+        const response = await fetch(`/api/actuator/desktop/tasks?${params}`, {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4500)]), cache: "no-store",
+        });
+        await requireSuccess(response, "任务列表读取失败");
+        const result: DesktopTaskPage = await response.json();
+        if (!controller.signal.aborted) {
+          setTaskResult((current) => ({
+            ...(refreshTaskRows ? result : current), stats: result.stats,
+            maxParallel: limitEpoch === taskLimitEpoch.current ? result.maxParallel : current.maxParallel,
+          }));
+          if (refreshTaskRows) setTaskListUnavailable(false);
+        }
+      } catch {
+        if (!controller.signal.aborted && refreshTaskRows) setTaskListUnavailable(true);
+      } finally {
+        if (!controller.signal.aborted) {
+          setTaskLoading(false);
+          timer = window.setTimeout(refresh, 2000);
+        }
+      }
+    };
+    setTaskLoading(refreshTaskRows);
+    timer = window.setTimeout(refresh, refreshTaskRows && taskQuery ? 200 : 0);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [refreshTaskRows, refreshTaskTotals, taskPage, taskQuery, taskStatus, taskRevision]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number;
+    const check = async () => {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]);
+      const [actuator, agent] = await Promise.all([
+        serviceOnline("actuator", signal),
+        serviceOnline("agent", signal),
+      ]);
+      if (!controller.signal.aborted) {
+        useWorkflowStore.getState().setServiceHealth(actuator, agent);
+        timer = window.setTimeout(check, 3500);
+      }
+    };
+    void check();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!actuatorOnline) return;
+    const controller = new AbortController();
+    const refresh = () => void refreshNodeCatalog(controller.signal).catch(() => {});
+    refresh();
+    const timer = window.setInterval(refresh, 12000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [actuatorOnline]);
+
+  const openRuleInEditor = (rule: DesktopRuleRecord) => {
+    const state = useWorkflowStore.getState();
+    state.loadWorkflow(rule.workflow, false);
+    state.setCenterView("flow");
+    setNavTab("studio-edit");
+  };
+
+  const handleCreateRule = async () => {
+    const wf = createWorkflow("新建流程", true);
+    if (!await writeRule(wf)) {
+      setOperationNotice({ state: "error", title: "流程创建失败，请检查后台服务后重试。" });
+      return;
+    }
+    const state = useWorkflowStore.getState();
+    state.loadWorkflow(wf, false);
+    state.setCenterView("flow");
+    setNavTab("studio-edit");
+    setOperationNotice({ state: "success", title: `已创建「${wf.name}」。` });
+  };
+
+  const writeRule = useCallback((workflow: GFlowWorkflow) => {
+    const body = JSON.stringify({ workflow });
+    const pending = ruleWrites.current.then(async () => {
+      try {
+        const response = await fetch(`/api/actuator/desktop/rules/${encodeURIComponent(workflow.id)}`, {
+          method: "PUT", headers: { "Content-Type": "application/json" }, body,
+        });
+        if (!response.ok) return false;
+        const saved: DesktopRuleRecord = await response.json();
+        ruleWriteEpoch.current += 1;
+        setRules((current) => [saved, ...current.filter(({ id }) => id !== saved.id)]);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    ruleWrites.current = pending;
+    return pending;
+  }, []);
+
+  const handleImportRule = async (file: File) => {
+    try {
+      const imported = parseWorkflow(JSON.parse(await file.text()));
+      const wf = rules.some((r) => r.id === imported.id) ? copyWorkflow(imported) : imported;
+      const response = await fetch("/api/actuator/desktop/rules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workflow: wf }),
+      });
+      await requireSuccess(response, "导入流程失败");
+      const saved: DesktopRuleRecord = await response.json();
+      ruleWriteEpoch.current += 1;
+      setRules((current) => [saved, ...current.filter(({ id }) => id !== saved.id)]);
+      setOperationNotice({ state: "success", title: `已导入「${wf.name}」。` });
+    } catch (error) {
+      setOperationNotice({ state: "error", title: error instanceof SyntaxError ? "文件不是有效的 JSON。"
+        : error instanceof Error ? error.message : "导入流程失败。" });
+    }
+  };
+
+  const handleDuplicateRule = async (rule: DesktopRuleRecord) => {
+    const copy = copyWorkflow(rule.workflow);
+    copy.name = `${rule.name} (副本)`;
+    const saved = await writeRule(copy);
+    setOperationNotice(saved ? { state: "success", title: `已复制「${rule.name}」。` }
+      : { state: "error", title: "流程复制失败，请重试。" });
+  };
+
+  const handleDeleteRule = useCallback((rule: DesktopRuleRecord) => {
+    const pending = ruleWrites.current.then(async () => {
+      try {
+        const response = await fetch(`/api/actuator/desktop/rules/${encodeURIComponent(rule.id)}`, { method: "DELETE" });
+        await requireSuccess(response, "流程删除失败");
+        ruleWriteEpoch.current += 1;
+        setRules((current) => current.filter(({ id }) => id !== rule.id));
+        setOperationNotice({ state: "success", title: `已删除「${rule.name}」。` });
+        return true;
+      } catch (error) {
+        setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "流程删除失败，请重试。" });
+        return false;
+      }
+    });
+    ruleWrites.current = pending;
+    return pending;
+  }, []);
+
+  const chooseTaskRuntime = (rule: DesktopRuleRecord) => {
+    setTaskPickerOpen(false);
+    setTaskRuntimeId("");
+    setTaskInputs(Object.fromEntries((rule.workflow.inputs ?? []).map((field) => [field.name,
+      field.default == null ? "" : ["object", "array", "any"].includes(field.type)
+        ? JSON.stringify(field.default) : String(field.default),
+    ])));
+    setTaskRule(rule);
+  };
+
+  const submitTask = async () => {
+    if (!taskRule || taskSubmission.current) return;
+    taskSubmission.current = true;
+    setSubmittingTask(true);
+    try {
+      const inputs = parseTaskInputs(taskRule.workflow.inputs ?? [], taskInputs);
+      const response = await fetch("/api/actuator/desktop/tasks/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ruleId: taskRule.id, runtimeId: taskRuntimeId || undefined, inputs }),
+      });
+      await requireSuccess(response, "任务发起失败");
+      setTaskRule(null);
+      setOperationNotice({ state: "success", title: "任务已提交。" });
+      setTaskQuery("");
+      setTaskStatus("all");
+      setTaskPage(1);
+      reloadTasks((revision) => revision + 1);
+      setNavTab("tasks");
+    } catch (error) {
+      setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "任务发起失败，请重试。" });
+    } finally {
+      taskSubmission.current = false;
+      setSubmittingTask(false);
+    }
+  };
+
+  const openTaskReplayDetail = async (runId: string) => {
+    const request = ++replayRequest.current;
+    setTaskDetailUnavailable(false);
+    try {
+      const resp = await fetch(`/api/actuator/desktop/tasks/${encodeURIComponent(runId)}`, {
+        signal: AbortSignal.timeout(4500), cache: "no-store",
+      });
+      await requireSuccess(resp, "任务详情读取失败");
+      const detail: DesktopTaskDetail = await resp.json();
+      if (request !== replayRequest.current) return;
+      setActiveTaskDetail(detail);
+
+      const state = useWorkflowStore.getState();
+      state.loadWorkflow(detail.workflowSnapshot, false);
+      showTaskResult(detail);
+      const traces = detail.traces ?? [];
+      const firstErr = traces.findIndex((t) => t.status === "error");
+      useWorkflowStore.setState({
+        centerView: "flow",
+        bottomDockOpen: true,
+        bottomDockTab: "traces",
+        selectedTrace: firstErr >= 0 ? firstErr : traces.length ? 0 : null,
+      });
+      setNavTab("studio-readonly");
+    } catch (error) {
+      if (request === replayRequest.current) {
+        setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "任务详情读取失败。" });
+      }
+    }
+  };
+
+  const pendingReplay = navTab === "studio-readonly" && activeTaskDetail
+    && isActiveTaskStatus(activeTaskDetail.status) ? activeTaskDetail.runId : null;
+  useEffect(() => {
+    if (!pendingReplay) return;
+    const controller = new AbortController();
+    let timer: number;
+    const poll = async () => {
+      try {
+        const response = await fetch(`/api/actuator/desktop/tasks/${encodeURIComponent(pendingReplay)}`, {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4500)]), cache: "no-store",
+        });
+        await requireSuccess(response, "任务详情刷新失败");
+        const detail: DesktopTaskDetail = await response.json();
+        if (controller.signal.aborted) return;
+        setActiveTaskDetail(detail);
+        setTaskDetailUnavailable(false);
+        showTaskResult(detail);
+        if (!isActiveTaskStatus(detail.status)) return;
+      } catch {
+        if (!controller.signal.aborted) setTaskDetailUnavailable(true);
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, 1600);
+    };
+    timer = window.setTimeout(poll, 1200);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [pendingReplay]);
+
+  const handleTaskAction = async (task: DesktopTaskSummary, action: DesktopTaskAction) => {
+    if (pendingTaskAction !== null) return;
+    setPendingTaskAction({ runId: task.runId, action });
+    const failure = { stop: "任务中断失败", pause: "任务暂停失败", resume: "任务恢复失败", delete: "任务删除失败" }[action];
+    try {
+      const url = `/api/actuator/desktop/tasks/${encodeURIComponent(task.runId)}`;
+      const response = await fetch(action === "delete" ? url : `${url}/${action}`, {
+        method: action === "delete" ? "DELETE" : "POST", signal: AbortSignal.timeout(8000),
+      });
+      await requireSuccess(response, failure);
+      if (action === "stop") {
+        const { stopping } = await response.json();
+        setOperationNotice({ state: "stopped", title: stopping
+          ? task.status === "queued" ? "已取消排队" : "已请求中断运行"
+          : "任务已结束或当前无法中断。" });
+      } else if (action === "delete") {
+        setPendingTaskDelete(null);
+        if (taskResult.tasks.length === 1 && taskResult.page > 1) setTaskPage(taskResult.page - 1);
+        void fetchBootstrap();
+        setOperationNotice({ state: "success", title: "已删除任务记录" });
+      } else {
+        setOperationNotice({ state: "success", title: action === "pause" ? "当前节点结束后暂停" : "任务已继续运行" });
+      }
+    } catch (error) {
+      setOperationNotice({ state: "error", title: error instanceof Error ? error.message : failure });
+    } finally {
+      setPendingTaskAction(null);
+      reloadTasks((revision) => revision + 1);
+    }
+  };
+
+  const handleChangeTaskLimit = async (maxParallel: number) => {
+    const response = await fetch("/api/actuator/desktop/tasks/settings", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ maxParallel }),
+    });
+    await requireSuccess(response, "设置并发上限失败");
+    taskLimitEpoch.current += 1;
+    setTaskResult((current) => ({ ...current, maxParallel }));
+    reloadTasks((revision) => revision + 1);
+  };
+
+  const handleSetDefaultRuntime = async (runtimeId: string) => {
+    const resp = await fetch(`/api/actuator/desktop/runtimes/${encodeURIComponent(runtimeId)}/default`, {
+      method: "POST",
+    });
+    await requireSuccess(resp, "设置默认环境失败");
+    const data = await resp.json();
+    setRuntimes(data.runtimes ?? []);
+    setActiveRuntime(data.activeRuntime ?? null);
+    await fetchBootstrap();
+  };
+
+  const handleUpdateRuntime = async (runtimeId: string, patch: Partial<DesktopRuntimeProfile>) => {
+    const resp = await fetch(`/api/actuator/desktop/runtimes/${encodeURIComponent(runtimeId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    await requireSuccess(resp, "保存浏览器配置失败");
+    const updated: DesktopRuntimeProfile = await resp.json();
+    setRuntimes((current) => current.map((runtime) => runtime.id === updated.id ? updated : runtime));
+    setActiveRuntime((current) => current?.id === updated.id ? updated : current);
+  };
+
+  const handleProbeRuntime = async (runtimeId: string) => {
+    const resp = await fetch(`/api/actuator/desktop/runtimes/${encodeURIComponent(runtimeId)}/probe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ liveLaunch: true }),
+    });
+    await requireSuccess(resp, "检测浏览器失败");
+    const updated: DesktopRuntimeProfile = await resp.json();
+    setRuntimes((current) => current.map((runtime) => runtime.id === updated.id ? updated : runtime));
+    setOperationNotice(updated.probe.status === "error"
+      ? { state: "error", title: `${updated.name}检测失败`, detail: updated.probe.error }
+      : { state: "success", title: `${updated.name}检测完成。` });
+  };
+
+  const handleProbeAllRuntimes = async () => {
+    const resp = await fetch("/api/actuator/desktop/runtimes/probe-all", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ liveLaunch: true }),
+    });
+    await requireSuccess(resp, "检测浏览器失败");
+    const { runtimes: checked }: { runtimes: DesktopRuntimeProfile[] } = await resp.json();
+    setRuntimes(checked);
+    const failed = checked.filter((runtime) => runtime.probe.status === "error");
+    setOperationNotice(failed.length
+      ? { state: "error", title: `环境检测完成，${failed.length} 项未通过`, detail: failed.map(({ name }) => name).join("、") }
+      : { state: "success", title: "环境检测完成。" });
+  };
+
+  const inStudio = navTab === "studio-edit" || navTab === "studio-readonly";
+  const runFeedback = navTab === "studio-edit" && lastRunFeedback?.workflowId === activeWorkflowId ? lastRunFeedback : null;
+  const retryMessage = navTab === "tasks" && taskListUnavailable ? "任务列表读取失败，正在重试。"
+    : navTab === "studio-readonly" && taskDetailUnavailable ? "任务详情暂时无法刷新，正在重试。" : "";
+  const activeTaskCount = taskResult.stats.running + (taskResult.stats.queued ?? 0) + (taskResult.stats.paused ?? 0);
+  const taskCountHint = `${taskResult.stats.running} 个运行中，${taskResult.stats.queued ?? 0} 个排队，${taskResult.stats.paused ?? 0} 个已暂停`;
+  const menuToggleLabel = menuExpanded ? "收起菜单" : "展开菜单";
+  const runtimeAvailability = !actuatorOnline || !bootstrapLive || !activeRuntime ? "等待检测"
+    : activeRuntime.probe?.status === "error" && activeRuntime.probe.mode === activeRuntime.connectionMode ? "环境检测未通过"
+    : activeRuntime.connectionMode === "connect" ? (activeRuntime.probe?.status === "online" ? "已连接" : "等待连接")
+    : activeRuntime.installation?.configuredPathMissing ? "浏览器路径失效"
+    : activeRuntime.installation?.installed ? "浏览器已安装" : "未检测到浏览器";
+  const runtimeReady = runtimeAvailability === "已连接" || runtimeAvailability === "浏览器已安装";
+
+  const pageSubtitle = {
+    rules: "流程管理",
+    tasks: "任务中心",
+    runtime: "运行环境",
+    settings: "设置",
+    "studio-edit": "流程编排",
+    "studio-readonly": "任务执行详情",
+  }[navTab];
+
+  return (
+    <>
+      {inStudio ? (
+        <Suspense
+          fallback={
+            <div className="workbench grid place-items-center text-xs text-[var(--muted)]">
+              正在加载 Core 编排画布...
+            </div>
+          }
+        >
+          <CoreStudioHost
+            mode={navTab === "studio-readonly" ? "readonly" : "edit"}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onBack={() => {
+              setNavTab(navTab === "studio-readonly" ? "tasks" : "rules");
+            }}
+            rules={rules}
+            onSaveRule={writeRule}
+            onDeleteRule={handleDeleteRule}
+            onNotice={setOperationNotice}
+            onRunFeedback={setRunFeedback}
+            taskMeta={navTab === "studio-readonly" ? activeTaskDetail : null}
+            onOpenRuleEdit={
+              navTab === "studio-readonly" && activeTaskDetail
+                ? () => {
+                    const rule = rules.find((r) => r.id === activeTaskDetail.ruleId);
+                    if (rule) openRuleInEditor(rule);
+                    else {
+                      const state = useWorkflowStore.getState();
+                      state.loadWorkflow(activeTaskDetail.workflowSnapshot, false);
+                      setNavTab("studio-edit");
+                    }
+                  }
+                : undefined
+            }
+            onTriggerTaskRun={
+              navTab === "studio-readonly" && activeTaskDetail && rules.some(({ id }) => id === activeTaskDetail.ruleId)
+                ? async () => {
+                    const rule = rules.find((r) => r.id === activeTaskDetail.ruleId);
+                    if (rule) chooseTaskRuntime(rule);
+                  }
+                : undefined
+            }
+          />
+        </Suspense>
+      ) : (
+        <div className="workbench desktop-workbench" data-menu-expanded={menuExpanded}>
+          <header className="workbench-header">
+            <div className="workbench-identity">
+              <div className="workbench-brand cursor-pointer" onClick={() => setNavTab("rules")}>
+                <span className="brand-mark">
+                  <img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" />
+                </span>
+                <h1>GeeFox <span className="desktop-brand-edition">Desktop</span></h1>
+              </div>
+              <span className="h-4 w-px bg-[var(--line)] mx-1" aria-hidden="true" />
+              <span className="text-xs font-semibold text-[var(--muted)]">{pageSubtitle}</span>
+            </div>
+
+            <div />
+
+            <div className="header-actions">
+              <DesktopSystemStatus actuatorOnline={actuatorOnline} agentOnline={agentOnline} runtimeReady={runtimeReady}
+                runtimeName={activeRuntime?.name || "未选择"} runtimeAvailability={runtimeAvailability} onSwitchRuntime={() => setNavTab("runtime")} />
+              <StudioButton
+                className="studio-icon-button theme-switch"
+                aria-label={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"}
+                title={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"}
+                onClick={toggleTheme}
+              >
+                {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+              </StudioButton>
+              <WindowControls />
+            </div>
+          </header>
+
+          <nav className="desktop-floating-island" aria-label="桌面导航" onKeyDown={(event) => {
+            if (event.key !== "Escape" || !menuExpanded) return;
+            event.preventDefault();
+            setMenuExpanded(false);
+            menuToggle.current?.focus();
+          }}>
+            <div id="desktop-nav-destinations" className="desktop-island-items">
+              {DESKTOP_NAV_ITEMS.map(({ id, label, Icon }) => {
+                const hasTasks = id === "tasks" && activeTaskCount > 0;
+                return <StudioButton key={id}
+                  className="desktop-island-btn"
+                  aria-label={label}
+                  aria-current={navTab === id ? "page" : undefined}
+                  data-tooltip={hasTasks ? `${label} · ${taskCountHint}` : menuExpanded ? undefined : label}
+                  onClick={() => setNavTab(id)}
+                >
+                  <span className="desktop-island-icon" aria-hidden="true">
+                    <Icon size={18} strokeWidth={1.75} />
+                    {hasTasks && <span className="desktop-island-task-dot" />}
+                  </span>
+                  <span className="desktop-island-label" aria-hidden="true">{label}</span>
+                </StudioButton>;
+              })}
+            </div>
+            <div className="desktop-island-divider" aria-hidden="true" />
+            <StudioButton ref={menuToggle} className="desktop-island-btn desktop-island-toggle"
+              aria-label={menuToggleLabel} title={menuExpanded ? undefined : menuToggleLabel}
+              aria-expanded={menuExpanded} aria-controls="desktop-nav-destinations"
+              onClick={() => setMenuExpanded((expanded) => !expanded)}>
+              <span className="desktop-island-icon" aria-hidden="true"><ChevronsRight size={17} /></span>
+              <span className="desktop-island-label" aria-hidden="true">{menuToggleLabel}</span>
+            </StudioButton>
+          </nav>
+
+          <main className="studio-workspace desktop-shell">
+            {navTab === "rules" && (
+              <RulesManagerView
+                rules={rules}
+                onEditRule={openRuleInEditor}
+                onRunRule={chooseTaskRuntime}
+                onCreateRule={() => void handleCreateRule()}
+                onImportRule={(f) => void handleImportRule(f)}
+                onDuplicateRule={(r) => void handleDuplicateRule(r)}
+                onDeleteRule={setPendingRuleDelete}
+                onNotice={setOperationNotice}
+              />
+            )}
+
+            {navTab === "tasks" && (
+              <TaskCenterView
+                result={taskResult}
+                query={taskQuery}
+                status={taskStatus}
+                onSearch={(query) => { setTaskQuery(query); setTaskPage(1); }}
+                onStatusChange={(status) => { setTaskStatus(status); setTaskPage(1); }}
+                onPage={setTaskPage}
+                loading={taskLoading}
+                onOpenTaskDetail={(runId) => void openTaskReplayDetail(runId)}
+                onTaskAction={(task, action) => void handleTaskAction(task, action)}
+                onDeleteTask={setPendingTaskDelete}
+                pendingAction={pendingTaskAction}
+                onCreateTask={() => setTaskPickerOpen(true)}
+              />
+            )}
+
+            {navTab === "runtime" && (
+              <RuntimeEnvView
+                runtimes={runtimes}
+                bootstrapLive={bootstrapLive}
+                onSetDefault={handleSetDefaultRuntime}
+                onUpdateRuntime={handleUpdateRuntime}
+                onProbeRuntime={handleProbeRuntime}
+                onProbeAll={handleProbeAllRuntimes}
+                onNotice={setOperationNotice}
+              />
+            )}
+            {navTab === "settings" && (
+              <Suspense fallback={<p className="text-xs text-[var(--muted)]" role="status">正在加载设置…</p>}>
+                <DesktopSettingsView general={generalSettings} startupMenus={DESKTOP_NAV_ITEMS} dataDir={dataDir}
+                  maxParallel={taskResult.maxParallel}
+                  onSaveGeneral={handleSaveGeneral} onSaveTaskLimit={handleChangeTaskLimit} onPreviewTheme={setThemePreview}
+                  onNotice={setOperationNotice} />
+              </Suspense>
+            )}
+          </main>
+        </div>
+      )}
+
+      {(taskPickerOpen || taskRule) && <Modal
+        visible
+        alignCenter
+        className={`workbench-modal ${taskRule ? "desktop-task-run-modal" : "desktop-task-picker-modal"}`}
+        title={taskRule ? "运行流程" : "创建新任务"}
+        getChildrenPopupContainer={() => document.body}
+        onCancel={() => { if (!submittingTask) { setTaskRule(null); setTaskPickerOpen(false); } }}
+        focusLock
+        autoFocus
+        footer={taskRule ? <div className="workflow-delete-actions">
+          <StudioButton className="studio-button" disabled={submittingTask} onClick={() => setTaskRule(null)}>取消</StudioButton>
+          <StudioButton className="studio-button primary-button" disabled={submittingTask} onClick={() => void submitTask()}>
+            {submittingTask ? "正在发起…" : "运行"}
+          </StudioButton>
+        </div> : null}
+      >
+        {!taskRule ? <DesktopWorkflowList rules={rules} theme={theme} onSelect={chooseTaskRuntime}
+          renderAction={(rule) => (
+            <StudioButton className="studio-button" aria-label={"运行 " + rule.name} onClick={() => chooseTaskRuntime(rule)}>
+              <Play size={13} aria-hidden="true" /><span>运行</span>
+            </StudioButton>
+          )} /> : <>
+        <dl className="desktop-task-selected-workflow">
+          <dt>所选流程</dt><dd>{taskRule.name}</dd>
+        </dl>
+        <div className="space-y-1.5">
+          <label className="block" htmlFor="desktop-task-runtime">本次浏览器运行环境</label>
+          <StudioSelect id="desktop-task-runtime" aria-label="本次浏览器运行环境" value={taskRuntimeId} onChange={setTaskRuntimeId}
+            disabled={submittingTask} style={{ width: "100%" }}>
+            <StudioSelect.Option value="">跟随默认{activeRuntime ? ` · ${activeRuntime.name}` : ""}</StudioSelect.Option>
+            {runtimes.map((runtime) => <StudioSelect.Option value={runtime.id} key={runtime.id}>{runtime.name}</StudioSelect.Option>)}
+          </StudioSelect>
+        </div>
+        {(taskRule.workflow.inputs?.length ?? 0) > 0 && <div className="desktop-task-inputs">
+          <h3>流程输入</h3>
+          {taskRule.workflow.inputs.map((field, index) => {
+            const id = `desktop-task-input-${index}`;
+            const value = taskInputs[field.name] ?? "";
+            const update = (input: string) => setTaskInputs((current) => ({ ...current, [field.name]: input }));
+            return <div key={id} className="desktop-task-field">
+              <label htmlFor={id}>{field.name}{field.required && <span aria-hidden="true"> *</span>}</label>
+              {field.description && <p id={`${id}-description`}>{field.description}</p>}
+              {field.type === "boolean" ? <StudioSelect id={id} aria-label={field.name} value={value} onChange={update}
+                disabled={submittingTask} style={{ width: "100%" }}>
+                <StudioSelect.Option value="">{field.required ? "请选择" : "使用流程默认值"}</StudioSelect.Option>
+                <StudioSelect.Option value="true">是</StudioSelect.Option>
+                <StudioSelect.Option value="false">否</StudioSelect.Option>
+              </StudioSelect> : ["object", "array", "any"].includes(field.type) ? <textarea id={id} value={value} rows={2}
+                aria-required={field.required} onChange={(event) => update(event.target.value)}
+                aria-describedby={field.description ? `${id}-description` : undefined} disabled={submittingTask}
+                className="desktop-field-input desktop-task-json" /> : <input id={id} value={value}
+                aria-required={field.required} type={field.type === "number" ? "number" : "text"} step="any"
+                aria-describedby={field.description ? `${id}-description` : undefined} disabled={submittingTask}
+                onChange={(event) => update(event.target.value)} className="desktop-field-input" />}
+            </div>;
+          })}
+        </div>}
+        </>}
+      </Modal>}
+      {pendingTaskDelete && <Modal visible title="删除任务记录" className="workbench-modal workflow-delete-dialog"
+        onCancel={() => { if (!pendingTaskAction) setPendingTaskDelete(null); }} focusLock autoFocus
+        footer={<div className="workflow-delete-actions">
+          <StudioButton className="studio-button" disabled={pendingTaskAction !== null} onClick={() => setPendingTaskDelete(null)}>取消</StudioButton>
+          <StudioButton className="studio-button workflow-delete-confirm" disabled={pendingTaskAction !== null}
+            onClick={() => void handleTaskAction(pendingTaskDelete, "delete")}>
+            {pendingTaskAction ? "删除中…" : "删除"}
+          </StudioButton>
+        </div>}>
+        <p className="break-words">删除「{pendingTaskDelete.ruleName}」的本次执行记录？对应的执行轨迹和采集数据集也会移除。</p>
+      </Modal>}
+      {pendingRuleDelete && <Modal visible title="删除流程" className="workbench-modal workflow-delete-dialog"
+        onCancel={() => { if (!deletingRule) setPendingRuleDelete(null); }} focusLock autoFocus
+        footer={<div className="workflow-delete-actions">
+          <StudioButton className="studio-button" disabled={deletingRule} onClick={() => setPendingRuleDelete(null)}>取消</StudioButton>
+          <StudioButton className="studio-button workflow-delete-confirm" disabled={deletingRule} onClick={async () => {
+            setDeletingRule(true);
+            await handleDeleteRule(pendingRuleDelete);
+            setDeletingRule(false);
+            setPendingRuleDelete(null);
+          }}>{deletingRule ? "删除中…" : "删除流程"}</StudioButton>
+        </div>}>
+        <p className="break-words">确认删除「{pendingRuleDelete.name}」？已提交的任务和历史记录会保留。</p>
+      </Modal>}
+      {(operationNotice || runFeedback || retryMessage) && <div className="desktop-notice-stack">
+        {operationNotice && <DesktopNotice feedback={operationNotice} onDismiss={() => setOperationNotice(null)} />}
+        {runFeedback && <DesktopNotice feedback={runFeedback} onDismiss={() => setRunFeedback(null)} />}
+        {retryMessage && <DesktopNotice feedback={{ state: "error", title: retryMessage }} />}
+      </div>}
+      <StudioTooltipLayer />
+    </>
+  );
+}

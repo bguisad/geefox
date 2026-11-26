@@ -1,0 +1,27 @@
+# Dependencies and generated builds
+/node_modules/
+/dist-web/
+/release/
+/build/*
+!/build/icon.ico
+!/build/icon.png
+*.tsbuildinfo
+.vite/
+
+# Python caches and environments
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Local data, logs, and credentials
+/artifacts/
+/data/
+*.log
+.env
+.env.*
+!.env.example
+.geefox-agent-settings.json
+*.pfx
+*.p12

@@ -1,0 +1,52 @@
+{
+  "name": "geefox-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "GeeFox Desktop — Visual Playwright Crawler Rules, Task Center & Multi-Browser Runtime Workbench",
+  "author": "GeeFox Team",
+  "license": "MIT",
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "dev:web": "vite --port 5174",
+    "build:web": "tsc -b && vite build",
+    "build:host": "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /optimize+ /target:winexe /out:build\\GeeFoxHost.exe /win32icon:build\\icon.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll native\\GeeFoxHost.cs",
+    "build:python": "node scripts/build-windows-python.mjs",
+    "start": "electron .",
+    "pack": "pnpm run build:web && electron-builder --dir",
+    "pack:win": "pnpm run build:host && pnpm run build:web && pnpm run build:python && electron-builder --win --x64 --dir",
+    "dist": "pnpm run build:web && electron-builder",
+    "dist:win": "pnpm run build:host && pnpm run build:web && pnpm run build:python && electron-builder --win --x64",
+    "dist:mac": "pnpm run build:web && electron-builder --mac",
+    "dist:linux": "pnpm run build:web && electron-builder --linux"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@arco-design/web-react": "2.66.15",
+    "@flowgram.ai/free-container-plugin": "1.0.16",
+    "@flowgram.ai/free-layout-editor": "1.0.16",
+    "@flowgram.ai/minimap-plugin": "1.0.16",
+    "@tailwindcss/vite": "^4.0.9",
+    "@types/dagre": "^0.7.52",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "dagre": "^0.8.5",
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "tailwindcss": "^4.0.9",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "zustand": "^5.0.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron"
+    ]
+  }
+}

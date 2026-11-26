@@ -1,0 +1,103 @@
+appId: com.geefox.desktop
+productName: GeeFox Desktop
+copyright: Copyright © 2026 GeeFox
+asar: true
+afterPack: ./scripts/after-pack-launcher.mjs
+afterSign: ./scripts/after-sign-layout.mjs
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - main.mjs
+  - preload.cjs
+  - package.json
+  - dist-web/**/*
+  - build/icon.png
+  - build/icon.ico
+  - "!node_modules/**/*"
+
+extraResources:
+  - from: backend
+    to: backend
+    filter:
+      - "**/*"
+      - "!**/__pycache__/**"
+  - from: ../geefox-actuator/src/geefox_actuator
+    to: python_src/geefox_actuator
+    filter:
+      - "**/*"
+      - "!**/__pycache__/**"
+  - from: ../geefox-agent/src/geefox_agent
+    to: python_src/geefox_agent
+    filter:
+      - "**/*"
+      - "!**/__pycache__/**"
+  - from: ../protocol
+    to: protocol
+  - from: ../geefox-orchestrator/public/logo.svg
+    to: logo.svg
+  - from: build/icon.png
+    to: icon.png
+
+win:
+  icon: build/icon.ico
+  extraResources:
+    - from: build/windows-python
+      to: python
+      filter:
+        - "**/*"
+        - "!**/__pycache__/**"
+        - "!Lib/site-packages/Scripts/**"
+        - "!Lib/site-packages/bin/**"
+  # The Windows launcher hook edits and signs the Core executable before this pass.
+  signExts:
+    - "!GeeFoxCore.exe"
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: zip
+      arch:
+        - x64
+  artifactName: "GeeFox-Desktop-${version}-Win-${arch}.${ext}"
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: "GeeFox Desktop"
+  artifactName: "GeeFox-Desktop-Setup-${version}-${arch}.${ext}"
+
+portable:
+  artifactName: "GeeFox-Desktop-Portable-${version}-${arch}.${ext}"
+
+mac:
+  icon: build/icon.png
+  category: public.app-category.developer-tools
+  target:
+    - target: dmg
+      arch:
+        - x64
+        - arm64
+    - target: zip
+      arch:
+        - x64
+        - arm64
+  artifactName: "GeeFox-Desktop-${version}-macOS-${arch}.${ext}"
+
+linux:
+  icon: build/icon.png
+  category: Development
+  synopsis: "GeeFox Desktop Visual Playwright Crawler Workbench"
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+  artifactName: "GeeFox-Desktop-${version}-Linux-${arch}.${ext}"
