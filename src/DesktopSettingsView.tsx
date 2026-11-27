@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { InputNumber, Modal, Switch, Tabs } from "@arco-design/web-react";
-import { FolderOpen, LoaderCircle, Monitor, Moon, Save, Sun } from "lucide-react";
+import { FolderOpen, LoaderCircle, Monitor, Moon, PanelLeft, PanelTop, Save, Sun } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
 import { useWorkflowStore } from "@/store/useWorkflowStore";
@@ -14,6 +14,11 @@ const THEME_OPTIONS = [
   { value: "system", label: "跟随系统", Icon: Monitor },
   { value: "light", label: "浅色", Icon: Sun },
   { value: "dark", label: "深色", Icon: Moon },
+] as const;
+
+const MENU_POSITION_OPTIONS = [
+  { value: "left", label: "左侧", Icon: PanelLeft },
+  { value: "top", label: "顶部", Icon: PanelTop },
 ] as const;
 
 interface AgentModelSettings {
@@ -62,7 +67,7 @@ export default function DesktopSettingsView({
   const directoryBridge = window.geefoxDesktop;
   const checkingDirectory = directoryPhase === "checking";
   const gpuChanged = settings.gpuAcceleration !== general.gpuAcceleration;
-  const generalChanged = settings.theme !== general.theme || gpuChanged
+  const generalChanged = settings.theme !== general.theme || settings.menuPosition !== general.menuPosition || gpuChanged
     || settings.startupPage !== general.startupPage
     || settings.rememberMenu !== general.rememberMenu || settings.closeBehavior !== general.closeBehavior;
   const limitChanged = limit !== maxParallel;
@@ -221,7 +226,7 @@ export default function DesktopSettingsView({
   };
 
   return (
-    <section className="desktop-page-view" aria-label="设置">
+    <section className="desktop-page-view desktop-settings-view" aria-label="设置">
       <DesktopPageHeading title="设置" description="调整应用外观、启动行为、本地数据、任务并发和 Agent 模型。">
         <StudioButton className="studio-button primary-button" disabled={!canSave}
           aria-busy={saving} title={invalid} onClick={() => void save()}>
@@ -247,6 +252,22 @@ export default function DesktopSettingsView({
                           setDraft((current) => ({ ...current, theme: value }));
                           onPreviewTheme(value);
                         }}>
+                        <Icon size={13} aria-hidden="true" /><span>{label}</span>
+                      </StudioButton>
+                    ))}
+                  </div>
+                </div>
+                <div className="desktop-settings-row">
+                  <div>
+                    <strong id="desktop-settings-menu-pos-label">菜单位置</strong>
+                    <p id="desktop-settings-menu-pos-help">选择左侧或顶部悬浮导航菜单，顶部模式展开时横向显示名称。</p>
+                  </div>
+                  <div className="canvas-view-tabs desktop-settings-theme" role="group"
+                    aria-labelledby="desktop-settings-menu-pos-label" aria-describedby="desktop-settings-menu-pos-help">
+                    {MENU_POSITION_OPTIONS.map(({ value, label, Icon }) => (
+                      <StudioButton className="canvas-view-tab" key={value} aria-pressed={settings.menuPosition === value}
+                        disabled={saving}
+                        onClick={() => setDraft((current) => ({ ...current, menuPosition: value }))}>
                         <Icon size={13} aria-hidden="true" /><span>{label}</span>
                       </StudioButton>
                     ))}

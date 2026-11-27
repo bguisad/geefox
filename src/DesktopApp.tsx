@@ -725,7 +725,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
           />
         </Suspense>
       ) : (
-        <div className="workbench desktop-workbench" data-menu-expanded={menuExpanded}>
+        <div className="workbench desktop-workbench" data-menu-expanded={menuExpanded}
+          data-menu-position={generalSettings.menuPosition}>
           <header className="workbench-header">
             <div className="workbench-identity">
               <div className="workbench-brand cursor-pointer" onClick={() => setNavTab("rules")}>
@@ -926,7 +927,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         </div>}>
         <p className="break-words">确认删除「{pendingRuleDelete.name}」？已提交的任务和历史记录会保留。</p>
       </Modal>}
-      {(operationNotice || runFeedback || retryMessage) && <div className="desktop-notice-stack">
+      {(operationNotice || runFeedback || retryMessage) && <div className="desktop-notice-stack"
+        data-menu-position={inStudio ? undefined : generalSettings.menuPosition}>
         {operationNotice && <DesktopNotice feedback={operationNotice} onDismiss={() => setOperationNotice(null)} />}
         {runFeedback && <DesktopNotice feedback={runFeedback} onDismiss={() => setRunFeedback(null)} />}
         {retryMessage && <DesktopNotice feedback={{ state: "error", title: retryMessage }} />}

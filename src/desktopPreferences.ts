@@ -2,10 +2,12 @@ import { readPreference, savePreference } from "@/engine/appearance";
 
 export type DesktopPage = "rules" | "tasks" | "runtime" | "settings";
 export type DesktopTheme = "system" | "light" | "dark";
+export type DesktopMenuPosition = "left" | "top";
 export type DesktopCloseBehavior = "minimize" | "quit";
 
 export interface DesktopGeneralSettings {
   theme: DesktopTheme;
+  menuPosition: DesktopMenuPosition;
   gpuAcceleration: boolean;
   startupPage: DesktopPage | "last";
   rememberMenu: boolean;
@@ -45,6 +47,7 @@ export function readDesktopGeneralSettings(): DesktopGeneralSettings {
   const theme = saved?.theme;
   return {
     theme: theme === "light" || theme === "dark" ? theme : "system",
+    menuPosition: saved?.menuPosition === "top" ? "top" : "left",
     gpuAcceleration: saved?.gpuAcceleration !== false,
     startupPage: saved?.startupPage === "last" ? "last" : normalizeDesktopPage(saved?.startupPage),
     rememberMenu: saved?.rememberMenu === true,

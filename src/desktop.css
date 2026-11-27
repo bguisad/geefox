@@ -273,6 +273,29 @@
 }
 .desktop-page-heading h2 { color: var(--fg); font-size: 16px; font-weight: 700; line-height: 1.5; }
 .desktop-page-heading p { margin-top: 2px; color: var(--muted); font-size: var(--desktop-caption-size); line-height: 1.5; }
+.desktop-settings-view {
+  overflow: hidden;
+  padding-bottom: 0;
+}
+.desktop-settings-tabs {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.desktop-settings-tabs > .arco-tabs-header-nav {
+  flex: none;
+}
+.desktop-settings-tabs > .arco-tabs-content {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding-inline-end: 4px;
+  padding-bottom: 20px;
+}
 .desktop-settings-tabs .arco-tabs-header { margin-bottom: 16px; }
 .desktop-settings-tabs .arco-tabs-header-title { color: var(--muted); }
 .desktop-settings-tabs .arco-tabs-header-title-active { color: var(--accent-ink); }
@@ -745,12 +768,77 @@
   color: var(--danger) !important;
 }
 
+.desktop-workbench[data-menu-position="top"] .studio-workspace.desktop-shell {
+  padding-block: calc(12px + var(--desktop-island-compact) + 12px) 16px;
+  padding-inline: 20px;
+  transition: none;
+}
+.desktop-workbench[data-menu-position="top"] .desktop-floating-island {
+  inset-inline-start: 50%;
+  inset-block-start: calc(56px + 12px);
+  translate: -50% 0;
+  display: inline-flex;
+  align-items: center;
+  inline-size: max-content;
+  max-inline-size: calc(100% - 24px);
+  border-radius: 999px;
+}
+.desktop-workbench[data-menu-position="top"] .desktop-island-items {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.desktop-workbench[data-menu-position="top"] .desktop-floating-island .desktop-island-btn {
+  gap: 0;
+  flex: none;
+  border-radius: 999px;
+}
+.desktop-workbench[data-menu-position="top"] .desktop-island-label {
+  display: inline-block;
+  overflow: hidden;
+  white-space: nowrap;
+  max-inline-size: 0;
+  padding-inline-end: 0;
+  opacity: 0;
+  transform: translateX(-4px);
+  transition: max-inline-size var(--desktop-island-motion),
+    padding-inline-end var(--desktop-island-motion),
+    opacity 110ms ease,
+    transform 180ms ease;
+}
+.desktop-workbench[data-menu-position="top"][data-menu-expanded="true"] .desktop-island-label {
+  max-inline-size: 96px;
+  padding-inline-end: 13px;
+  opacity: 1;
+  transform: none;
+  transition-delay: 0ms, 0ms, 60ms, 60ms;
+}
+.desktop-workbench[data-menu-position="top"] .desktop-island-divider {
+  width: 1px;
+  height: 22px;
+  margin: 0 4px;
+  flex: none;
+}
+.desktop-notice-stack[data-menu-position="top"] {
+  top: 136px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-workbench[data-menu-position="top"] .desktop-island-label {
+    transition: none;
+  }
+}
+
 @media (max-width: 720px) {
   .desktop-workbench {
     --desktop-island-inset: 10px;
     --desktop-island-gap: 21px;
   }
-  .studio-workspace.desktop-shell {
+  .desktop-workbench:not([data-menu-position="top"]) .studio-workspace.desktop-shell {
     padding-inline: calc(var(--desktop-island-inset) + var(--desktop-island-compact) + var(--desktop-island-gap)) 10px;
+  }
+  .desktop-workbench[data-menu-position="top"] .studio-workspace.desktop-shell {
+    padding-inline: 10px;
   }
 }
