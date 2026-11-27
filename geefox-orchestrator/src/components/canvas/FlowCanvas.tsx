@@ -183,6 +183,10 @@ function registry(type: string | number): WorkflowNodeRegistry {
   };
 }
 
+const NODE_DRAG_THRESHOLD_PX = 5;
+const DRAG_CLICK_SUPPRESS_MS = 250;
+let lastNodeDragAt = 0;
+
 function WorkflowCard({ node }: WorkflowNodeProps) {
   const data = useWorkflowStore((s) => s.workflow.nodes.find((entry) => entry.id === node.id));
   const selected = useWorkflowStore((s) => s.selectedNodeId === node.id);
@@ -190,6 +194,8 @@ function WorkflowCard({ node }: WorkflowNodeProps) {
   const followed = useWorkflowStore((s) => s.nodeFocus?.automatic && s.nodeFocus.id === node.id);
   const createdAt = useWorkflowStore((s) => s.agentNodeCreatedAt[node.id]);
   const [creation, setCreation] = useState<{ time: number; elapsed: number } | null>(null);
+  const pointerDown = useRef<{ x: number; y: number } | null>(null);
+  const dragMoved = useRef(false);
   useEffect(() => {
     setCreation((current) => {
       if (!createdAt) return null;
@@ -209,7 +215,36 @@ function WorkflowCard({ node }: WorkflowNodeProps) {
         ...(isContainer ? scopeSize(data, collapsed) : {}),
         ...(creation ? { "--node-appearance-delay": `-${creation.elapsed}ms` } : {}),
       } as CSSProperties}
-      onClick={() => useWorkflowStore.getState().setSelectedNodeId(node.id)}>
+      onPointerDownCapture={(event) => {
+        // A new primary pointer gesture supersedes any completed drag timestamp so quick clicks still inspect.
+        lastNodeDragAt = 0;
+        dragMoved.current = false;
+        pointerDown.current = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
+      }}
+      onPointerMoveCapture={(event) => {
+        if (!pointerDown.current || dragMoved.current) return;
+        if (Math.hypot(event.clientX - pointerDown.current.x, event.clientY - pointerDown.current.y) >= NODE_DRAG_THRESHOLD_PX) {
+          dragMoved.current = true;
+        }
+      }}
+      onClick={(event) => {
+        const start = pointerDown.current;
+        const wasDragged = dragMoved.current
+          || (start !== null && Math.hypot(event.clientX - start.x, event.clientY - start.y) >= NODE_DRAG_THRESHOLD_PX)
+          || Date.now() - lastNodeDragAt < DRAG_CLICK_SUPPRESS_MS;
+        pointerDown.current = null;
+        dragMoved.current = false;
+        lastNodeDragAt = 0;
+        const store = useWorkflowStore.getState();
+        if (wasDragged) {
+          // Select without opening/stealing focus unless the inspector is already showing this node.
+          if (!store.inspectorOpen || store.selectedNodeId !== node.id) {
+            store.setSelectedNodeId(node.id, false);
+          }
+          return;
+        }
+        store.setSelectedNodeId(node.id);
+      }}>
       <Card node={data} selected={selected} />
     </div>
   </WorkflowNodeRenderer>;
@@ -287,9 +322,33 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
 
   useEffect(() => {
     if (!ready) return;
+    let dragOrigin: { id: string; x: number; y: number } | null = null;
+    let dragMoved = false;
     const drag = ctx.get(WorkflowDragService).onNodesDrag((event) => {
+      const primary = event.nodes[0];
+      if (event.type === "onDragStart") {
+        dragMoved = false;
+        dragOrigin = primary
+          ? { id: primary.id, x: primary.transform.position.x, y: primary.transform.position.y }
+          : null;
+        return;
+      }
+      if (event.type === "onDragging") {
+        if (dragOrigin && primary?.id === dragOrigin.id
+          && Math.hypot(primary.transform.position.x - dragOrigin.x, primary.transform.position.y - dragOrigin.y) >= NODE_DRAG_THRESHOLD_PX) {
+          dragMoved = true;
+          lastNodeDragAt = Date.now();
+        }
+        return;
+      }
       if (event.type !== "onDragEnd") return;
-      const parent = event.nodes[0]?.parent;
+      if (dragMoved || (dragOrigin && primary?.id === dragOrigin.id
+        && Math.hypot(primary.transform.position.x - dragOrigin.x, primary.transform.position.y - dragOrigin.y) >= NODE_DRAG_THRESHOLD_PX)) {
+        lastNodeDragAt = Date.now();
+      }
+      dragOrigin = null;
+      dragMoved = false;
+      const parent = primary?.parent;
       if (!parent || !NODE_SPEC_MAP[String(parent.flowNodeType)]?.isContainer
         || !event.nodes.every((node) => node.parent === parent)) return;
 
@@ -396,12 +455,20 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
     return { parentId: parent?.id ?? null, position };
   };
 
+  const allowNodeDrop = (event: DragEvent<HTMLElement>) => {
+    if (!editingLocked && event.dataTransfer.types.includes("application/geefox-node")) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+    }
+  };
+
   const dropNode = (event: DragEvent<HTMLElement>) => {
-    const id = event.dataTransfer.getData("application/geefox-node");
+    const id = event.dataTransfer.getData("application/geefox-node") || event.dataTransfer.getData("text/plain");
     if (editingLocked || !id || !ready) return;
-    event.preventDefault();
     const spec = NODE_SPEC_MAP[NODE_LIBRARY_MAP[id]?.type ?? id];
     if (!spec) return;
+    event.preventDefault();
+    event.stopPropagation();
     const { position, parentId } = nodePlacement(event, spec.isEntry);
     useWorkflowStore.getState().addNode(id, position, parentId);
   };
@@ -424,12 +491,7 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
       const selection = hit && !selected.includes(hit) ? [hit] : selected;
       setContextMenu({ ...nodePlacement(event), menu: cursor, selection });
     }}
-    onDragOver={(event) => {
-      if (!editingLocked && event.dataTransfer.types.includes("application/geefox-node")) {
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "copy";
-      }
-    }} onDrop={dropNode}
+    onDragEnter={allowNodeDrop} onDragOver={allowNodeDrop} onDrop={dropNode}
     onPointerDownCapture={(event) => {
       const target = event.target;
       contextSelection.current = event.button === 2 ? readSelection() : [];

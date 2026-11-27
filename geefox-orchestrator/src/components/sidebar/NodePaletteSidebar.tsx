@@ -299,7 +299,8 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
                             title={node.available === false ? "此封装节点缺少依赖" : unavailable ? edgeId ? "此节点需要常规输入和输出端口" : "画布已有入口节点" : node.description}
                             onDragStart={(e) => {
                               e.dataTransfer.setData("application/geefox-node", node.libraryId);
-                              e.dataTransfer.effectAllowed = "move";
+                              e.dataTransfer.setData("text/plain", node.libraryId);
+                              e.dataTransfer.effectAllowed = "copy";
                             }}
                             onClick={() => { if (!unavailable) handleQuickInsert(node); }}
                             className="library-node">
