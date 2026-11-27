@@ -19,6 +19,7 @@ import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 from uuid import uuid4
+import httpx
 from playwright.async_api import Browser, BrowserContext, Playwright, async_playwright
 
 import geefox_actuator.browser.provider as core_provider_mod
@@ -31,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 
 def runtime_connection_mode(kind: str, mode: str) -> str:
+    if kind == "cloakbrowser":
+        return "launch"
     if mode == "connect" and kind in LOCAL_BROWSER_KINDS:
         return "local-cdp"
     return mode
@@ -92,9 +95,19 @@ def _candidate_paths(kind: str) -> list[Path]:
             for name in exe_names:
                 paths.append(base / name)
             try:
-                for child in base.iterdir():
-                    if not child.is_dir():
-                        continue
+                children = sorted(
+                    (
+                        child
+                        for child in base.iterdir()
+                        if child.is_dir()
+                        and not child.name.startswith(".")
+                        and ".partial-" not in child.name
+                        and ".stale-" not in child.name
+                    ),
+                    key=lambda child: (tuple(int(part) for part in re.findall(r"\d+", child.name)), child.name),
+                    reverse=True,
+                )
+                for child in children:
                     for name in exe_names:
                         paths.extend((child / name, child / "bin" / name))
             except OSError:
@@ -168,7 +181,7 @@ class LocalBrowserExited(RuntimeError):
 async def _wait_for_local_debug_endpoint(
     port_file: Path, previous: str, process: asyncio.subprocess.Process,
 ) -> str:
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         if process.returncode is not None:
             raise LocalBrowserExited()
@@ -190,19 +203,20 @@ def _available_local_port() -> int:
 
 
 async def _wait_for_explicit_debug_endpoint(port: int, process: asyncio.subprocess.Process) -> str:
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        if process.returncode is not None:
-            raise LocalBrowserExited()
-        try:
-            _, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), 0.25)
-        except (OSError, TimeoutError):
+    deadline = time.monotonic() + 20
+    async with httpx.AsyncClient(trust_env=False, timeout=1.0) as client:
+        while time.monotonic() < deadline:
+            if process.returncode is not None:
+                raise LocalBrowserExited()
+            try:
+                resp = await client.get(f"http://127.0.0.1:{port}/json/version")
+                if resp.is_success:
+                    data = resp.json()
+                    if isinstance(data, dict) and data.get("webSocketDebuggerUrl"):
+                        return str(data["webSocketDebuggerUrl"])
+            except (httpx.HTTPError, ValueError):
+                pass
             await asyncio.sleep(0.1)
-            continue
-        writer.close()
-        with suppress(OSError):
-            await writer.wait_closed()
-        return f"http://127.0.0.1:{port}"
     raise RuntimeError("本地浏览器未开放调试接口。请检查资料目录和浏览器调试设置。")
 
 
@@ -229,7 +243,11 @@ async def _open_local_cdp(
         "--remote-debugging-address=127.0.0.1",
         f"--remote-debugging-port={port}",
         "--no-first-run",
+        "--no-default-browser-check",
     ]
+    if sys.platform == "win32":
+        # Electron-spawned Windows Chrome needs --no-sandbox (matching Playwright launch) so renderers initialize.
+        arguments.append("--no-sandbox")
     if options["headless"]:
         arguments.append("--headless=new")
     if options.get("proxy"):
@@ -244,13 +262,13 @@ async def _open_local_cdp(
             endpoint = await _wait_for_explicit_debug_endpoint(port, process)
         else:
             endpoint = await _wait_for_local_debug_endpoint(port_file, previous, process)
-        browser = await playwright.chromium.connect_over_cdp(endpoint, timeout=5000)
+        browser = await playwright.chromium.connect_over_cdp(endpoint, timeout=15000)
         if not browser.contexts or process.returncode is not None:
             raise RuntimeError("刚启动的本地浏览器没有可用会话。")
         # Match the debug server to the process we own before allowing shutdown via CDP.
         session = await browser.new_browser_cdp_session()
         try:
-            details = await asyncio.wait_for(session.send("SystemInfo.getProcessInfo"), 4)
+            details = await asyncio.wait_for(session.send("SystemInfo.getProcessInfo"), 8)
         finally:
             await session.detach()
         if not any(item["type"] == "browser" and item["id"] == process.pid for item in details["processInfo"]):
@@ -521,7 +539,7 @@ class DesktopChromiumProvider(BrowserProvider):
             self._playwright = None
         playwright = await async_playwright().start()
         try:
-            self._browser = await playwright.chromium.connect_over_cdp(self.cdp_endpoint, timeout=4000)
+            self._browser = await playwright.chromium.connect_over_cdp(self.cdp_endpoint, timeout=10000)
             if not self._browser.contexts:
                 raise RuntimeError("目标浏览器没有可用的默认上下文。")
         except Exception as exc:
@@ -610,7 +628,7 @@ def create_provider_from_profile(
         raise ValueError("本地 CDP 启动适用于本机 Chrome 和 Edge。")
     return DesktopChromiumProvider(
         mode=mode,
-        headless=bool(profile.get("headless", False)),
+        headless=bool(profile.get("headless", True)),
         channel={"local-chrome": "chrome", "local-edge": "msedge"}.get(kind),
         executable_path=executable_path,
         cdp_endpoint=str(profile.get("cdpEndpoint") or "").strip(),

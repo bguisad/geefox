@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Switch } from "@arco-design/web-react";
 import {
-  Activity, Check, CheckCircle2, CircleAlert, Clock, Copy, Download, FilePlus2, Globe, Loader2,
-  Pause, Pencil, Play, Search, Square, Trash2, Upload, XCircle,
+  Check, CheckCircle2, CircleAlert, Clock, Copy, Download, ExternalLink, FilePlus2, FolderOpen, Globe, Loader2,
+  Pause, Pencil, Play, Search, Square, Trash2, Upload, Wrench, X, XCircle,
 } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
@@ -534,30 +534,128 @@ const runtimeHeading = {
   description: "编排器、Agent 和任务默认共用此处的运行环境。发起任务时可以为本次执行另选环境。",
 };
 
+interface CloakInstallStatus {
+  state: "idle" | "running" | "completed" | "cancelled" | "error";
+  phase: string;
+  progress: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  speedBytesPerSec: number;
+  version: string | null;
+  message: string;
+  error: string | null;
+  executablePath: string | null;
+}
+
+function runtimeShortName(kind: string): string {
+  if (kind === "local-edge") return "Edge";
+  if (kind === "local-chrome") return "Chrome";
+  if (kind === "cloakbrowser") return "CloakBrowser";
+  return "浏览器";
+}
+
+function officialDownloadUrl(kind: string): string | null {
+  if (kind === "local-edge") return "https://explore.microsoft.com/edge/download";
+  if (kind === "local-chrome") return "https://www.google.com/chrome/";
+  return null;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes <= 0) return "0 B";
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatSpeed(bps: number): string {
+  if (bps <= 0) return "";
+  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(0)} KB/s`;
+  return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
 export function RuntimeEnvView({
   runtimes,
   bootstrapLive,
   onSetDefault,
   onUpdateRuntime,
   onProbeRuntime,
-  onProbeAll,
+  onRefreshBootstrap,
   onNotice,
 }: {
   runtimes: DesktopRuntimeProfile[];
   bootstrapLive: boolean;
   onSetDefault: (runtimeId: string) => Promise<void>;
   onUpdateRuntime: (runtimeId: string, patch: Partial<DesktopRuntimeProfile>) => Promise<void>;
-  onProbeRuntime: (runtimeId: string) => Promise<void>;
-  onProbeAll: () => Promise<void>;
+  onProbeRuntime: (runtimeId: string) => Promise<DesktopRuntimeProfile>;
+  onRefreshBootstrap: () => Promise<boolean>;
   onNotice: (notice: OperationNotice) => void;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [drafts, setDrafts] = useState<Record<string, Partial<DesktopRuntimeProfile>>>({});
+  const [manualConfigIds, setManualConfigIds] = useState<Record<string, boolean>>({});
+  const [cloakInstall, setCloakInstall] = useState<CloakInstallStatus | null>(null);
+  const [pickingField, setPickingField] = useState<"executable" | "profile" | null>(null);
+  const prevInstallState = useRef<CloakInstallStatus["state"] | null>(null);
   const defaultRuntime = runtimes.find((r) => r.isDefault) || runtimes[0];
   const current = (selectedId ? runtimes.find((r) => r.id === selectedId) : undefined) || defaultRuntime;
 
-  const [drafts, setDrafts] = useState<Record<string, Partial<DesktopRuntimeProfile>>>({});
+  const applyInstallSnapshot = (next: CloakInstallStatus, notifyOnFinish: boolean) => {
+    const prev = prevInstallState.current;
+    prevInstallState.current = next.state;
+    setCloakInstall(next);
+    if (next.state === "completed" && (prev === "running" || notifyOnFinish)) {
+      setManualConfigIds((previous) => {
+        if (!previous.rt_cloakbrowser) return previous;
+        const copy = { ...previous };
+        delete copy.rt_cloakbrowser;
+        return copy;
+      });
+      void onRefreshBootstrap();
+      if (notifyOnFinish) {
+        onNotice({
+          state: "success",
+          title: "CloakBrowser 安装完成",
+          detail: next.executablePath ? `已就绪：${next.executablePath}` : undefined,
+        });
+      }
+    } else if (next.state === "error" && prev === "running" && notifyOnFinish) {
+      onNotice({ state: "error", title: "CloakBrowser 安装失败", detail: next.error || undefined });
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    void onRefreshBootstrap();
+    void fetch("/api/actuator/desktop/runtimes/rt_cloakbrowser/install", { cache: "no-store" })
+      .then((resp) => (resp.ok ? resp.json() : null))
+      .then((data: CloakInstallStatus | null) => {
+        if (!active || !data) return;
+        prevInstallState.current = data.state;
+        setCloakInstall(data);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [onRefreshBootstrap]);
+
+  useEffect(() => {
+    if (cloakInstall?.state !== "running") return;
+    let active = true;
+    const poll = () => {
+      void fetch("/api/actuator/desktop/runtimes/rt_cloakbrowser/install", { cache: "no-store" })
+        .then((resp) => (resp.ok ? resp.json() : null))
+        .then((data: CloakInstallStatus | null) => {
+          if (active && data) applyInstallSnapshot(data, true);
+        })
+        .catch(() => {});
+    };
+    const timer = window.setInterval(poll, 450);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [cloakInstall?.state]);
+
   if (!current) return <section className="desktop-page-view" aria-label="运行环境配置">
     <DesktopPageHeading {...runtimeHeading} />
     <p role="status">正在等待后台服务读取浏览器运行环境。</p>
@@ -565,8 +663,9 @@ export function RuntimeEnvView({
 
   const draft = drafts[current.id] ?? {};
   const isLocalBrowser = current.kind === "local-chrome" || current.kind === "local-edge";
+  const isCloakBrowser = current.kind === "cloakbrowser";
   const savedMode = current.connectionMode ?? "launch";
-  const effectiveMode = isLocalBrowser && savedMode === "connect" ? "local-cdp" : savedMode;
+  const effectiveMode = isCloakBrowser ? "launch" : isLocalBrowser && savedMode === "connect" ? "local-cdp" : savedMode;
   const config = { ...current, connectionMode: effectiveMode, ...draft };
   const installation = bootstrapLive ? current.installation : undefined;
   const updateDraft = (patch: Partial<DesktopRuntimeProfile>) => {
@@ -600,11 +699,18 @@ export function RuntimeEnvView({
     }
   };
 
-  const handleProbe = async (id?: string) => {
+  const handleProbe = async (id: string) => {
     setProbing(true);
     try {
-      if (id) await onProbeRuntime(id);
-      else await onProbeAll();
+      const updated = await onProbeRuntime(id);
+      if (!updated.installation?.installed) {
+        setManualConfigIds((previous) => {
+          if (!previous[id]) return previous;
+          const next = { ...previous };
+          delete next[id];
+          return next;
+        });
+      }
     } catch (error) {
       onNotice({ state: "error", title: error instanceof Error ? error.message : "环境检测失败。" });
     } finally {
@@ -621,14 +727,94 @@ export function RuntimeEnvView({
     }
   };
 
+  const desktopBridge = window.geefoxDesktop;
+  const isManualConfig = Boolean(manualConfigIds[current.id]);
+  const showCloakProgress = current.kind === "cloakbrowser" && cloakInstall !== null && (
+    cloakInstall.state === "running"
+    || (cloakInstall.state === "error" && !installation?.installed && !isManualConfig)
+  );
+  const showUninstalledCard = bootstrapLive && current.kind !== "cdp"
+    && !installation?.installed && !isManualConfig;
+
+  const handleInstallBrowser = async () => {
+    const url = officialDownloadUrl(current.kind);
+    if (url) {
+      const opened = desktopBridge?.openExternalUrl
+        ? await desktopBridge.openExternalUrl(url)
+        : (window.open(url, "_blank", "noopener,noreferrer"), { ok: true as const });
+      if ("error" in opened) {
+        onNotice({ state: "error", title: `无法打开 ${runtimeShortName(current.kind)} 官方下载页`, detail: opened.error });
+        return;
+      }
+      onNotice({
+        state: "success",
+        title: `已打开 ${runtimeShortName(current.kind)} 官方下载页面`,
+        detail: "安装完成后可点击「重新检测」刷新环境状态。",
+      });
+      return;
+    }
+    if (current.kind !== "cloakbrowser") return;
+    try {
+      const resp = await fetch(`/api/actuator/desktop/runtimes/${encodeURIComponent(current.id)}/install`, {
+        method: "POST",
+      });
+      if (!resp.ok) {
+        const body = await resp.json().catch(() => null);
+        throw new Error(body?.detail || "启动 CloakBrowser 安装失败。");
+      }
+      const data: CloakInstallStatus = await resp.json();
+      setManualConfigIds((previous) => {
+        if (!previous[current.id]) return previous;
+        const copy = { ...previous };
+        delete copy[current.id];
+        return copy;
+      });
+      applyInstallSnapshot(data, true);
+    } catch (error) {
+      onNotice({ state: "error", title: error instanceof Error ? error.message : "启动 CloakBrowser 安装失败。" });
+    }
+  };
+
+  const handleCancelCloakInstall = async () => {
+    try {
+      const resp = await fetch("/api/actuator/desktop/runtimes/rt_cloakbrowser/install", { method: "DELETE" });
+      if (!resp.ok) return;
+      const data: CloakInstallStatus = await resp.json();
+      applyInstallSnapshot(data, false);
+      onNotice({ state: "stopped", title: "已取消 CloakBrowser 安装" });
+    } catch {
+      onNotice({ state: "error", title: "取消安装失败" });
+    }
+  };
+
+  const pickBrowserPath = async (field: "executable" | "profile") => {
+    const pick = field === "executable"
+      ? desktopBridge?.chooseBrowserExecutable
+      : desktopBridge?.chooseBrowserProfileDirectory;
+    if (!pick || pickingField !== null) return;
+    setPickingField(field);
+    try {
+      const currentValue = field === "executable"
+        ? (config.executablePath || installation?.executablePath || undefined)
+        : (config.userDataDir || undefined);
+      const choice = await pick(currentValue);
+      if (!choice) return;
+      if ("error" in choice) throw new Error(choice.error);
+      updateDraft(field === "executable" ? { executablePath: choice.path } : { userDataDir: choice.path });
+    } catch (error) {
+      onNotice({
+        state: "error",
+        title: field === "executable" ? "选择浏览器可执行文件失败" : "选择浏览器数据目录失败",
+        detail: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setPickingField(null);
+    }
+  };
+
   return (
     <section className="desktop-page-view" aria-label="运行环境配置">
-      <DesktopPageHeading {...runtimeHeading}>
-        <StudioButton className="studio-button new-workflow-button" disabled={probing} onClick={() => void handleProbe()}>
-          {probing ? <Loader2 size={14} className="animate-spin" /> : <Activity size={14} />}
-          <span>检测全部环境连通性</span>
-        </StudioButton>
-      </DesktopPageHeading>
+      <DesktopPageHeading {...runtimeHeading} />
 
       <div className="desktop-runtime-cards-grid">
         {runtimes.map((rt) => {
@@ -670,11 +856,19 @@ export function RuntimeEnvView({
                     <Check size={13} />
                     <span>当前默认环境</span>
                   </span>
-                ) : (
-                  <StudioButton className="studio-button !min-h-7 !px-2.5" onClick={() => void setDefault(rt.id)}>
-                    <span>设为默认</span>
-                  </StudioButton>
-                )}
+                ) : (() => {
+                  const canSetDefault = rt.kind === "cdp" || Boolean(local?.installed);
+                  return (
+                    <StudioButton
+                      className="studio-button !min-h-7 !px-2.5"
+                      disabled={!canSetDefault}
+                      title={!canSetDefault ? "请先安装或配置有效的浏览器路径" : undefined}
+                      onClick={() => void setDefault(rt.id)}
+                    >
+                      <span>设为默认</span>
+                    </StudioButton>
+                  );
+                })()}
                 <StudioButton
                   className="studio-button !border-transparent !bg-transparent !px-1 text-[var(--accent-ink)]"
                   onClick={() => setSelectedId(rt.id)}
@@ -705,70 +899,214 @@ export function RuntimeEnvView({
               </div>
             </div>
             <div className="flex items-center gap-2">
-              {!current.isDefault && (
-                <StudioButton className="studio-button" onClick={() => void setDefault(current.id)}>
-                  <span>设为默认运行环境</span>
+              {!current.isDefault && (() => {
+                const canSetCurrentDefault = current.kind === "cdp" || Boolean(installation?.installed);
+                return (
+                  <StudioButton
+                    className="studio-button"
+                    disabled={!canSetCurrentDefault}
+                    title={!canSetCurrentDefault ? "请先安装或配置有效的浏览器路径" : undefined}
+                    onClick={() => void setDefault(current.id)}
+                  >
+                    <span>设为默认运行环境</span>
+                  </StudioButton>
+                );
+              })()}
+              {!(showCloakProgress || showUninstalledCard) && (
+                <StudioButton className="studio-button primary-button" disabled={saving} onClick={() => void handleSave()}>
+                  <span>{saving ? "保存中..." : "保存配置"}</span>
                 </StudioButton>
               )}
-              <StudioButton className="studio-button primary-button" disabled={saving} onClick={() => void handleSave()}>
-                <span>{saving ? "保存中..." : "保存配置"}</span>
-              </StudioButton>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-xs">
-            <div className="space-y-1.5 md:col-span-2">
-              <label className="block font-semibold text-[var(--fg)]" htmlFor="desktop-runtime-mode">连接方式</label>
-              <StudioSelect id="desktop-runtime-mode" aria-label="连接方式" style={{ width: "100%" }}
-                value={config.connectionMode} onChange={(connectionMode) => updateDraft({ connectionMode })}>
-                <StudioSelect.Option value="launch">{isLocalBrowser ? "本地启动" : "启动本机浏览器"}</StudioSelect.Option>
-                {isLocalBrowser
-                  ? <StudioSelect.Option value="local-cdp">本地CDP连接</StudioSelect.Option>
-                  : <StudioSelect.Option value="connect">连接已打开的浏览器</StudioSelect.Option>}
-              </StudioSelect>
-              {isLocalBrowser && <p className="text-[var(--muted)]">
-                {config.connectionMode === "local-cdp"
-                  ? "Desktop 先启动浏览器，再自动连接它的本地调试端口。"
-                  : "Playwright 直接启动浏览器。"}
-              </p>}
-            </div>
-            {config.connectionMode === "connect" ? (
-              <label className="space-y-1.5 block md:col-span-2">
-                <span className="font-semibold text-[var(--fg)]">CDP 连接地址</span>
-                <input type="text" value={config.cdpEndpoint} className="desktop-field-input tabular-nums"
-                  onChange={(e) => updateDraft({ cdpEndpoint: e.target.value })} />
-                <span className="block text-[var(--muted)]">沿用目标浏览器的资料和登录状态。连接失败会显示具体原因。</span>
-              </label>
-            ) : (
-              <>
-                <label className="space-y-1.5 block md:col-span-2">
-                  <span className="font-semibold text-[var(--fg)]">浏览器可执行文件路径</span>
-                  <input type="text" value={config.executablePath} className="desktop-field-input tabular-nums"
-                    placeholder={installation?.executablePath || "输入浏览器可执行文件路径"}
-                    onChange={(e) => updateDraft({ executablePath: e.target.value })} />
-                  {installation?.configuredPathMissing && draft.executablePath === undefined && (
-                    <span className="block text-[var(--warning)]">已保存的路径失效，请修改或清空后使用自动检测。</span>
-                  )}
-                  {!installation?.installed && installation?.packageInstalled && (
-                    <span className="block text-[var(--muted)]">检测到 CloakBrowser 的 Python 包，请配置浏览器可执行文件。</span>
-                  )}
-                </label>
-                <label className="space-y-1.5 block md:col-span-2">
-                  <span className="font-semibold text-[var(--fg)]">浏览器数据目录</span>
-                  <input type="text" value={config.userDataDir} className="desktop-field-input tabular-nums"
-                    onChange={(e) => updateDraft({ userDataDir: e.target.value })} />
-                </label>
-                <div className="flex items-center gap-2">
-                  <Switch aria-label="无头运行" checked={config.headless} onChange={(headless) => updateDraft({ headless })} />
-                  <span>无头运行</span>
-                  <span className="desktop-runtime-help" role="img" tabIndex={0} aria-label="无头运行说明"
-                    data-tooltip="开启后，浏览器在后台运行，不显示窗口。Chrome 和 Edge 在无头模式下通常会返回 navigator.webdriver = true。保存配置后可重新检测。">
-                    <CircleAlert size={14} aria-hidden="true" />
-                  </span>
+          {showCloakProgress && cloakInstall ? (
+            <div className="desktop-runtime-missing-box desktop-install-panel">
+              <div className="desktop-runtime-missing-icon">
+                <BrowserLogo kind={current.logoKey} size={28} />
+              </div>
+              <div className="flex items-center justify-center gap-2">
+                <h4>
+                  {cloakInstall.state === "error" ? "CloakBrowser 安装失败" : "正在安装 CloakBrowser 浏览器环境"}
+                </h4>
+                {cloakInstall.version && (
+                  <span className="desktop-badge desktop-badge-accent tabular-nums">v{cloakInstall.version}</span>
+                )}
+              </div>
+              <p>
+                {cloakInstall.state === "error"
+                  ? (cloakInstall.error || cloakInstall.message || "安装过程出现异常，请重试或改为手动配置。")
+                  : (cloakInstall.message || "正在准备下载 CloakBrowser...")}
+              </p>
+              {cloakInstall.state !== "error" && (
+                <div className="desktop-install-progress-wrap">
+                  <div
+                    className="desktop-install-progress-track"
+                    role="progressbar"
+                    aria-label="CloakBrowser 安装进度"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={cloakInstall.progress}
+                  >
+                    <div
+                      className="desktop-install-progress-fill"
+                      style={{ width: `${Math.max(2, Math.min(100, cloakInstall.progress))}%` }}
+                    />
+                  </div>
+                  <div className="desktop-install-progress-meta tabular-nums">
+                    <span>
+                      {cloakInstall.totalBytes > 0
+                        ? `${formatBytes(cloakInstall.downloadedBytes)} / ${formatBytes(cloakInstall.totalBytes)}`
+                        : cloakInstall.downloadedBytes > 0
+                          ? `已下载 ${formatBytes(cloakInstall.downloadedBytes)}`
+                          : "准备就绪"}
+                      {cloakInstall.speedBytesPerSec > 0 ? ` · ${formatSpeed(cloakInstall.speedBytesPerSec)}` : ""}
+                    </span>
+                    <strong>{cloakInstall.progress}%</strong>
+                  </div>
                 </div>
-              </>
-            )}
-          </div>
+              )}
+              <div className="desktop-runtime-missing-actions">
+                <StudioButton
+                  className="studio-button"
+                  onClick={() => setManualConfigIds((previous) => ({ ...previous, [current.id]: true }))}
+                >
+                  <Wrench size={14} aria-hidden="true" />
+                  <span>手动配置</span>
+                </StudioButton>
+                {cloakInstall.state === "error" ? (
+                  <StudioButton className="studio-button primary-button" onClick={() => void handleInstallBrowser()}>
+                    <Download size={14} aria-hidden="true" />
+                    <span>重试安装</span>
+                  </StudioButton>
+                ) : (
+                  <StudioButton className="studio-button" onClick={() => void handleCancelCloakInstall()}>
+                    <X size={14} aria-hidden="true" />
+                    <span>取消安装</span>
+                  </StudioButton>
+                )}
+              </div>
+            </div>
+          ) : showUninstalledCard ? (
+            <div className="desktop-runtime-missing-box">
+              <div className="desktop-runtime-missing-icon">
+                <BrowserLogo kind={current.logoKey} size={28} />
+              </div>
+              <h4>未能在您的电脑上找到 {runtimeShortName(current.kind)} 浏览器环境</h4>
+              <p>
+                {installation?.configuredPathMissing && current.executablePath.trim()
+                  ? `原配置的路径已失效（${current.executablePath}），可前往安装或点击手动配置重新指定路径。`
+                  : current.kind === "cloakbrowser"
+                    ? "可自动从 CloakBrowser 官方发布源下载并配置隐身 Chromium 环境，或手动指定本机可执行文件与数据目录。"
+                    : `请前往 ${runtimeShortName(current.kind)} 官方页面下载安装，或手动配置本机可执行文件路径与数据目录。`}
+              </p>
+              <div className="desktop-runtime-missing-actions">
+                <StudioButton
+                  className="studio-button"
+                  onClick={() => setManualConfigIds((previous) => ({ ...previous, [current.id]: true }))}
+                >
+                  <Wrench size={14} aria-hidden="true" />
+                  <span>手动配置</span>
+                </StudioButton>
+                <StudioButton
+                  className="studio-button primary-button"
+                  disabled={probing}
+                  onClick={() => void handleInstallBrowser()}
+                >
+                  {current.kind === "cloakbrowser"
+                    ? <Download size={14} aria-hidden="true" />
+                    : <ExternalLink size={14} aria-hidden="true" />}
+                  <span>安装</span>
+                </StudioButton>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-xs">
+              {!isCloakBrowser && (
+                <div className="space-y-1.5 md:col-span-2">
+                  <label className="block font-semibold text-[var(--fg)]" htmlFor="desktop-runtime-mode">连接方式</label>
+                  <StudioSelect id="desktop-runtime-mode" aria-label="连接方式" style={{ width: "100%" }}
+                    value={config.connectionMode} onChange={(connectionMode) => updateDraft({ connectionMode })}>
+                    <StudioSelect.Option value="launch">{isLocalBrowser ? "本地启动" : "启动本机浏览器"}</StudioSelect.Option>
+                    {isLocalBrowser
+                      ? <StudioSelect.Option value="local-cdp">本地CDP连接</StudioSelect.Option>
+                      : <StudioSelect.Option value="connect">连接已打开的浏览器</StudioSelect.Option>}
+                  </StudioSelect>
+                  {isLocalBrowser && <p className="text-[var(--muted)]">
+                    {config.connectionMode === "local-cdp"
+                      ? "Desktop 先启动浏览器，再自动连接它的本地调试端口。"
+                      : "Playwright 直接启动浏览器。"}
+                  </p>}
+                </div>
+              )}
+              {config.connectionMode === "connect" ? (
+                <label className="space-y-1.5 block md:col-span-2">
+                  <span className="font-semibold text-[var(--fg)]">CDP 连接地址</span>
+                  <input type="text" value={config.cdpEndpoint} className="desktop-field-input tabular-nums"
+                    onChange={(e) => updateDraft({ cdpEndpoint: e.target.value })} />
+                  <span className="block text-[var(--muted)]">沿用目标浏览器的资料和登录状态。连接失败会显示具体原因。</span>
+                </label>
+              ) : (
+                <>
+                  <div className="space-y-1.5 md:col-span-2">
+                    <label className="block font-semibold text-[var(--fg)]" htmlFor="desktop-runtime-exe">浏览器可执行文件路径</label>
+                    <div className="desktop-path-field">
+                      <input id="desktop-runtime-exe" type="text" value={config.executablePath} className="desktop-field-input tabular-nums"
+                        placeholder={installation?.executablePath || "输入浏览器可执行文件路径"}
+                        onChange={(e) => updateDraft({ executablePath: e.target.value })} />
+                      {desktopBridge?.chooseBrowserExecutable && (
+                        <StudioButton
+                          className="studio-button desktop-path-picker-btn"
+                          type="button"
+                          disabled={saving || pickingField !== null}
+                          onClick={() => void pickBrowserPath("executable")}
+                        >
+                          {pickingField === "executable"
+                            ? <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                            : <FolderOpen size={14} aria-hidden="true" />}
+                          <span>选择文件</span>
+                        </StudioButton>
+                      )}
+                    </div>
+                    {installation?.configuredPathMissing && draft.executablePath === undefined && (
+                      <span className="block text-[var(--warning)]">已保存的路径失效，请修改或清空后使用自动检测。</span>
+                    )}
+                    {!installation?.installed && installation?.packageInstalled && (
+                      <span className="block text-[var(--muted)]">检测到 CloakBrowser 的 Python 包，请配置浏览器可执行文件。</span>
+                    )}
+                  </div>
+                  <div className="space-y-1.5 md:col-span-2">
+                    <label className="block font-semibold text-[var(--fg)]" htmlFor="desktop-runtime-profile-dir">浏览器数据目录</label>
+                    <div className="desktop-path-field">
+                      <input id="desktop-runtime-profile-dir" type="text" value={config.userDataDir} className="desktop-field-input tabular-nums"
+                        onChange={(e) => updateDraft({ userDataDir: e.target.value })} />
+                      {desktopBridge?.chooseBrowserProfileDirectory && (
+                        <StudioButton
+                          className="studio-button desktop-path-picker-btn"
+                          type="button"
+                          disabled={saving || pickingField !== null}
+                          onClick={() => void pickBrowserPath("profile")}
+                        >
+                          {pickingField === "profile"
+                            ? <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                            : <FolderOpen size={14} aria-hidden="true" />}
+                          <span>选择文件夹</span>
+                        </StudioButton>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Switch aria-label="无头运行" checked={config.headless} onChange={(headless) => updateDraft({ headless })} />
+                    <span>无头运行</span>
+                    <span className="desktop-runtime-help" role="img" tabIndex={0} aria-label="无头运行说明"
+                      data-tooltip="开启后，浏览器在后台运行，不显示窗口。Chrome 和 Edge 在无头模式下通常会返回 navigator.webdriver = true。保存配置后可重新检测。">
+                      <CircleAlert size={14} aria-hidden="true" />
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
           <div className="p-3 rounded-lg flex items-center justify-between gap-3 text-xs bg-[var(--surface-inset)] border border-[var(--line)]">
             <div>

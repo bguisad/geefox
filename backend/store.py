@@ -25,6 +25,11 @@ RUNTIME_NAMES = {
     "rt_local_chrome": "本地Chrome环境",
     "rt_cloakbrowser": "本地CloakBrowser环境",
 }
+RUNTIME_TAGS = {
+    "rt_local_edge": "默认推荐",
+    "rt_local_chrome": "默认推荐",
+    "rt_cloakbrowser": "指纹浏览器",
+}
 RUNTIME_DESCRIPTIONS = {
     "local-chrome": "使用本机安装的 Chrome，支持本地启动和本地 CDP 连接。",
     "local-edge": "使用本机安装的 Edge，支持本地启动和本地 CDP 连接。",
@@ -39,6 +44,19 @@ RUNTIME_FEATURES = {
 TAB_ISOLATION = "任务和调试会话各用独立浏览器上下文。新会话可读取同一资料目录已保存的登录状态。"
 DEFAULT_TASK_PARALLELISM = 3
 MAX_TASK_PARALLELISM = 8
+DEFAULT_RUNTIME_PRIORITY = (
+    ("rt_cloakbrowser", "cloakbrowser"),
+    ("rt_local_chrome", "local-chrome"),
+    ("rt_local_edge", "local-edge"),
+)
+
+
+def select_default_runtime_id(installations: dict[str, dict[str, Any]]) -> str:
+    """Choose the default runtime for fresh installs in priority: CloakBrowser > Chrome > Edge."""
+    for runtime_id, kind in DEFAULT_RUNTIME_PRIORITY:
+        if installations.get(kind, {}).get("installed"):
+            return runtime_id
+    return "rt_local_edge"
 
 
 def extract_target_domain(workflow: dict[str, Any]) -> str:
@@ -355,10 +373,11 @@ class DesktopStore:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "desktop.db"
         self._lock = threading.RLock()
-        self._init_db()
+        self._browser_installations: dict[str, dict[str, Any]] = {}
         if report_boot_stage is not None:
             report_boot_stage("browsers")
         self.refresh_browser_installations()
+        self._init_db()
 
     def refresh_browser_installations(self) -> None:
         self._browser_installations = discover_local_browsers()
@@ -388,7 +407,7 @@ class DesktopStore:
                     cdp_endpoint TEXT NOT NULL,
                     user_data_dir TEXT NOT NULL,
                     tab_isolation TEXT NOT NULL,
-                    headless INTEGER NOT NULL DEFAULT 0,
+                    headless INTEGER NOT NULL DEFAULT 1,
                     proxy_url TEXT NOT NULL DEFAULT '',
                     last_probe_json TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -445,6 +464,17 @@ class DesktopStore:
                 WHERE kind IN ('local-chrome', 'local-edge') AND connection_mode = 'connect'
                 """,
             )
+            conn.execute(
+                """
+                UPDATE runtime_profiles SET connection_mode = 'launch', last_probe_json = '{}'
+                WHERE kind = 'cloakbrowser' AND connection_mode != 'launch'
+                """,
+            )
+            for runtime_id, tag in RUNTIME_TAGS.items():
+                conn.execute(
+                    "UPDATE runtime_profiles SET tag = ? WHERE id = ? AND tag != ?",
+                    (tag, runtime_id, tag),
+                )
             count = conn.execute("SELECT COUNT(*) FROM runtime_profiles").fetchone()[0]
             if count == 0:
                 self._seed_initial_data(conn)
@@ -539,12 +569,13 @@ class DesktopStore:
         now = utc_now_iso()
         profiles_dir = self.data_dir / "profiles"
 
+        default_runtime_id = select_default_runtime_id(self._browser_installations)
         runtime_defaults = [
-            ("rt_local_edge", "local-edge", "edge", "系统自带", 0,
+            ("rt_local_edge", "local-edge", "edge", RUNTIME_TAGS["rt_local_edge"], int(default_runtime_id == "rt_local_edge"),
              "http://127.0.0.1:9223", "edge-profile"),
-            ("rt_local_chrome", "local-chrome", "chrome", "默认推荐", 1,
+            ("rt_local_chrome", "local-chrome", "chrome", RUNTIME_TAGS["rt_local_chrome"], int(default_runtime_id == "rt_local_chrome"),
              "http://127.0.0.1:9222", "chrome-profile"),
-            ("rt_cloakbrowser", "cloakbrowser", "cloak", "开源浏览器", 0,
+            ("rt_cloakbrowser", "cloakbrowser", "cloak", RUNTIME_TAGS["rt_cloakbrowser"], int(default_runtime_id == "rt_cloakbrowser"),
              "", "cloak-profile-01"),
         ]
         runtimes = [
@@ -556,7 +587,7 @@ class DesktopStore:
                 "cdp_endpoint": endpoint,
                 "user_data_dir": str(profiles_dir / profile),
                 "tab_isolation": TAB_ISOLATION,
-                "headless": 0,
+                "headless": 1,
                 "proxy_url": "",
             }
             for runtime_id, kind, logo, tag, default, endpoint, profile in runtime_defaults
@@ -654,16 +685,39 @@ class DesktopStore:
                 "cdpEndpoint": cdp, "userDataDir": udd,
             })
             provider.validate()
-            conn.execute(
-                """
-                UPDATE runtime_profiles
-                SET executable_path = ?, connection_mode = ?, cdp_endpoint = ?, user_data_dir = ?,
-                    tab_isolation = ?, headless = ?, proxy_url = ?, last_probe_json = '{}', updated_at = ?
-                WHERE id = ?
-                """,
-                (exe, mode, cdp, udd, iso, headless, proxy, utc_now_iso(), runtime_id),
+            changed = (
+                exe != cur["executable_path"]
+                or mode != cur["connection_mode"]
+                or cdp != cur["cdp_endpoint"]
+                or udd != cur["user_data_dir"]
+                or iso != cur["tab_isolation"]
+                or headless != int(bool(cur["headless"]))
+                or proxy != cur["proxy_url"]
             )
+            if changed:
+                conn.execute(
+                    """
+                    UPDATE runtime_profiles
+                    SET executable_path = ?, connection_mode = ?, cdp_endpoint = ?, user_data_dir = ?,
+                        tab_isolation = ?, headless = ?, proxy_url = ?, last_probe_json = '{}', updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (exe, mode, cdp, udd, iso, headless, proxy, utc_now_iso(), runtime_id),
+                )
+        self.refresh_browser_installations()
         return self.get_runtime(runtime_id)
+
+    def clear_stale_executable_path(self, runtime_id: str) -> None:
+        with self._lock, closing(self._connect()) as conn, conn:
+            cur = conn.execute("SELECT executable_path FROM runtime_profiles WHERE id = ?", (runtime_id,)).fetchone()
+            if not cur:
+                return
+            exe = str(cur["executable_path"] or "").strip()
+            if exe and not browser_executable_file(exe):
+                conn.execute(
+                    "UPDATE runtime_profiles SET executable_path = '', last_probe_json = '{}', updated_at = ? WHERE id = ?",
+                    (utc_now_iso(), runtime_id),
+                )
 
     async def probe_runtime(
         self, runtime_id: str, *, live_launch: bool = False, pool: DesktopBrowserPool | None = None,
@@ -697,7 +751,7 @@ class DesktopStore:
             "name": RUNTIME_NAMES.get(row["id"], row["name"]),
             "kind": row["kind"],
             "logoKey": row["logo_key"],
-            "tag": row["tag"],
+            "tag": RUNTIME_TAGS.get(row["id"], row["tag"]),
             "isDefault": bool(row["is_default"]),
             "summary": RUNTIME_DESCRIPTIONS.get(row["kind"], row["summary"]),
             "features": list(features) if features is not None else json.loads(row["features_json"]),

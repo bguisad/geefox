@@ -626,7 +626,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     setActiveRuntime((current) => current?.id === updated.id ? updated : current);
   };
 
-  const handleProbeRuntime = async (runtimeId: string) => {
+  const handleProbeRuntime = async (runtimeId: string): Promise<DesktopRuntimeProfile> => {
     const resp = await fetch(`/api/actuator/desktop/runtimes/${encodeURIComponent(runtimeId)}/probe`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -635,24 +635,11 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     await requireSuccess(resp, "检测浏览器失败");
     const updated: DesktopRuntimeProfile = await resp.json();
     setRuntimes((current) => current.map((runtime) => runtime.id === updated.id ? updated : runtime));
+    setActiveRuntime((current) => current?.id === updated.id ? updated : current);
     setOperationNotice(updated.probe.status === "error"
       ? { state: "error", title: `${updated.name}检测失败`, detail: updated.probe.error }
       : { state: "success", title: `${updated.name}检测完成。` });
-  };
-
-  const handleProbeAllRuntimes = async () => {
-    const resp = await fetch("/api/actuator/desktop/runtimes/probe-all", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ liveLaunch: true }),
-    });
-    await requireSuccess(resp, "检测浏览器失败");
-    const { runtimes: checked }: { runtimes: DesktopRuntimeProfile[] } = await resp.json();
-    setRuntimes(checked);
-    const failed = checked.filter((runtime) => runtime.probe.status === "error");
-    setOperationNotice(failed.length
-      ? { state: "error", title: `环境检测完成，${failed.length} 项未通过`, detail: failed.map(({ name }) => name).join("、") }
-      : { state: "success", title: "环境检测完成。" });
+    return updated;
   };
 
   const inStudio = navTab === "studio-edit" || navTab === "studio-readonly";
@@ -828,7 +815,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                 onSetDefault={handleSetDefaultRuntime}
                 onUpdateRuntime={handleUpdateRuntime}
                 onProbeRuntime={handleProbeRuntime}
-                onProbeAll={handleProbeAllRuntimes}
+                onRefreshBootstrap={fetchBootstrap}
                 onNotice={setOperationNotice}
               />
             )}

@@ -32,9 +32,10 @@ const themePreferencePath = path.join(app.getPath("userData"), "window-theme.txt
 const gpuAccelerationPath = path.join(app.getPath("userData"), "gpu-acceleration.txt");
 const isDev = !app.isPackaged && (process.argv.includes("--dev") || process.env.GEEFOX_DESKTOP_DEV === "1");
 const UI_DEV_URL = process.env.GEEFOX_UI_URL || "http://127.0.0.1:5174";
+const iconFileName = process.platform === "win32" ? "icon.ico" : "icon.png";
 const windowIconPath = app.isPackaged
-  ? path.join(resourcesRoot, "icon.png")
-  : path.join(__dirname, "build", "icon.png");
+  ? path.join(resourcesRoot, iconFileName)
+  : path.join(__dirname, "build", iconFileName);
 
 app.setAppUserModelId("com.geefox.desktop");
 
@@ -976,6 +977,60 @@ function setupWindowIpc() {
       fs.writeFileSync(gpuAccelerationPath, enabled ? "true" : "false", "utf8");
     } catch (error) {
       console.error("Could not persist the GPU acceleration preference:", error.message);
+    }
+  });
+  const resolveExistingDialogPath = (rawPath) => {
+    if (typeof rawPath !== "string" || !rawPath.trim()) return undefined;
+    const resolved = path.resolve(rawPath.trim());
+    if (fs.existsSync(resolved)) return resolved;
+    const parent = path.dirname(resolved);
+    return parent && fs.existsSync(parent) ? parent : undefined;
+  };
+  ipcMain.handle("geefox:choose-browser-executable", async (event, defaultPath) => {
+    if (!isDesktopMainFrame(event) || !mainWindow || mainWindow.isDestroyed()) {
+      return { error: "当前无法选择浏览器可执行文件。" };
+    }
+    try {
+      const choice = await dialog.showOpenDialog(mainWindow, {
+        title: "选择浏览器可执行文件",
+        defaultPath: resolveExistingDialogPath(defaultPath),
+        properties: ["openFile"],
+        filters: process.platform === "win32"
+          ? [{ name: "可执行文件", extensions: ["exe"] }, { name: "所有文件", extensions: ["*"] }]
+          : undefined,
+      });
+      if (choice.canceled || !choice.filePaths[0]) return null;
+      return { path: choice.filePaths[0] };
+    } catch (error) {
+      return { error: error.message };
+    }
+  });
+  ipcMain.handle("geefox:choose-browser-profile-dir", async (event, defaultPath) => {
+    if (!isDesktopMainFrame(event) || !mainWindow || mainWindow.isDestroyed()) {
+      return { error: "当前无法选择浏览器数据目录。" };
+    }
+    try {
+      const choice = await dialog.showOpenDialog(mainWindow, {
+        title: "选择浏览器数据目录",
+        defaultPath: resolveExistingDialogPath(defaultPath),
+        properties: ["openDirectory", "createDirectory"],
+      });
+      if (choice.canceled || !choice.filePaths[0]) return null;
+      return { path: choice.filePaths[0] };
+    } catch (error) {
+      return { error: error.message };
+    }
+  });
+  ipcMain.handle("geefox:open-external-url", async (event, rawUrl) => {
+    if (!isDesktopMainFrame(event)) return { error: "无权打开外部链接。" };
+    try {
+      if (typeof rawUrl !== "string") throw new Error("无效的下载链接。");
+      const url = new URL(rawUrl);
+      if (url.protocol !== "https:") throw new Error("仅允许打开 HTTPS 官方链接。");
+      await shell.openExternal(url.href);
+      return { ok: true };
+    } catch (error) {
+      return { error: error.message };
     }
   });
   ipcMain.handle("geefox:choose-data-directory", async (event) => {

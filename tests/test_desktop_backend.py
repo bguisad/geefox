@@ -28,8 +28,8 @@ from fastapi.testclient import TestClient
 from backend.runtime_providers import DesktopChromiumProvider, create_provider_from_profile, discover_local_browsers, probe_browser_profile
 from backend.server import create_desktop_app
 from backend.sidecar_ports import bind_sidecar_socket, read_sidecar_port, write_sidecar_status
-from backend.store import DesktopStore, _legacy_seed_workflows
-from backend import agent_server, runtime_providers, windows_sidecars
+from backend.store import DesktopStore, _legacy_seed_workflows, select_default_runtime_id
+from backend import agent_server, cloakbrowser_installer, runtime_providers, windows_sidecars
 from geefox_actuator.browser.session import BrowserSession
 from geefox_actuator.engine.kernel import ActuatorRunner
 from geefox_actuator.models.events import WorkflowRunResult
@@ -70,11 +70,12 @@ def test_desktop_providers_and_api(tmp_path: Path) -> None:
         assert data["tasks"] == []
         assert all(rule["lastRunStatus"] == "idle" for rule in data["rules"])
         assert [r["name"] for r in data["runtimes"]] == ["本地Edge环境", "本地Chrome环境", "本地CloakBrowser环境"]
+        assert [r["tag"] for r in data["runtimes"]] == ["默认推荐", "默认推荐", "指纹浏览器"]
         assert [r["features"] for r in data["runtimes"]] == [
             ["本地启动", "CDP连接"], ["本地启动", "CDP连接"], ["本地启动", "CDP连接", "随机指纹"],
         ]
         assert data["runtimes"][2]["summary"] == "CloakBrowser 是一款开源的指纹浏览器，可以随机/自定义指纹，适用于反爬对抗。"
-        assert data["activeRuntime"]["id"] == "rt_local_chrome"
+        assert data["activeRuntime"]["id"] == select_default_runtime_id(discover_local_browsers())
 
         # Switch default runtime
         sw = client.post("/api/actuator/desktop/runtimes/rt_cloakbrowser/default")
@@ -298,7 +299,7 @@ def test_queue_resume_does_not_restart_interrupted_work(tmp_path: Path, monkeypa
     with TestClient(app) as client:
         client.put("/desktop/tasks/settings", json={"maxParallel": 1}).raise_for_status()
         first = client.post("/desktop/tasks/run", json={"ruleId": rule["id"], "inputs": {"index": 1}}).json()
-        second = client.post("/desktop/tasks/run", json={"ruleId": rule["id"], "inputs": {"index": 2}, "headless": True}).json()
+        second = client.post("/desktop/tasks/run", json={"ruleId": rule["id"], "inputs": {"index": 2}, "headless": False}).json()
         wait_until(lambda: len(launches) == 1)
         assert client.get(f"/desktop/tasks/{second['runId']}").json()["status"] == "queued"
         with pytest.raises(RuntimeError, match="另一 GeeFox Desktop"):
@@ -312,7 +313,7 @@ def test_queue_resume_does_not_restart_interrupted_work(tmp_path: Path, monkeypa
     with TestClient(create_desktop_app(data_dir=tmp_path)) as client:
         wait_until(lambda: client.get(f"/desktop/tasks/{second['runId']}").json()["status"] == "completed")
         assert client.get("/desktop/tasks").json()["maxParallel"] == 1
-    assert launches == [(1, False), (2, True)]
+    assert launches == [(1, True), (2, False)]
 
 
 def test_task_controls_pause_at_a_step_and_delete_finished_history(tmp_path, monkeypatch) -> None:
@@ -414,8 +415,11 @@ def test_saved_minimal_workflow_has_layout_defaults_for_the_workbench(tmp_path: 
         assert saved["nodes"][0]["position"] == {"x": 0.0, "y": 0.0}
 
 
-def test_configuration_changes_preserve_agent_session(tmp_path) -> None:
-    app = create_desktop_app(data_dir=tmp_path)
+def test_configuration_changes_preserve_agent_session(tmp_path, monkeypatch) -> None:
+    edge = tmp_path / "msedge.exe"
+    edge.touch()
+    monkeypatch.setattr(runtime_providers, "_candidate_paths", {"local-edge": [edge], "local-chrome": [], "cloakbrowser": []}.__getitem__)
+    app = create_desktop_app(data_dir=tmp_path / "data")
     hub = app.state.hub
     close = AsyncMock()
 
@@ -449,6 +453,11 @@ def test_editor_run_reuses_the_session_only_while_runtime_is_current(tmp_path, m
     monkeypatch.setattr(ActuatorRunner, "run", run)
     app = create_desktop_app(data_dir=tmp_path)
     hub = app.state.hub
+    initial_channel = {
+        "rt_cloakbrowser": None,
+        "rt_local_chrome": "chrome",
+        "rt_local_edge": "msedge",
+    }[app.state.desktop_store.get_runtime()["id"]]
     with TestClient(app) as client:
         rule = client.get("/desktop/rules").json()["rules"][0]
         payload = {"workflow": rule["workflow"], "sessionId": "editor-fixture", "captureStepInputs": True}
@@ -461,23 +470,23 @@ def test_editor_run_reuses_the_session_only_while_runtime_is_current(tmp_path, m
         previous = hub.sessions["editor-fixture"]
         editor_run()
         assert hub.sessions["editor-fixture"] is previous
-        assert seen[-1] == ("chrome", False, False)
+        assert seen[-1] == (initial_channel, True, True)
 
-        client.put("/desktop/runtimes/rt_local_edge", json={"headless": True, "connectionMode": "launch"}).raise_for_status()
+        client.put("/desktop/runtimes/rt_local_edge", json={"headless": False, "connectionMode": "launch"}).raise_for_status()
         client.post("/desktop/runtimes/rt_local_edge/default").raise_for_status()
         assert hub.sessions["editor-fixture"] is previous
         # Non-editor callers can finish using their existing browser session.
         assert client.post("/api/actuator/runs", json=payload).json()["status"] == "completed"
-        assert seen[-1][0] == "chrome"
+        assert seen[-1][0] == initial_channel
 
         editor_run()
         current = hub.sessions["editor-fixture"]
         assert current is not previous and current.execution_lock is previous.execution_lock
-        assert seen[-1] == ("msedge", True, True)
+        assert seen[-1] == ("msedge", False, False)
         current.provider._context_closed = True
         editor_run()
         assert hub.sessions["editor-fixture"] is not current
-        assert seen[-1] == ("msedge", True, True)
+        assert seen[-1] == ("msedge", False, False)
 
 
 def test_sidecar_reports_an_available_port_when_the_preferred_port_is_busy(tmp_path: Path) -> None:
@@ -651,3 +660,443 @@ def test_desktop_agent_lists_and_tests_models_with_draft_settings(monkeypatch) -
     assert response.status_code == 200
     assert response.json()["firstTokenMs"] >= 0
     assert calls == ["/v1/models", "/v1/chat/completions"]
+
+
+def test_initial_default_runtime_priority(tmp_path: Path, monkeypatch) -> None:
+    cloak = tmp_path / "cloak" / "chrome.exe"
+    chrome = tmp_path / "chrome" / "chrome.exe"
+    edge = tmp_path / "edge" / "msedge.exe"
+    for p in (cloak, chrome, edge):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.touch()
+
+    cases = [
+        ("all", {"cloakbrowser": [cloak], "local-chrome": [chrome], "local-edge": [edge]}, "rt_cloakbrowser"),
+        ("chrome_edge", {"cloakbrowser": [], "local-chrome": [chrome], "local-edge": [edge]}, "rt_local_chrome"),
+        ("edge_only", {"cloakbrowser": [], "local-chrome": [], "local-edge": [edge]}, "rt_local_edge"),
+        ("none", {"cloakbrowser": [], "local-chrome": [], "local-edge": []}, "rt_local_edge"),
+    ]
+    for name, table, expected in cases:
+        monkeypatch.setattr(runtime_providers, "_candidate_paths", table.__getitem__)
+        store = DesktopStore(tmp_path / f"db_{name}")
+        assert store.get_runtime()["id"] == expected
+
+    # Verify cloakbrowser subdirectories skip staging dirs and prefer newer versions
+    monkeypatch.undo()
+    cache = tmp_path / "cloak_cache"
+    (cache / "chromium-146.0.7680.177.5").mkdir(parents=True)
+    older = cache / "chromium-146.0.7680.177.5" / "chrome.exe"
+    older.touch()
+    (cache / "chromium-146.0.7680.177.10").mkdir(parents=True)
+    newer = cache / "chromium-146.0.7680.177.10" / "chrome.exe"
+    newer.touch()
+    partial = cache / "chromium-999.0.0.0.partial-abc"
+    partial.mkdir(parents=True)
+    (partial / "chrome.exe").touch()
+    monkeypatch.setenv("CLOAKBROWSER_CACHE_DIR", str(cache))
+    detected = runtime_providers.detect_executable_path("cloakbrowser")
+    assert detected == str(newer)
+
+
+def test_cloakbrowser_installer_flow(tmp_path: Path, monkeypatch) -> None:
+    import hashlib
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import io
+    import tarfile
+    from threading import Thread
+    import zipfile
+
+    _, archive_name, rel_binary = cloakbrowser_installer.get_platform_spec()
+    payload_buf = io.BytesIO()
+    raw_payload = os.urandom(128 * 1024)
+    if archive_name.endswith(".zip"):
+        with zipfile.ZipFile(payload_buf, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr(f"cloakbrowser-dist/{rel_binary}", raw_payload)
+    else:
+        with tarfile.open(fileobj=payload_buf, mode="w:gz") as tf:
+            info = tarfile.TarInfo(f"cloakbrowser-dist/{rel_binary}")
+            info.size = len(raw_payload)
+            tf.addfile(info, io.BytesIO(raw_payload))
+    archive_bytes = payload_buf.getvalue()
+    valid_sha = hashlib.sha256(archive_bytes).hexdigest()
+    slow_gate = Event()
+    mode = {"sums": "valid", "slow": False}
+
+    class MockReleaseHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            host = f"http://127.0.0.1:{self.server.server_port}"
+            if self.path == "/releases":
+                body = json.dumps([{
+                    "tag_name": "chromium-v146.0.7680.177.5",
+                    "draft": False,
+                    "assets": [
+                        {"name": archive_name, "browser_download_url": f"{host}/{archive_name}"},
+                        {"name": "SHA256SUMS", "browser_download_url": f"{host}/SHA256SUMS"},
+                    ],
+                }]).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/SHA256SUMS":
+                digest = valid_sha if mode["sums"] == "valid" else ("0" * 64)
+                body = f"version=146.0.7680.177.5\n{digest}  {archive_name}\n".encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == f"/{archive_name}":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(archive_bytes)))
+                self.end_headers()
+                if mode["slow"]:
+                    half = max(1, len(archive_bytes) // 2)
+                    self.wfile.write(archive_bytes[:half])
+                    self.wfile.flush()
+                    slow_gate.wait(timeout=3.0)
+                    try:
+                        self.wfile.write(archive_bytes[half:])
+                        self.wfile.flush()
+                    except OSError:
+                        pass
+                else:
+                    self.wfile.write(archive_bytes)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), MockReleaseHandler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        cache_dir = tmp_path / "cloak_cache"
+        monkeypatch.setenv("CLOAKBROWSER_CACHE_DIR", str(cache_dir))
+        monkeypatch.setenv("GEEFOX_CLOAKBROWSER_RELEASES_API", f"http://127.0.0.1:{server.server_port}/releases")
+        monkeypatch.delenv("GEEFOX_CLOAKBROWSER_PATH", raising=False)
+        monkeypatch.delenv("CLOAKBROWSER_BINARY_PATH", raising=False)
+
+        app = create_desktop_app(data_dir=tmp_path / "data", dist_dir=tmp_path / "dist-web")
+        with TestClient(app) as client:
+            assert client.post("/desktop/runtimes/rt_local_chrome/install").status_code == 400
+            assert client.get("/desktop/runtimes/rt_cloakbrowser/install").json()["state"] == "idle"
+
+            # 1) Bad checksum fails cleanly and keeps cache clean
+            mode["sums"] = "bad"
+            assert client.post("/desktop/runtimes/rt_cloakbrowser/install").status_code == 200
+            wait_until(lambda: client.get("/desktop/runtimes/rt_cloakbrowser/install").json()["state"] != "running", timeout=10)
+            failed = client.get("/desktop/runtimes/rt_cloakbrowser/install").json()
+            assert failed["state"] == "error"
+            assert "校验失败" in (failed["error"] or "")
+            assert not (cache_dir / "chromium-146.0.7680.177.5" / rel_binary).exists()
+
+            # 2) Cancellation cleans up staging/temp files
+            mode["sums"] = "valid"
+            mode["slow"] = True
+            slow_gate.clear()
+            assert client.post("/desktop/runtimes/rt_cloakbrowser/install").status_code == 200
+            wait_until(lambda: client.get("/desktop/runtimes/rt_cloakbrowser/install").json()["downloadedBytes"] > 0, timeout=5)
+            assert client.delete("/desktop/runtimes/rt_cloakbrowser/install").status_code == 200
+            slow_gate.set()
+            wait_until(lambda: client.get("/desktop/runtimes/rt_cloakbrowser/install").json()["state"] != "running", timeout=5)
+            cancelled = client.get("/desktop/runtimes/rt_cloakbrowser/install").json()
+            assert cancelled["state"] == "cancelled"
+            assert not any(p.name.startswith("cloakbrowser-") for p in cache_dir.glob("*"))
+
+            # 3) Full successful download -> SHA-256 verify -> extract -> bootstrap installed=True
+            mode["slow"] = False
+            assert client.post("/desktop/runtimes/rt_cloakbrowser/install").status_code == 200
+            wait_until(lambda: client.get("/desktop/runtimes/rt_cloakbrowser/install").json()["state"] != "running", timeout=10)
+            done = client.get("/desktop/runtimes/rt_cloakbrowser/install").json()
+            assert done["state"] == "completed"
+            assert done["progress"] == 100
+            expected_bin = cache_dir / "chromium-146.0.7680.177.5" / rel_binary
+            assert expected_bin.is_file()
+            assert done["executablePath"] == str(expected_bin)
+
+            runtimes = client.get("/desktop/bootstrap").json()["runtimes"]
+            cloak_rt = next(r for r in runtimes if r["id"] == "rt_cloakbrowser")
+            assert cloak_rt["installation"]["installed"] is True
+            assert cloak_rt["installation"]["executablePath"] == str(expected_bin)
+    finally:
+        slow_gate.set()
+        server.shutdown()
+        server.server_close()
+
+
+def test_runtime_default_headless_and_unchanged_save_preserves_probe(tmp_path: Path, monkeypatch) -> None:
+    chrome = tmp_path / "chrome.exe"
+    chrome.touch()
+    missing_edge = tmp_path / "missing" / "msedge.exe"
+    paths = {"local-chrome": [chrome], "local-edge": [missing_edge], "cloakbrowser": []}
+    monkeypatch.setattr(runtime_providers, "_candidate_paths", paths.__getitem__)
+
+    app = create_desktop_app(data_dir=tmp_path / "data", dist_dir=tmp_path / "dist-web")
+    store = app.state.desktop_store
+    with TestClient(app) as client:
+        boot = client.get("/desktop/bootstrap").json()
+        assert all(rt["headless"] is True for rt in boot["runtimes"])
+
+        probe_payload = {
+            "status": "online",
+            "mode": "launch",
+            "checkedAt": "2026-11-27T07:00:00+00:00",
+            "kernelVersion": "Chrome 135.0.0.0",
+        }
+        with sqlite3.connect(store.db_path) as conn:
+            conn.execute(
+                "UPDATE runtime_profiles SET last_probe_json = ? WHERE id = 'rt_local_chrome'",
+                (json.dumps(probe_payload),),
+            )
+            conn.execute(
+                "UPDATE runtime_profiles SET executable_path = ? WHERE id = 'rt_local_edge'",
+                (str(missing_edge),),
+            )
+
+        # Unchanged empty save and identical-value save must preserve probe report
+        empty_save = client.put("/desktop/runtimes/rt_local_chrome", json={})
+        assert empty_save.status_code == 200
+        assert empty_save.json()["probe"] == probe_payload
+
+        rt = empty_save.json()
+        same_save = client.put("/desktop/runtimes/rt_local_chrome", json={
+            "executablePath": rt["executablePath"],
+            "connectionMode": rt["connectionMode"],
+            "cdpEndpoint": rt["cdpEndpoint"],
+            "userDataDir": rt["userDataDir"],
+            "tabIsolation": rt["tabIsolation"],
+            "headless": rt["headless"],
+            "proxyUrl": rt["proxyUrl"],
+        })
+        assert same_save.status_code == 200
+        assert same_save.json()["probe"] == probe_payload
+
+        # Changing a field resets probe report
+        changed_save = client.put("/desktop/runtimes/rt_local_chrome", json={"headless": False})
+        assert changed_save.status_code == 200
+        assert changed_save.json()["headless"] is False
+        assert changed_save.json()["probe"] == {}
+
+        # Uninstalled Edge with stale saved executable path reports uninstalled + configuredPathMissing
+        refreshed = client.get("/desktop/bootstrap").json()["runtimes"]
+        edge_rt = next(item for item in refreshed if item["id"] == "rt_local_edge")
+        assert edge_rt["installation"]["installed"] is False
+        assert edge_rt["installation"]["configuredPathMissing"] is True
+
+        # CloakBrowser always enforces launch connection mode (both via API save and legacy DB normalization)
+        cloak_exe = tmp_path / "cloak.exe"
+        cloak_exe.touch()
+        cloak_put = client.put(
+            "/desktop/runtimes/rt_cloakbrowser",
+            json={"connectionMode": "connect", "executablePath": str(cloak_exe)},
+        )
+        assert cloak_put.status_code == 200
+        assert cloak_put.json()["connectionMode"] == "launch"
+
+    with sqlite3.connect(store.db_path) as conn:
+        conn.execute("UPDATE runtime_profiles SET connection_mode = 'connect', tag = '系统自带' WHERE id = 'rt_cloakbrowser'")
+    reopened = DesktopStore(tmp_path / "data")
+    cloak_after = reopened.get_runtime("rt_cloakbrowser")
+    assert cloak_after["connectionMode"] == "launch"
+    assert cloak_after["tag"] == "指纹浏览器"
+
+
+def test_cloakbrowser_macos_linux_resolution_and_safe_tar_symlinks(tmp_path: Path, monkeypatch) -> None:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import io
+    import tarfile
+    from threading import Thread
+
+    installer = cloakbrowser_installer.CloakBrowserInstaller()
+
+    good_tar = tmp_path / "good-darwin.tar.gz"
+    with tarfile.open(good_tar, "w:gz") as tf:
+        d = tarfile.TarInfo("cloakbrowser-darwin-arm64/Chromium.app/Contents/Frameworks/Versions/145")
+        d.type = tarfile.DIRTYPE
+        d.mode = 0o755
+        tf.addfile(d)
+
+        core_bytes = b"core-framework"
+        cf = tarfile.TarInfo("cloakbrowser-darwin-arm64/Chromium.app/Contents/Frameworks/Versions/145/Core")
+        cf.size = len(core_bytes)
+        tf.addfile(cf, io.BytesIO(core_bytes))
+
+        bin_bytes = b"chromium-macho"
+        bf = tarfile.TarInfo("cloakbrowser-darwin-arm64/Chromium.app/Contents/MacOS/Chromium")
+        bf.size = len(bin_bytes)
+        bf.mode = 0o755
+        tf.addfile(bf, io.BytesIO(bin_bytes))
+
+        sym = tarfile.TarInfo("cloakbrowser-darwin-arm64/Chromium.app/Contents/Frameworks/Versions/Current")
+        sym.type = tarfile.SYMTYPE
+        sym.linkname = "145"
+        tf.addfile(sym)
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    installer._extract_tar(good_tar, staging, Event())
+    cloakbrowser_installer._flatten_single_subdir(staging)
+    assert (staging / "Chromium.app/Contents/MacOS/Chromium").is_file()
+    current_link = staging / "Chromium.app/Contents/Frameworks/Versions/Current"
+    assert current_link.is_symlink()
+    assert (current_link / "Core").read_bytes() == b"core-framework"
+
+    bad_tar = tmp_path / "bad-escape.tar.gz"
+    with tarfile.open(bad_tar, "w:gz") as tf:
+        bad_sym = tarfile.TarInfo("cloakbrowser-darwin-arm64/escape")
+        bad_sym.type = tarfile.SYMTYPE
+        bad_sym.linkname = "../../../outside"
+        tf.addfile(bad_sym)
+
+    bad_staging = tmp_path / "bad_staging"
+    bad_staging.mkdir()
+    with pytest.raises(RuntimeError, match="越界链接"):
+        installer._extract_tar(bad_tar, bad_staging, Event())
+
+    releases_payload = [
+        {"tag_name": f"chromium-v150.0.0.{i}-pro", "draft": False, "assets": [{"name": "SHA256SUMS", "browser_download_url": "https://example/sums"}]}
+        for i in range(35)
+    ] + [
+        {
+            "tag_name": "chromium-v146.0.7680.177.5",
+            "draft": False,
+            "assets": [
+                {"name": "cloakbrowser-linux-x64.tar.gz", "browser_download_url": "https://dl.example/linux-x64.tar.gz"},
+                {"name": "cloakbrowser-linux-arm64.tar.gz", "browser_download_url": "https://dl.example/linux-arm64.tar.gz"},
+            ],
+        },
+        {
+            "tag_name": "chromium-v145.0.7632.109.2",
+            "draft": False,
+            "assets": [
+                {"name": "cloakbrowser-darwin-arm64.tar.gz", "browser_download_url": "https://dl.example/darwin-arm64.tar.gz"},
+                {"name": "cloakbrowser-darwin-x64.tar.gz", "browser_download_url": "https://dl.example/darwin-x64.tar.gz"},
+            ],
+        },
+    ]
+
+    class ReleasesHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            body = json.dumps(releases_payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), ReleasesHandler)
+    Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("GEEFOX_CLOAKBROWSER_RELEASES_API", f"http://127.0.0.1:{srv.server_port}/releases")
+        ver_da, url_da, _ = cloakbrowser_installer._resolve_release("darwin-arm64", "cloakbrowser-darwin-arm64.tar.gz")
+        ver_dx, url_dx, _ = cloakbrowser_installer._resolve_release("darwin-x64", "cloakbrowser-darwin-x64.tar.gz")
+        ver_lx, url_lx, _ = cloakbrowser_installer._resolve_release("linux-x64", "cloakbrowser-linux-x64.tar.gz")
+        ver_la, url_la, _ = cloakbrowser_installer._resolve_release("linux-arm64", "cloakbrowser-linux-arm64.tar.gz")
+        assert (ver_da, url_da) == ("145.0.7632.109.2", "https://dl.example/darwin-arm64.tar.gz")
+        assert (ver_dx, url_dx) == ("145.0.7632.109.2", "https://dl.example/darwin-x64.tar.gz")
+        assert (ver_lx, url_lx) == ("146.0.7680.177.5", "https://dl.example/linux-x64.tar.gz")
+        assert (ver_la, url_la) == ("146.0.7680.177.5", "https://dl.example/linux-arm64.tar.gz")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_local_cdp_windows_no_sandbox_and_direct_ws_endpoint(tmp_path: Path, monkeypatch) -> None:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    expected_ws = "ws://127.0.0.1:54321/devtools/browser/test-id"
+
+    class VersionHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            assert self.path == "/json/version"
+            body = json.dumps({"webSocketDebuggerUrl": expected_ws}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), VersionHandler)
+    Thread(target=srv.serve_forever, daemon=True).start()
+    captured: dict[str, object] = {}
+
+    class FakeProc:
+        pid = 43210
+        returncode = None
+
+        def terminate(self):
+            self.returncode = 0
+
+        def kill(self):
+            self.returncode = -9
+
+        async def wait(self):
+            self.returncode = 0
+            return 0
+
+    class FakeSession:
+        async def send(self, method: str):
+            assert method == "SystemInfo.getProcessInfo"
+            return {"processInfo": [{"type": "browser", "id": 43210}]}
+
+        async def detach(self):
+            return None
+
+    class FakeBrowser:
+        contexts = [object()]
+
+        async def new_browser_cdp_session(self):
+            return FakeSession()
+
+    class FakeChromium:
+        async def connect_over_cdp(self, endpoint: str, *, timeout: int):
+            captured["endpoint"] = endpoint
+            captured["timeout"] = timeout
+            return FakeBrowser()
+
+    async def fake_spawn(exe, *args, **kwargs):
+        captured["exe"] = exe
+        captured["args"] = list(args)
+        return FakeProc()
+
+    monkeypatch.setattr(runtime_providers.sys, "platform", "win32")
+    monkeypatch.setattr(runtime_providers.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(runtime_providers, "_available_local_port", lambda: srv.server_port)
+    monkeypatch.setattr(runtime_providers.asyncio, "create_subprocess_exec", fake_spawn)
+
+    fake_pw = SimpleNamespace(chromium=FakeChromium())
+    try:
+        browser, proc = asyncio.run(
+            runtime_providers._open_local_cdp(
+                fake_pw,
+                tmp_path,
+                {"executable_path": "chrome.exe", "headless": True},
+                explicit_port=True,
+            )
+        )
+        assert browser.contexts
+        assert proc.pid == 43210
+        assert captured["endpoint"] == expected_ws
+        assert captured["timeout"] == 15000
+        args = captured["args"]
+        assert "--no-sandbox" in args
+        assert "--no-first-run" in args
+        assert "--no-default-browser-check" in args
+        assert "--headless=new" in args
+    finally:
+        srv.shutdown()
+        srv.server_close()

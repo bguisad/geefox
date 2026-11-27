@@ -41,6 +41,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 import uvicorn
 
+from backend.cloakbrowser_installer import CloakBrowserInstaller
 from backend.runtime_providers import DesktopBrowserPool, DesktopChromiumProvider, bind_desktop_runtime_hook, create_provider_from_profile
 from backend.sidecar_ports import bind_sidecar_socket, read_sidecar_port, write_sidecar_status
 from backend.store import DesktopStore, MAX_TASK_PARALLELISM
@@ -250,9 +251,13 @@ async def execute_desktop_task(
 
 
 def create_desktop_router(
-    store: DesktopStore, queue: DesktopTaskQueue, browsers: DesktopBrowserPool,
+    store: DesktopStore,
+    queue: DesktopTaskQueue,
+    browsers: DesktopBrowserPool,
+    cloak_installer: CloakBrowserInstaller | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/desktop", tags=["desktop"])
+    installer = cloak_installer if cloak_installer is not None else CloakBrowserInstaller()
 
     @router.get("/health")
     async def desktop_health(request: Request) -> dict[str, str]:
@@ -267,6 +272,7 @@ def create_desktop_router(
 
     @router.get("/bootstrap")
     async def desktop_bootstrap() -> dict[str, Any]:
+        await asyncio.to_thread(store.refresh_browser_installations)
         runtimes = store.list_runtimes()
         task_page = store.task_page()
         active_rt = next((r for r in runtimes if r["isDefault"]), runtimes[0] if runtimes else None)
@@ -409,6 +415,7 @@ def create_desktop_router(
 
     @router.get("/runtimes")
     async def list_runtimes() -> dict[str, Any]:
+        await asyncio.to_thread(store.refresh_browser_installations)
         return {"runtimes": store.list_runtimes()}
 
     @router.put("/runtimes/{runtime_id}")
@@ -446,6 +453,29 @@ def create_desktop_router(
         await asyncio.gather(*(store.probe_runtime(rt["id"], live_launch=live_launch, pool=browsers) for rt in runtimes))
         return {"runtimes": store.list_runtimes()}
 
+    def _require_cloak_runtime(runtime_id: str) -> None:
+        if runtime_id != "rt_cloakbrowser":
+            raise HTTPException(status_code=400, detail="仅 CloakBrowser 支持自动安装。")
+
+    def _on_cloak_installed(_executable_path: str) -> None:
+        store.clear_stale_executable_path("rt_cloakbrowser")
+        store.refresh_browser_installations()
+
+    @router.get("/runtimes/{runtime_id}/install")
+    async def get_runtime_install_status(runtime_id: str) -> dict[str, Any]:
+        _require_cloak_runtime(runtime_id)
+        return installer.snapshot()
+
+    @router.post("/runtimes/{runtime_id}/install")
+    async def start_runtime_install(runtime_id: str) -> dict[str, Any]:
+        _require_cloak_runtime(runtime_id)
+        return installer.start(on_complete=_on_cloak_installed)
+
+    @router.delete("/runtimes/{runtime_id}/install")
+    async def cancel_runtime_install(runtime_id: str) -> dict[str, Any]:
+        _require_cloak_runtime(runtime_id)
+        return installer.cancel()
+
     @router.post("/shutdown")
     async def shutdown_desktop_backend(request: Request) -> dict[str, Any]:
         token = os.environ.get("GEEFOX_DESKTOP_SHUTDOWN_TOKEN", "")
@@ -480,6 +510,7 @@ def create_desktop_app(
     if report_boot_stage is not None:
         report_boot_stage("actuator")
     browsers = DesktopBrowserPool()
+    cloak_installer = CloakBrowserInstaller()
 
     core_app = create_actuator_app(artifact_dir=str(resolved_data / "artifacts"))
     hub: SessionHub = core_app.state.hub
@@ -498,10 +529,11 @@ def create_desktop_app(
                 try:
                     yield
                 finally:
+                    cloak_installer.cancel()
                     await queue.close()
 
     core_app.router.lifespan_context = desktop_lifespan
-    desktop_router = create_desktop_router(store=store, queue=queue, browsers=browsers)
+    desktop_router = create_desktop_router(store=store, queue=queue, browsers=browsers, cloak_installer=cloak_installer)
     core_app.include_router(desktop_router)
     core_app.state.desktop_store = store
 

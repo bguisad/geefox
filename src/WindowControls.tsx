@@ -16,6 +16,9 @@ declare global {
       chooseDataDirectory?: () => Promise<{ id: string } | { error: string } | null>;
       checkDataDirectory?: (id: string) => Promise<{ id: string; source: string; target: string } | { error: string }>;
       migrateDataDirectory?: (id: string) => Promise<{ dataDir: string; warning?: string } | { error: string }>;
+      chooseBrowserExecutable?: (defaultPath?: string) => Promise<{ path: string } | { error: string } | null>;
+      chooseBrowserProfileDirectory?: (defaultPath?: string) => Promise<{ path: string } | { error: string } | null>;
+      openExternalUrl?: (url: string) => Promise<{ ok: true } | { error: string }>;
     };
   }
 }

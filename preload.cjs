@@ -13,4 +13,7 @@ contextBridge.exposeInMainWorld("geefoxDesktop", {
   chooseDataDirectory: () => ipcRenderer.invoke("geefox:choose-data-directory"),
   checkDataDirectory: (id) => ipcRenderer.invoke("geefox:check-data-directory", id),
   migrateDataDirectory: (id) => ipcRenderer.invoke("geefox:migrate-data-directory", id),
+  chooseBrowserExecutable: (defaultPath) => ipcRenderer.invoke("geefox:choose-browser-executable", defaultPath),
+  chooseBrowserProfileDirectory: (defaultPath) => ipcRenderer.invoke("geefox:choose-browser-profile-dir", defaultPath),
+  openExternalUrl: (url) => ipcRenderer.invoke("geefox:open-external-url", url),
 });
