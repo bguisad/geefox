@@ -7,9 +7,7 @@ from ctypes import wintypes
 from hashlib import sha256
 import logging
 import os
-from pathlib import Path
 import re
-import subprocess
 import sys
 import threading
 import time
@@ -53,7 +51,6 @@ def _kernel():
         "TerminateJobObject": (boolean, (handle, wintypes.UINT)),
         "GetCurrentProcess": (handle, ()),
         "OpenProcess": (handle, (dword, boolean, dword)),
-        "GetProcessTimes": (boolean, (handle, void, void, void, void)),
         "WaitForSingleObject": (dword, (handle, dword)),
         "CloseHandle": (boolean, (handle,)),
     }
@@ -90,29 +87,13 @@ def contain_sidecar(token: str | None, role: str) -> None:
         if job:
             api.CloseHandle(job)
         logging.getLogger(__name__).warning("Could not contain the Desktop %s process: %s", role, exc)
-    if any(os.environ.get(key) for key in ("GEEFOX_DESKTOP_OWNER_PID", "GEEFOX_DESKTOP_OWNER_FILE")):
+    if os.environ.get("GEEFOX_DESKTOP_OWNER_PID"):
         threading.Thread(target=_watch_desktop_owner, args=(api,), daemon=True).start()
 
 
 def _watch_desktop_owner(api) -> None:
-    owner_file = os.environ.get("GEEFOX_DESKTOP_OWNER_FILE")
     try:
         owner_pid = int(os.environ.get("GEEFOX_DESKTOP_OWNER_PID", "0"))
-        if owner_file and not owner_pid:
-            # During native prewarming, ownership transfers from the splash to Electron.
-            host_pid = int(os.environ.get("GEEFOX_DESKTOP_HOST_PID", "0"))
-            host = api.OpenProcess(0x100000, False, host_pid) if host_pid else None
-            try:
-                while not owner_pid:
-                    try:
-                        owner_pid = int(Path(owner_file).read_text(encoding="ascii"))
-                    except (OSError, ValueError):
-                        pass
-                    if not owner_pid and (not host or api.WaitForSingleObject(host, 250) == 0):
-                        os._exit(1)
-            finally:
-                if host:
-                    api.CloseHandle(host)
         if not owner_pid:
             return
         owner = api.OpenProcess(0x100000, False, owner_pid)  # SYNCHRONIZE
@@ -130,28 +111,7 @@ def _watch_desktop_owner(api) -> None:
         logging.getLogger(__name__).warning("Could not watch the Desktop owner process: %s", exc)
 
 
-def _terminate_native_worker(api, pid: int, start_time: int) -> None:
-    # A verified creation time distinguishes the prewarmed Python from any reused PID.
-    handle = api.OpenProcess(0x101000, False, pid)  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
-    if not handle:
-        return
-    try:
-        times = [wintypes.FILETIME() for _ in range(4)]
-        if not api.GetProcessTimes(handle, *(ctypes.byref(value) for value in times)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        created = times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
-        if created != start_time or api.WaitForSingleObject(handle, 0) == 0:
-            return
-        taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
-        subprocess.run([str(taskkill), "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=4,
-                       creationflags=subprocess.CREATE_NO_WINDOW, check=False)
-        if api.WaitForSingleObject(handle, 1500) != 0:
-            raise RuntimeError("The prewarmed Desktop worker is still running")
-    finally:
-        api.CloseHandle(handle)
-
-
-def terminate_sidecars(token: str, native_pid: int = 0, native_start_time: int = 0) -> None:
+def terminate_sidecars(token: str) -> None:
     api = _kernel()
     jobs = []
     try:
@@ -178,9 +138,7 @@ def terminate_sidecars(token: str, native_pid: int = 0, native_start_time: int =
     finally:
         for job in jobs:
             api.CloseHandle(job)
-        if native_pid > 0 and native_start_time > 0:
-            _terminate_native_worker(api, native_pid, native_start_time)
 
 
 if __name__ == "__main__":
-    terminate_sidecars(os.environ["GEEFOX_DESKTOP_SHUTDOWN_TOKEN"], *(int(value) for value in sys.argv[1:]))
+    terminate_sidecars(os.environ["GEEFOX_DESKTOP_SHUTDOWN_TOKEN"])

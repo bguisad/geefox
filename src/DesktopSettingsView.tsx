@@ -61,7 +61,9 @@ export default function DesktopSettingsView({
   const limit = draftLimit === undefined ? maxParallel : draftLimit;
   const directoryBridge = window.geefoxDesktop;
   const checkingDirectory = directoryPhase === "checking";
-  const generalChanged = settings.theme !== general.theme || settings.startupPage !== general.startupPage
+  const gpuChanged = settings.gpuAcceleration !== general.gpuAcceleration;
+  const generalChanged = settings.theme !== general.theme || gpuChanged
+    || settings.startupPage !== general.startupPage
     || settings.rememberMenu !== general.rememberMenu || settings.closeBehavior !== general.closeBehavior;
   const limitChanged = limit !== maxParallel;
   const validLimit = limit !== null && Number.isInteger(limit) && limit >= 1 && limit <= 8;
@@ -107,6 +109,7 @@ export default function DesktopSettingsView({
     if (!canSave) return;
     setSaving(true);
     let savedAny = false;
+    const didChangeGpu = gpuChanged;
     try {
       if (agentChanged) {
         const response = await fetch("/api/agent/config", {
@@ -132,7 +135,9 @@ export default function DesktopSettingsView({
         setDraft({});
         onPreviewTheme(null);
       }
-      onNotice({ state: "success", title: SETTINGS_SAVED_TITLE });
+      onNotice(didChangeGpu
+        ? { state: "success", title: SETTINGS_SAVED_TITLE, detail: "GPU 加速设置将在重启应用后生效。" }
+        : { state: "success", title: SETTINGS_SAVED_TITLE });
     } catch (error) {
       onNotice({ state: "error", title: savedAny ? "部分设置未保存" : "保存设置失败",
         detail: error instanceof Error ? error.message : undefined });
@@ -246,6 +251,15 @@ export default function DesktopSettingsView({
                       </StudioButton>
                     ))}
                   </div>
+                </div>
+                <div className="desktop-settings-row">
+                  <div>
+                    <strong id="desktop-settings-gpu-label">启用GPU加速</strong>
+                    <p id="desktop-settings-gpu-help">启用GPU加速渲染，若渲染异常可尝试关闭</p>
+                  </div>
+                  <Switch aria-labelledby="desktop-settings-gpu-label" aria-describedby="desktop-settings-gpu-help"
+                    checked={settings.gpuAcceleration} disabled={saving}
+                    onChange={(gpuAcceleration) => setDraft((current) => ({ ...current, gpuAcceleration }))} />
                 </div>
               </div>
             </section>

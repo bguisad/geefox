@@ -1,3 +1,6 @@
+@import "../../geefox-orchestrator/src/index.css";
+@source "../../geefox-orchestrator/src";
+
 /* GeeFox Desktop shell and views */
 
 :root {

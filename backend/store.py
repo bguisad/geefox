@@ -21,8 +21,8 @@ from backend.runtime_providers import (
 
 
 RUNTIME_NAMES = {
-    "rt_local_chrome": "本地Chrome环境",
     "rt_local_edge": "本地Edge环境",
+    "rt_local_chrome": "本地Chrome环境",
     "rt_cloakbrowser": "本地CloakBrowser环境",
 }
 RUNTIME_DESCRIPTIONS = {
@@ -540,10 +540,10 @@ class DesktopStore:
         profiles_dir = self.data_dir / "profiles"
 
         runtime_defaults = [
-            ("rt_local_chrome", "local-chrome", "chrome", "默认推荐", 1,
-             "http://127.0.0.1:9222", "chrome-profile"),
             ("rt_local_edge", "local-edge", "edge", "系统自带", 0,
              "http://127.0.0.1:9223", "edge-profile"),
+            ("rt_local_chrome", "local-chrome", "chrome", "默认推荐", 1,
+             "http://127.0.0.1:9222", "chrome-profile"),
             ("rt_cloakbrowser", "cloakbrowser", "cloak", "开源浏览器", 0,
              "", "cloak-profile-01"),
         ]
@@ -604,7 +604,17 @@ class DesktopStore:
 
     def list_runtimes(self) -> list[dict[str, Any]]:
         with self._lock, closing(self._connect()) as conn, conn:
-            rows = conn.execute("SELECT * FROM runtime_profiles ORDER BY rowid ASC").fetchall()
+            rows = conn.execute(
+                """
+                SELECT * FROM runtime_profiles
+                ORDER BY CASE id
+                    WHEN 'rt_local_edge' THEN 0
+                    WHEN 'rt_local_chrome' THEN 1
+                    WHEN 'rt_cloakbrowser' THEN 2
+                    ELSE 3
+                END, rowid ASC
+                """
+            ).fetchall()
             return [self._row_to_runtime(r) for r in rows]
 
     def get_runtime(self, runtime_id: str | None = None) -> dict[str, Any]:

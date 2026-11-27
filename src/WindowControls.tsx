@@ -8,6 +8,8 @@ declare global {
       platform?: string;
       getBackendPort?: () => number;
       setCloseBehavior?: (behavior: "minimize" | "quit") => void;
+      setGpuAcceleration?: (enabled: boolean) => void;
+      notifySplashPainted?: () => void;
       minimize?: () => void;
       toggleMaximize?: () => void;
       close?: () => void;

@@ -1,6 +1,6 @@
 {
   "name": "geefox-desktop",
-  "version": "1.0.0",
+  "version": "0.0.1",
   "private": true,
   "description": "GeeFox Desktop — Visual Playwright Crawler Rules, Task Center & Multi-Browser Runtime Workbench",
   "author": "GeeFox Team",
@@ -10,13 +10,12 @@
   "scripts": {
     "dev:web": "vite --port 5174",
     "build:web": "tsc -b && vite build",
-    "build:host": "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /optimize+ /target:winexe /out:build\\GeeFoxHost.exe /win32icon:build\\icon.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll native\\GeeFoxHost.cs",
     "build:python": "node scripts/build-windows-python.mjs",
     "start": "electron .",
     "pack": "pnpm run build:web && electron-builder --dir",
-    "pack:win": "pnpm run build:host && pnpm run build:web && pnpm run build:python && electron-builder --win --x64 --dir",
+    "pack:win": "pnpm run build:web && pnpm run build:python && electron-builder --win --x64 --dir",
     "dist": "pnpm run build:web && electron-builder",
-    "dist:win": "pnpm run build:host && pnpm run build:web && pnpm run build:python && electron-builder --win --x64",
+    "dist:win": "pnpm run build:web && pnpm run build:python && electron-builder --win --x64",
     "dist:mac": "pnpm run build:web && electron-builder --mac",
     "dist:linux": "pnpm run build:web && electron-builder --linux"
   },

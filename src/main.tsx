@@ -14,9 +14,10 @@ import "@arco-design/web-react/es/Table/style/css.js";
 import "@arco-design/web-react/es/Tabs/style/css.js";
 import "@arco-design/web-react/es/Tag/style/css.js";
 import "@flowgram.ai/free-layout-editor/index.css";
-import "@/index.css";
 import "./desktop.css";
 import { DesktopApp } from "./DesktopApp";
+import { refreshNodeCatalog } from "@/engine/nodePackages";
+import { useWorkflowStore } from "@/store/useWorkflowStore";
 import type { InitialBootstrapPayload } from "./boot";
 
 // Resolve the owned Actuator port per connection, including when the service restarts.
@@ -39,9 +40,30 @@ if (typeof window !== "undefined" && (window.location.protocol === "geefox:" || 
   window.WebSocket = ProxiedWebSocket as typeof WebSocket;
 }
 
+export async function warmNodeCatalog() {
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 1500);
+    try {
+      await refreshNodeCatalog(controller.signal);
+    } finally {
+      window.clearTimeout(timer);
+    }
+  } catch {
+    /* Non-fatal: DesktopApp refreshes the node catalog again in background. */
+  }
+}
+
 // Match geefox-orchestrator/src/main.tsx: omit React.StrictMode because FlowGram registers
 // renderer and pointer/drag services during editor initialization.
 export function mountDesktopApp(rootEl: HTMLElement, initialBootstrap?: InitialBootstrapPayload | null) {
+  if (initialBootstrap) {
+    const act = initialBootstrap.actuatorOnline ?? Boolean(initialBootstrap.fromLive);
+    const ag = Boolean(initialBootstrap.agentOnline);
+    if (act || ag) {
+      useWorkflowStore.getState().setServiceHealth(act, ag);
+    }
+  }
   createRoot(rootEl).render(
     <ConfigProvider locale={zhCN} size="small">
       <DesktopApp initialBootstrap={initialBootstrap} />

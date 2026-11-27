@@ -6,6 +6,7 @@ export type DesktopCloseBehavior = "minimize" | "quit";
 
 export interface DesktopGeneralSettings {
   theme: DesktopTheme;
+  gpuAcceleration: boolean;
   startupPage: DesktopPage | "last";
   rememberMenu: boolean;
   closeBehavior: DesktopCloseBehavior;
@@ -44,6 +45,7 @@ export function readDesktopGeneralSettings(): DesktopGeneralSettings {
   const theme = saved?.theme;
   return {
     theme: theme === "light" || theme === "dark" ? theme : "system",
+    gpuAcceleration: saved?.gpuAcceleration !== false,
     startupPage: saved?.startupPage === "last" ? "last" : normalizeDesktopPage(saved?.startupPage),
     rememberMenu: saved?.rememberMenu === true,
     closeBehavior: saved?.closeBehavior === "quit" ? "quit" : "minimize",

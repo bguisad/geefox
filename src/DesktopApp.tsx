@@ -221,6 +221,10 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   }, [generalSettings.closeBehavior]);
 
   useEffect(() => {
+    window.geefoxDesktop?.setGpuAcceleration?.(generalSettings.gpuAcceleration);
+  }, [generalSettings.gpuAcceleration]);
+
+  useEffect(() => {
     if (navTab !== "studio-edit" && navTab !== "studio-readonly") savePreference("desktop.last-page", navTab);
   }, [navTab]);
 
@@ -229,9 +233,12 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   }, [generalSettings.rememberMenu, menuExpanded]);
 
   useEffect(() => {
-    if (initialBootstrap?.fromLive) {
-      const currentAgent = useWorkflowStore.getState().agentOnline;
-      useWorkflowStore.getState().setServiceHealth(true, currentAgent);
+    if (initialBootstrap?.fromLive || initialBootstrap?.actuatorOnline || initialBootstrap?.agentOnline) {
+      const state = useWorkflowStore.getState();
+      state.setServiceHealth(
+        initialBootstrap.actuatorOnline ?? (Boolean(initialBootstrap.fromLive) || state.actuatorOnline),
+        initialBootstrap.agentOnline ?? state.agentOnline,
+      );
     }
   }, [initialBootstrap]);
 
@@ -352,7 +359,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       ]);
       if (!controller.signal.aborted) {
         useWorkflowStore.getState().setServiceHealth(actuator, agent);
-        timer = window.setTimeout(check, 3500);
+        timer = window.setTimeout(check, actuator && agent ? 3500 : 800);
       }
     };
     void check();

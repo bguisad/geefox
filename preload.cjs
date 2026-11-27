@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld("geefoxDesktop", {
   platform: process.platform,
   getBackendPort: () => ipcRenderer.sendSync("geefox:backend-port"),
   setCloseBehavior: (behavior) => ipcRenderer.send("geefox:close-behavior", behavior),
+  setGpuAcceleration: (enabled) => ipcRenderer.send("geefox:gpu-acceleration", enabled),
+  notifySplashPainted: () => ipcRenderer.send("geefox:splash-painted"),
   minimize: () => ipcRenderer.send("geefox:window-minimize"),
   toggleMaximize: () => ipcRenderer.send("geefox:window-toggle-maximize"),
   close: () => ipcRenderer.send("geefox:window-close"),

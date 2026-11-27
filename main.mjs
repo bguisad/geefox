@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, screen, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, screen, shell, Tray } from "electron";
 import { execFile, spawn } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -10,10 +10,7 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
-const executableDir = path.dirname(process.execPath);
-const resourcesRoot = !app.isPackaged ? repoRoot
-  : process.platform === "win32" && fs.existsSync(path.join(executableDir, "backend", "server.py"))
-    ? executableDir : process.resourcesPath;
+const resourcesRoot = app.isPackaged ? process.resourcesPath : repoRoot;
 function preferredPort(value, fallback) {
   const port = value?.trim() ? Number(value) : NaN;
   return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : fallback;
@@ -23,22 +20,16 @@ const agentPreferredPort = preferredPort(process.env.GEEFOX_DESKTOP_AGENT_PORT, 
 const localOrigin = (port) => `http://127.0.0.1:${port}`;
 const desktopShutdownToken = process.env.GEEFOX_DESKTOP_SHUTDOWN_TOKEN || randomUUID().replaceAll("-", "");
 const agentShutdownToken = desktopShutdownToken;
-const HOST_PORT = Number(process.env.GEEFOX_HOST_PORT || 0);
-const HOST_PID = Number(process.env.GEEFOX_HOST_PID || 0);
-const hasInstantHost = HOST_PORT > 0;
-const bootStartedAt = Date.now();
 const requestedUserData = app.commandLine.getSwitchValue("user-data-dir");
 if (requestedUserData && path.isAbsolute(requestedUserData)) {
   fs.mkdirSync(requestedUserData, { recursive: true });
   app.setPath("userData", path.resolve(requestedUserData));
 }
-const nativeBootStatusPath = process.env.GEEFOX_BACKEND_BOOT_STATUS;
-const nativeBackendPid = Number(nativeBootStatusPath && process.env.GEEFOX_NATIVE_BACKEND_PID) || 0;
-const nativeBackendStarted = process.env.GEEFOX_NATIVE_BACKEND_STARTED || "0";
-const bootStatusPath = nativeBootStatusPath || path.join(app.getPath("userData"), `boot-stage-${process.pid}.txt`);
+const bootStatusPath = path.join(app.getPath("userData"), `boot-stage-${process.pid}.txt`);
 const agentStatusPath = bootStatusPath + ".agent";
-const ownerStatusPath = bootStatusPath + ".owner";
 const closeBehaviorPath = path.join(app.getPath("userData"), "window-close-behavior.txt");
+const themePreferencePath = path.join(app.getPath("userData"), "window-theme.txt");
+const gpuAccelerationPath = path.join(app.getPath("userData"), "gpu-acceleration.txt");
 const isDev = !app.isPackaged && (process.argv.includes("--dev") || process.env.GEEFOX_DESKTOP_DEV === "1");
 const UI_DEV_URL = process.env.GEEFOX_UI_URL || "http://127.0.0.1:5174";
 const windowIconPath = app.isPackaged
@@ -69,11 +60,14 @@ let closeBehavior = "minimize";
 let quitRequested = false;
 let quitInProgress = false;
 let quitReady = false;
-let windowReadyToShow = false;
-let handoffPainted = false;
-let handoffCompleted = false;
+let windowShown = false;
+let windowShownWaiters = [];
+let readyToShow = false;
+let splashPainted = false;
+let onSplashPainted = () => {};
+let uiReady = false;
+let allowAgentStart = false;
 let backendStarting = false;
-let backendSource = null;
 let backendReady = false;
 let backendPort = 0;
 let backendProcess = null;
@@ -82,6 +76,8 @@ let backendFailures = 0;
 let sidecarsClosing = false;
 let agentProcess = null;
 let agentActuatorPort = 0;
+let agentFailures = 0;
+let agentReadyLogged = false;
 let readinessTimer = null;
 let lastPythonEnv = null;
 const sidecars = [];
@@ -91,6 +87,44 @@ let dataMigrationRunning = false;
 try {
   if (fs.readFileSync(closeBehaviorPath, "utf8").trim() === "quit") closeBehavior = "quit";
 } catch { /* An unset preference uses the default. */ }
+
+let gpuAcceleration = true;
+try {
+  if (fs.readFileSync(gpuAccelerationPath, "utf8").trim() === "false") gpuAcceleration = false;
+} catch { /* An unset preference defaults to enabled. */ }
+if (!gpuAcceleration) {
+  app.disableHardwareAcceleration();
+}
+
+function recordBootBench(label) {
+  const benchLog = process.env.GEEFOX_BOOT_BENCH_LOG;
+  const benchT0 = process.env.GEEFOX_BOOT_T0;
+  if (!benchLog || !benchT0) return;
+  const t0 = Number(benchT0);
+  if (!Number.isFinite(t0)) return;
+  try {
+    fs.appendFileSync(benchLog, `${label}=${Date.now() - t0}\n`, "utf8");
+  } catch {
+    /* ignore */
+  }
+}
+recordBootBench("MAIN_START_MS");
+
+function readSavedThemePreference() {
+  try {
+    const value = fs.readFileSync(themePreferencePath, "utf8").trim();
+    if (value === "dark" || value === "light" || value === "system") return value;
+  } catch {
+    /* Unset preference falls back to system. */
+  }
+  return "system";
+}
+
+function resolveInitialDarkTheme(savedTheme = readSavedThemePreference()) {
+  if (savedTheme === "dark") return true;
+  if (savedTheme === "light") return false;
+  return nativeTheme.shouldUseDarkColors;
+}
 
 function showMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed() || quitInProgress) return;
@@ -127,93 +161,6 @@ function setupSystemTray() {
     tray.on("double-click", showMainWindow);
   } catch (error) {
     console.error("Could not create the Windows tray icon:", error.message);
-  }
-}
-
-function sendHostCommand(commandLine, timeoutMs = 450) {
-  if (!hasInstantHost) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    const sock = net.createConnection({ host: "127.0.0.1", port: HOST_PORT });
-    let buf = "";
-    let done = false;
-    const finish = (val) => {
-      if (done) return;
-      done = true;
-      sock.destroy();
-      resolve(val);
-    };
-    sock.setTimeout(timeoutMs);
-    sock.once("connect", () => {
-      try {
-        sock.write(`${desktopShutdownToken}|${commandLine}\n`);
-      } catch {
-        finish(null);
-      }
-    });
-    sock.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
-      const nl = buf.indexOf("\n");
-      if (nl !== -1) {
-        finish(buf.slice(0, nl).trim());
-      }
-    });
-    sock.once("timeout", () => finish(null));
-    sock.once("error", () => finish(null));
-    sock.once("close", () => finish(buf.trim() || null));
-  });
-}
-
-async function performSeamlessHostHandoff() {
-  if (handoffCompleted) return;
-  handoffCompleted = true;
-
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    void sendHostCommand("CLOSE", 300);
-    return;
-  }
-
-  if (hasInstantHost) {
-    const boundsLine = await sendHostCommand("GET_BOUNDS", 400);
-    if (boundsLine && boundsLine.startsWith("BOUNDS:")) {
-      const parts = boundsLine.slice("BOUNDS:".length).split(",").map(Number);
-      if (parts.length >= 5 && parts.slice(0, 4).every((n) => Number.isFinite(n))) {
-        const [px, py, pw, ph, isMax] = parts;
-        if (pw >= 400 && ph >= 300) {
-          try {
-            const dip = screen.screenToDipRect(mainWindow, { x: px, y: py, width: pw, height: ph });
-            mainWindow.setBounds(dip);
-          } catch {
-            mainWindow.setBounds({ x: px, y: py, width: pw, height: ph });
-          }
-        }
-        if (isMax === 1) {
-          mainWindow.maximize();
-        }
-      }
-    }
-  }
-
-  if (!mainWindow.isVisible()) {
-    mainWindow.show();
-  }
-  mainWindow.focus();
-
-  if (hasInstantHost) {
-    // Allow DWM ~5 frames to composite the newly shown BrowserWindow seamlessly over the exact same rect
-    setTimeout(() => {
-      void sendHostCommand("CLOSE", 350);
-    }, 90);
-  }
-}
-
-function tryTriggerSeamlessHandoff() {
-  if (handoffCompleted) return;
-  if (!hasInstantHost) {
-    if (windowReadyToShow) void performSeamlessHostHandoff();
-    return;
-  }
-  if (windowReadyToShow && handoffPainted) {
-    void performSeamlessHostHandoff();
   }
 }
 
@@ -362,26 +309,50 @@ function isTcpPortOpen(port, host = "127.0.0.1", timeoutMs = 180) {
   });
 }
 
+let backendCheckPromise = null;
+let backendReadyLogged = false;
+let lastHealthError = "";
 async function isDesktopBackendAlive() {
   const status = readBackendBootStage();
   if (status?.stage !== "listening" || !status.port || !status.pid) {
     backendReady = false;
     return false;
   }
-  try {
-    const challenge = randomUUID().replaceAll("-", "");
-    const proof = createHmac("sha256", desktopShutdownToken).update(`geefox-desktop:${challenge}`).digest("hex");
-    const resp = await fetch(`${localOrigin(status.port)}/desktop/health`, {
-      headers: { "X-Geefox-Desktop-Challenge": challenge }, redirect: "error", signal: AbortSignal.timeout(900),
-    });
-    const info = resp.ok ? await resp.json() : null;
-    backendReady = info?.service === "geefox-desktop" && info.proof === proof;
-    if (backendReady) backendPort = status.port;
-    return backendReady;
-  } catch {
-    backendReady = false;
-    return false;
-  }
+  if (backendCheckPromise) return backendCheckPromise;
+  const check = (async () => {
+    try {
+      const challenge = randomUUID().replaceAll("-", "");
+      const proof = createHmac("sha256", desktopShutdownToken).update(`geefox-desktop:${challenge}`).digest("hex");
+      const resp = await fetch(`${localOrigin(status.port)}/desktop/health`, {
+        headers: { "X-Geefox-Desktop-Challenge": challenge }, redirect: "error", signal: AbortSignal.timeout(900),
+      });
+      const info = resp.ok ? await resp.json() : null;
+      backendReady = info?.service === "geefox-desktop" && info.proof === proof;
+      if (backendReady) {
+        backendPort = status.port;
+        lastHealthError = "";
+        if (!backendReadyLogged) {
+          backendReadyLogged = true;
+          recordBootBench("BACKEND_READY_MS");
+        }
+        if (allowAgentStart) startAgentSidecarOnce();
+      }
+      return backendReady;
+    } catch (error) {
+      backendReady = false;
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg !== lastHealthError) {
+        lastHealthError = msg;
+        console.error("Desktop backend health check failed:", msg);
+      }
+      return false;
+    }
+  })();
+  backendCheckPromise = check;
+  check.finally(() => {
+    if (backendCheckPromise === check) backendCheckPromise = null;
+  });
+  return check;
 }
 
 const BACKEND_BOOT_STAGES = new Set(["starting", "database", "browsers", "actuator", "listening", "failed"]);
@@ -407,7 +378,7 @@ async function stopRemainingWorkers() {
     try {
       const python = lastPythonEnv?.pythonBin || resolvePythonBin();
       const script = path.join(resolveUnpackedBackendDir(), "windows_sidecars.py");
-      await execFileAsync(python, ["-X", "utf8", "-B", script, String(nativeBackendPid), nativeBackendStarted], {
+      await execFileAsync(python, ["-X", "utf8", "-B", script], {
         env: { ...process.env, GEEFOX_DESKTOP_SHUTDOWN_TOKEN: desktopShutdownToken },
         windowsHide: true, timeout: 8000,
       });
@@ -446,10 +417,9 @@ async function requestQuit() {
       shutdownOwnedAgent(800),
     ]);
     const deadline = Date.now() + 4500;
-    while ((sidecars.some(workerIsRunning) || isProcessRunning(nativeBackendPid)) && Date.now() < deadline) await sleep(120);
-    if (sidecars.length || nativeBootStatusPath || lastPythonEnv) await stopRemainingWorkers();
+    while (sidecars.some(workerIsRunning) && Date.now() < deadline) await sleep(120);
+    if (sidecars.length || lastPythonEnv) await stopRemainingWorkers();
   } finally {
-    await sendHostCommand("CLOSE", 250);
     tray?.destroy();
     tray = null;
     quitReady = true;
@@ -478,6 +448,16 @@ function readAgentPort() {
   return state?.stage === "listening" && state.pid && state.pid === agentProcess?.pid ? state.port : 0;
 }
 
+function readAgentBootStage() {
+  if (readAgentPort() > 0) {
+    agentFailures = 0;
+    return "listening";
+  }
+  if (agentProcess && workerIsRunning(agentProcess)) return "starting";
+  if (agentFailures >= 2) return "failed";
+  return "waiting";
+}
+
 async function shutdownOwnedAgent(timeoutMs) {
   const port = readAgentPort();
   if (!port) return null;
@@ -501,19 +481,11 @@ function writeBackendBootStage(stage, pid = 0) {
   }
 }
 
-async function isNativeBackendPending() {
-  if (!nativeBootStatusPath || backendSource === "electron") return false;
-  const status = readBackendBootStage();
-  if (status?.stage === "failed") return false;
-  if (status?.pid) return true;
-  // The native worker can still be inside Process.Start before Python reports its PID.
-  return isProcessRunning(HOST_PID) || Date.now() - bootStartedAt < 20000;
-}
-
 function startAgentSidecarOnce() {
   if (agentProcess || !backendReady || !lastPythonEnv || sidecarsClosing) return;
   const { pythonBin, userDataDir, baseEnv } = lastPythonEnv;
   try {
+    agentReadyLogged = false;
     fs.rmSync(agentStatusPath, { force: true });
     const agentLogFd = openSidecarLogFd("agent.log");
     const agentProc = spawn(
@@ -540,8 +512,13 @@ function startAgentSidecarOnce() {
       if (agentProcess !== agentProc) return;
       agentProcess = null;
       agentActuatorPort = 0;
+      agentReadyLogged = false;
       const index = sidecars.indexOf(agentProc);
       if (index >= 0) sidecars.splice(index, 1);
+      if (!sidecarsClosing) {
+        agentFailures += 1;
+        if (readAgentPort() === 0) scheduleReadinessPoll(600);
+      }
     };
     agentProc.once("error", onAgentExit);
     agentProc.once("exit", onAgentExit);
@@ -561,7 +538,7 @@ function scheduleReadinessPoll(delayMs = 200) {
     if (alive) {
       backendFailures = 0;
       if (agentProcess && agentActuatorPort !== backendPort) agentProcess.kill();
-      if (!hasInstantHost || handoffCompleted) startAgentSidecarOnce();
+      if (allowAgentStart) startAgentSidecarOnce();
     }
     scheduleReadinessPoll(alive ? 5000 : 600);
   }, delayMs);
@@ -595,6 +572,7 @@ async function startBackendSidecars() {
 
 function markBackendFailed() {
   backendReady = false;
+  backendReadyLogged = false;
   backendRetryAfter = Date.now() + 800 * 2 ** Math.min(backendFailures++, 4);
   writeBackendBootStage("failed");
 }
@@ -626,12 +604,6 @@ async function startBackendSidecar() {
 
   if (await isDesktopBackendAlive() || sidecarsClosing) return;
 
-  if (await isNativeBackendPending()) {
-    backendSource = "native";
-    return;
-  }
-  if (sidecarsClosing) return;
-  backendSource = "electron";
   writeBackendBootStage("starting");
   const backendLogFd = openSidecarLogFd("backend.log");
   const backendProc = spawn(
@@ -707,31 +679,67 @@ function buildCleanResponseHeaders(respHeaders) {
   return out;
 }
 
+let warmProtocolAssets = () => {};
+
 function registerGeefoxProtocol() {
   const distDir = path.join(__dirname, "dist-web");
 
-  // Pre-load built web assets into RAM (~2.4 MB) so first-frame and chunk loads have zero disk I/O latency
+  // Synchronously preload index.html and the tiny boot entry script for instant first paint;
+  // warm remaining heavy chunks asynchronously after the splash window is visible.
   const ramAssets = new Map();
-  const preloadDir = (relPrefix) => {
-    const absDir = relPrefix ? path.join(distDir, relPrefix) : distDir;
-    try {
-      if (!fs.existsSync(absDir)) return;
-      for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
-        if (!entry.isFile()) continue;
-        const key = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-        const buf = fs.readFileSync(path.join(absDir, entry.name));
-        const ext = path.extname(entry.name).toLowerCase();
-        ramAssets.set(key, {
-          bytes: new Uint8Array(buf),
-          contentType: MIME_TYPES[ext] || "application/octet-stream",
-        });
+  let warmed = false;
+  try {
+    const indexPath = path.join(distDir, "index.html");
+    if (fs.existsSync(indexPath)) {
+      const indexBuf = fs.readFileSync(indexPath);
+      ramAssets.set("index.html", {
+        bytes: new Uint8Array(indexBuf),
+        contentType: MIME_TYPES[".html"],
+      });
+      const entryRel = indexBuf.toString("utf8").match(/<script[^>]*\ssrc=["']\.?\/?(assets\/[^"']+\.js)["']/i)?.[1];
+      if (entryRel) {
+        const entryPath = path.join(distDir, entryRel);
+        if (fs.existsSync(entryPath)) {
+          ramAssets.set(entryRel, {
+            bytes: new Uint8Array(fs.readFileSync(entryPath)),
+            contentType: MIME_TYPES[".js"],
+          });
+        }
       }
-    } catch {
-      /* ignore */
     }
+  } catch {
+    /* ignore */
+  }
+
+  warmProtocolAssets = () => {
+    if (warmed) return;
+    warmed = true;
+    const warmDir = async (relPrefix) => {
+      const absDir = relPrefix ? path.join(distDir, relPrefix) : distDir;
+      let entries;
+      try {
+        entries = await fs.promises.readdir(absDir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      await Promise.all(entries.map(async (entry) => {
+        if (!entry.isFile()) return;
+        const key = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+        if (ramAssets.has(key)) return;
+        try {
+          const buf = await fs.promises.readFile(path.join(absDir, entry.name));
+          const ext = path.extname(entry.name).toLowerCase();
+          ramAssets.set(key, {
+            bytes: new Uint8Array(buf),
+            contentType: MIME_TYPES[ext] || "application/octet-stream",
+          });
+        } catch {
+          /* ignore */
+        }
+      }));
+    };
+    void Promise.all([warmDir(""), warmDir("assets")]);
   };
-  preloadDir("");
-  preloadDir("assets");
 
   protocol.handle("geefox", async (request) => {
     const u = new URL(request.url);
@@ -741,7 +749,7 @@ function registerGeefoxProtocol() {
       const theme = u.searchParams.get("value");
       if (theme !== "dark" && theme !== "light" && theme !== "system") return new Response(null, { status: 400 });
       try {
-        fs.writeFileSync(path.join(app.getPath("userData"), "window-theme.txt"), theme, "utf8");
+        fs.writeFileSync(themePreferencePath, theme, "utf8");
         return new Response(null, { status: 204 });
       } catch {
         return new Response(null, { status: 503 });
@@ -756,28 +764,38 @@ function registerGeefoxProtocol() {
       });
     }
 
+    if (reqPath === "/__boot__/splash-painted" && request.method === "POST") {
+      onSplashPainted();
+      return Response.json({ ok: true });
+    }
+
+    if (reqPath === "/__boot__/wait-shown") {
+      if (!windowShown) {
+        await Promise.race([
+          new Promise((resolve) => windowShownWaiters.push(resolve)),
+          sleep(5000),
+        ]);
+      }
+      return Response.json({ shown: windowShown }, { headers: { "Cache-Control": "no-store" } });
+    }
+
     if (reqPath === "/__boot__/backend-status") {
+      if (!backendReady && readBackendBootStage()?.stage === "listening") {
+        await Promise.race([isDesktopBackendAlive(), sleep(200)]);
+      }
       const stage = backendReady ? "ready" : (readBackendBootStage()?.stage ?? "waiting");
-      return Response.json({ stage }, { headers: { "Cache-Control": "no-store" } });
+      const agentStage = readAgentBootStage();
+      return Response.json({ stage, backendReady, agentStage }, { headers: { "Cache-Control": "no-store" } });
     }
 
-    if (reqPath === "/__boot__/progress") {
-      const pct = Number(u.searchParams.get("pct") || 80);
-      const text = (u.searchParams.get("text") || "正在启动 Core").replace(/[\r\n]/g, " ").slice(0, 200);
-      void sendHostCommand(`PROGRESS:${Math.round(pct)}|${text}`, 250);
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { "Content-Type": "application/json; charset=utf-8" },
-      });
-    }
-
-    if (reqPath === "/__boot__/handoff-ready") {
-      handoffPainted = true;
-      tryTriggerSeamlessHandoff();
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { "Content-Type": "application/json; charset=utf-8" },
-      });
+    if (reqPath === "/__boot__/ui-ready" && request.method === "POST") {
+      if (!uiReady) {
+        uiReady = true;
+        allowAgentStart = true;
+        recordBootBench("UI_READY_MS");
+        if (backendReady) startAgentSidecarOnce();
+      }
+      return Response.json({ ok: true });
     }
 
     if (reqPath.startsWith("/api/") || reqPath.startsWith("/desktop/") || reqPath.startsWith("/artifacts/")) {
@@ -833,6 +851,10 @@ function registerGeefoxProtocol() {
         }
         const resp = await fetch(target, init);
         if (resp.ok) backendReady = true;
+        if (reqPath === "/api/agent/health" && resp.ok && !agentReadyLogged) {
+          agentReadyLogged = true;
+          recordBootBench("AGENT_READY_MS");
+        }
         if (resp.ok && isBootstrapGet) {
           const text = await resp.text();
           writeCachedBootstrapJson(text);
@@ -890,14 +912,18 @@ function registerGeefoxProtocol() {
       return new Response("Not found", { status: 404 });
     }
     try {
-      if (!fs.statSync(filePath).isFile()) return new Response("Not found", { status: 404 });
+      const info = await fs.promises.stat(filePath);
+      if (!info.isFile()) return new Response("Not found", { status: 404 });
       const ext = path.extname(filePath).toLowerCase();
-      const data = fs.readFileSync(filePath);
-      return new Response(new Uint8Array(data), {
+      const data = await fs.promises.readFile(filePath);
+      const bytes = new Uint8Array(data);
+      const contentType = MIME_TYPES[ext] || "application/octet-stream";
+      ramAssets.set(relPath, { bytes, contentType });
+      return new Response(bytes, {
         status: 200,
         headers: {
-          "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
-          "Content-Length": String(data.length),
+          "Content-Type": contentType,
+          "Content-Length": String(bytes.byteLength),
           "Cache-Control": "no-cache",
         },
       });
@@ -928,6 +954,10 @@ function setupWindowIpc() {
   ipcMain.on("geefox:backend-port", (event) => {
     event.returnValue = isDesktopMainFrame(event) && backendReady ? backendPort : 0;
   });
+  ipcMain.on("geefox:splash-painted", (event) => {
+    if (!isDesktopMainFrame(event)) return;
+    onSplashPainted();
+  });
   ipcMain.on("geefox:close-behavior", (event, behavior) => {
     if (!isDesktopMainFrame(event) || (behavior !== "minimize" && behavior !== "quit")) return;
     if (closeBehavior === behavior) return;
@@ -936,6 +966,16 @@ function setupWindowIpc() {
       fs.writeFileSync(closeBehaviorPath, behavior, "utf8");
     } catch (error) {
       console.error("Could not persist the window close behavior:", error.message);
+    }
+  });
+  ipcMain.on("geefox:gpu-acceleration", (event, enabled) => {
+    if (!isDesktopMainFrame(event) || typeof enabled !== "boolean") return;
+    if (gpuAcceleration === enabled) return;
+    gpuAcceleration = enabled;
+    try {
+      fs.writeFileSync(gpuAccelerationPath, enabled ? "true" : "false", "utf8");
+    } catch (error) {
+      console.error("Could not persist the GPU acceleration preference:", error.message);
     }
   });
   ipcMain.handle("geefox:choose-data-directory", async (event) => {
@@ -987,8 +1027,10 @@ function setupWindowIpc() {
     } catch (error) {
       return { error: error.message };
     } finally {
-      backendSource = "electron";
       backendReady = false;
+      backendReadyLogged = false;
+      agentFailures = 0;
+      agentReadyLogged = false;
       backendRetryAfter = 0;
       sidecarsClosing = false;
       dataMigrationRunning = false;
@@ -999,21 +1041,38 @@ function setupWindowIpc() {
   });
 }
 
-function createInstantMainWindow() {
-  windowReadyToShow = false;
-  handoffPainted = false;
-  handoffCompleted = false;
+function flushWindowShownWaiters() {
+  const waiters = windowShownWaiters.splice(0);
+  for (const resolve of waiters) resolve();
+}
+
+function createMainWindow() {
+  windowShown = false;
+  flushWindowShownWaiters();
+  readyToShow = false;
+  splashPainted = false;
+  uiReady = false;
+
+  const savedTheme = readSavedThemePreference();
+  const isDark = resolveInitialDarkTheme(savedTheme);
+  const { workArea } = screen.getPrimaryDisplay();
+  const width = Math.min(1440, Math.max(800, workArea.width - 24));
+  const height = Math.min(900, Math.max(600, workArea.height - 24));
+  const x = workArea.x + Math.round((workArea.width - width) / 2);
+  const y = workArea.y + Math.round((workArea.height - height) / 2);
 
   mainWindow = new BrowserWindow({
     title: "GeeFox Desktop",
     icon: windowIconPath,
-    width: 1440,
-    height: 900,
+    x,
+    y,
+    width,
+    height,
     minWidth: 1024,
     minHeight: 680,
     frame: false,
     show: false,
-    backgroundColor: "#f3f5fa",
+    backgroundColor: isDark ? "#191e29" : "#f6f8fc",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       sandbox: true,
@@ -1025,29 +1084,78 @@ function createInstantMainWindow() {
     },
   });
 
-  mainWindow.once("ready-to-show", () => {
-    windowReadyToShow = true;
-    tryTriggerSeamlessHandoff();
-    if (hasInstantHost) {
-      setTimeout(() => {
-        if (!handoffCompleted) void performSeamlessHostHandoff();
-      }, 2500);
+  let revealTimer = null;
+  let emergencyRevealTimer = null;
+  const revealMainWindow = () => {
+    if (windowShown) return;
+    windowShown = true;
+    if (revealTimer) {
+      clearTimeout(revealTimer);
+      revealTimer = null;
     }
-  });
+    if (emergencyRevealTimer) {
+      clearTimeout(emergencyRevealTimer);
+      emergencyRevealTimer = null;
+    }
+    if (!mainWindow || mainWindow.isDestroyed() || quitInProgress) return;
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+    recordBootBench("FIRST_PAINT_MS");
+    flushWindowShownWaiters();
+    allowAgentStart = true;
+    // Start background work only after Frame #1 is painted so Chromium initializes unobstructed.
+    void startBackendSidecars();
+    if (backendReady) startAgentSidecarOnce();
+    warmProtocolAssets();
+    setImmediate(() => {
+      if (!tray && !quitInProgress) setupSystemTray();
+    });
+  };
 
-  setTimeout(() => {
-    if (!handoffCompleted) void performSeamlessHostHandoff();
-  }, 18000);
+  const tryRevealWindow = () => {
+    if (windowShown) return;
+    if (readyToShow && splashPainted) {
+      revealMainWindow();
+    } else if (splashPainted && !revealTimer) {
+      revealTimer = setTimeout(revealMainWindow, 250);
+    } else if (readyToShow && !revealTimer) {
+      revealTimer = setTimeout(revealMainWindow, 800);
+    }
+  };
+
+  onSplashPainted = () => {
+    if (splashPainted) return;
+    splashPainted = true;
+    recordBootBench("SPLASH_PAINTED_MS");
+    tryRevealWindow();
+  };
+  mainWindow.once("ready-to-show", () => {
+    readyToShow = true;
+    recordBootBench("READY_TO_SHOW_MS");
+    tryRevealWindow();
+  });
+  mainWindow.webContents.once("did-fail-load", () => revealMainWindow());
+  emergencyRevealTimer = setTimeout(revealMainWindow, 30000);
 
   mainWindow.on("close", (event) => {
     if (quitReady) return;
     event.preventDefault();
     if (dataMigrationRunning || quitInProgress) return;
-    if (closeBehavior === "quit") void requestQuit();
+    if (!uiReady || closeBehavior === "quit") void requestQuit();
     else if (tray) mainWindow.hide();
     else mainWindow.minimize();
   });
   mainWindow.on("closed", () => {
+    if (revealTimer) {
+      clearTimeout(revealTimer);
+      revealTimer = null;
+    }
+    if (emergencyRevealTimer) {
+      clearTimeout(emergencyRevealTimer);
+      emergencyRevealTimer = null;
+    }
+    onSplashPainted = () => {};
+    flushWindowShownWaiters();
     mainWindow = null;
   });
 
@@ -1083,49 +1191,30 @@ function createInstantMainWindow() {
   });
 
   const params = new URLSearchParams();
-  if (hasInstantHost) params.set("handoff", "1");
-  const query = `?${params}`;
+  if (savedTheme !== "system") params.set("theme", savedTheme);
+  const query = params.size ? `?${params}` : "";
   const targetUrl = isDev ? `${UI_DEV_URL}${query}` : `geefox://app/index.html${query}`;
   void mainWindow.loadURL(targetUrl);
 }
 
 const gotSingleLock = app.requestSingleInstanceLock();
-if (nativeBootStatusPath) {
-  try {
-    fs.writeFileSync(ownerStatusPath + ".tmp", String(process.pid), "ascii");
-    fs.renameSync(ownerStatusPath + ".tmp", ownerStatusPath);
-  } catch (error) {
-    console.error("Could not transfer sidecar ownership:", error.message);
-  }
-}
 if (!gotSingleLock) {
-  if (hasInstantHost) void requestQuit();
-  else app.quit();
+  app.quit();
 } else {
-  if (hasInstantHost) {
-    void sendHostCommand("PROGRESS:55|正在初始化 Core", 300);
-  }
-
   app.on("second-instance", showMainWindow);
 
   app.whenReady().then(() => {
-    void sendHostCommand("PROGRESS:64|正在加载工作台", 300);
+    recordBootBench("APP_READY_MS");
     setupWindowIpc();
     registerGeefoxProtocol();
-    setupSystemTray();
-    createInstantMainWindow();
-
-    // Check / adopt pre-warmed backend (or start if running standalone)
-    setTimeout(() => {
-      void startBackendSidecars();
-    }, isDev ? 100 : hasInstantHost ? 500 : 14000);
+    createMainWindow();
 
     app.on("activate", () => {
       if (quitInProgress) return;
       if (mainWindow) showMainWindow();
       else {
         sidecarsClosing = false;
-        createInstantMainWindow();
+        createMainWindow();
         void startBackendSidecars();
       }
     });
@@ -1148,8 +1237,6 @@ app.on("will-quit", () => {
   try {
     fs.rmSync(bootStatusPath, { force: true });
     fs.rmSync(agentStatusPath, { force: true });
-    fs.rmSync(ownerStatusPath, { force: true });
-    fs.rmSync(ownerStatusPath + ".tmp", { force: true });
   } catch {
     /* A shutdown-stage update can briefly hold the file open on Windows. */
   }

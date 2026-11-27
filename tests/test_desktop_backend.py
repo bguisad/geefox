@@ -69,7 +69,7 @@ def test_desktop_providers_and_api(tmp_path: Path) -> None:
         assert data["status"] == "ok"
         assert data["tasks"] == []
         assert all(rule["lastRunStatus"] == "idle" for rule in data["rules"])
-        assert [r["name"] for r in data["runtimes"]] == ["本地Chrome环境", "本地Edge环境", "本地CloakBrowser环境"]
+        assert [r["name"] for r in data["runtimes"]] == ["本地Edge环境", "本地Chrome环境", "本地CloakBrowser环境"]
         assert [r["features"] for r in data["runtimes"]] == [
             ["本地启动", "CDP连接"], ["本地启动", "CDP连接"], ["本地启动", "CDP连接", "随机指纹"],
         ]
@@ -167,7 +167,7 @@ def test_boot_detects_browser_binaries_and_preserves_saved_paths(tmp_path, monke
     app = create_desktop_app(data_dir=store.data_dir, report_boot_stage=stages.append)
     assert stages == ["database", "browsers", "actuator"]
     with TestClient(app) as client:
-        chrome_info, edge_info, cloak_info = client.get("/desktop/bootstrap").json()["runtimes"]
+        edge_info, chrome_info, cloak_info = client.get("/desktop/bootstrap").json()["runtimes"]
         assert chrome_info["executablePath"] == str(old_chrome)
         assert chrome_info["installation"] == {
             "installed": True, "executablePath": str(chrome), "configuredPathMissing": True, "packageInstalled": False,
@@ -559,6 +559,7 @@ def test_existing_runtime_data_migration(tmp_path) -> None:
         ))
     database.close()
     new = DesktopStore(tmp_path)
+    assert [r["id"] for r in new.list_runtimes()] == ["rt_local_edge", "rt_local_chrome", "rt_cloakbrowser"]
     assert new.get_runtime("rt_local_chrome")["connectionMode"] == "launch"
     assert new.get_runtime("rt_local_chrome")["probe"] == {}
     assert new.get_runtime("rt_local_edge")["connectionMode"] == "local-cdp"

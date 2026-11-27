@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import fs from "node:fs";
 import path from "node:path";
 
 // Adapt the shared Core renderer to Desktop's persistence, notices, and duration formatting.
@@ -16,9 +17,24 @@ const durationDisplays = [
   ["/geefox-orchestrator/src/components/debugger/LiveDebugDock.tsx", 'Math.round(step.durationMs) + " ms"', "formatDuration(step.durationMs)"],
 ] as const;
 
+const prebootLogoPath = path.resolve(__dirname, "src/assets/preboot-logo.png");
+const prebootLogoTag = 'src="./preboot-logo.png"';
+
 export default defineConfig({
   base: "./",
   plugins: [{
+    name: "desktop-inline-preboot-logo",
+    transformIndexHtml: {
+      order: "pre",
+      handler(html) {
+        if (!html.includes(prebootLogoTag)) {
+          throw new Error("Preboot logo tag not found in index.html. Update Desktop's inline plugin.");
+        }
+        const encoded = fs.readFileSync(prebootLogoPath).toString("base64");
+        return html.replace(prebootLogoTag, `src="data:image/png;base64,${encoded}"`);
+      },
+    },
+  }, {
     name: "desktop-agent-workflow-commit",
     enforce: "pre",
     transform(source, id) {

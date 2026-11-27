@@ -551,10 +551,11 @@ export function RuntimeEnvView({
   onProbeAll: () => Promise<void>;
   onNotice: (notice: OperationNotice) => void;
 }) {
-  const [selectedId, setSelectedId] = useState<string>(() => runtimes[0]?.id || "rt_local_chrome");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const current = runtimes.find((r) => r.id === selectedId) || runtimes[0];
+  const defaultRuntime = runtimes.find((r) => r.isDefault) || runtimes[0];
+  const current = (selectedId ? runtimes.find((r) => r.id === selectedId) : undefined) || defaultRuntime;
 
   const [drafts, setDrafts] = useState<Record<string, Partial<DesktopRuntimeProfile>>>({});
   if (!current) return <section className="desktop-page-view" aria-label="运行环境配置">
