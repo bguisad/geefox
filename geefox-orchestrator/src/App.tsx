@@ -124,17 +124,26 @@ export function App() {
   const showPalette = centerView === "flow" && libraryOpen && !focused;
   const issues = useMemo(() => analyzeWorkflowDiagnostics(workflow), [workflow, catalog]);
   const busy = isRunning || agentEditing;
-  const [theme, setTheme] = useState<"light" | "dark">(() => {
+  const [themePreference, setThemePreference] = useState<"system" | "light" | "dark">(() => {
     const saved = readPreference("theme");
-    if (saved === "dark" || saved === "light") return saved;
-    return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    return saved === "dark" || saved === "light" ? saved : "system";
   });
+  const [systemTheme, setSystemTheme] = useState<"light" | "dark">(() =>
+    matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  const theme = themePreference === "system" ? systemTheme : themePreference;
+
+  useEffect(() => {
+    const media = matchMedia("(prefers-color-scheme: dark)");
+    const update = () => setSystemTheme(media.matches ? "dark" : "light");
+    media.addEventListener("change", update);
+    update();
+    return () => media.removeEventListener("change", update);
+  }, []);
 
   useLayoutEffect(() => {
     document.body.dataset.theme = theme;
     if (theme === "dark") document.body.setAttribute("arco-theme", "dark");
     else document.body.removeAttribute("arco-theme");
-    savePreference("theme", theme);
   }, [theme]);
 
   useEffect(() => {
@@ -204,7 +213,11 @@ export function App() {
           <WorkflowFiles busy={busy} agentWorkflowId={agentWorkflowId} switchingBlocked={switchingBlocked} saveAnchor={saveAnchor} operationsRef={workflowFiles} onSaveFeedback={showSaveFeedback} />
           <WorkflowRunControls onFeedback={setRunFeedback} />
           <StudioButton className="studio-icon-button theme-switch" aria-label={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"}
-            title={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+            title={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"} onClick={() => {
+              const next = theme === "dark" ? "light" : "dark";
+              setThemePreference(next);
+              savePreference("theme", next);
+            }}>
             {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
           </StudioButton>
         </div>
