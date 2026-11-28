@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Modal } from "@arco-design/web-react";
-import { ChevronsRight, ListChecks, MonitorCog, Moon, Play, Settings, Sun, Waypoints } from "lucide-react";
+import { ArrowLeft, ChevronsRight, ListChecks, LoaderCircle, MonitorCog, Moon, Play, Settings, Sun, Waypoints } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
 import { StudioTooltipLayer } from "@/components/ui/StudioTooltipLayer";
@@ -670,8 +670,53 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       {inStudio ? (
         <Suspense
           fallback={
-            <div className="workbench grid place-items-center text-xs text-[var(--muted)]">
-              正在加载 Core 编排画布...
+            <div className="workbench desktop-studio-loading">
+              <header className="workbench-header">
+                <div className="workbench-identity">
+                  <div className="workbench-brand cursor-pointer" onClick={() => setNavTab(navTab === "studio-readonly" ? "tasks" : "rules")}>
+                    <span className="brand-mark">
+                      <img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" />
+                    </span>
+                    <h1>GeeFox <span className="desktop-brand-edition">Desktop</span></h1>
+                  </div>
+                  <span className="h-4 w-px bg-[var(--line)] mx-1" aria-hidden="true" />
+                  <span className="text-xs font-semibold text-[var(--muted)]">{pageSubtitle}</span>
+                </div>
+                <div />
+                <div className="header-actions">
+                  <StudioButton
+                    className="studio-button"
+                    onClick={() => setNavTab(navTab === "studio-readonly" ? "tasks" : "rules")}
+                    title={navTab === "studio-readonly" ? "返回任务中心" : "返回流程管理"}
+                  >
+                    <ArrowLeft size={14} />
+                    <span>{navTab === "studio-readonly" ? "返回任务中心" : "返回流程管理"}</span>
+                  </StudioButton>
+                  <StudioButton
+                    className="studio-icon-button theme-switch"
+                    aria-label={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"}
+                    title={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"}
+                    onClick={toggleTheme}
+                  >
+                    {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+                  </StudioButton>
+                  <WindowControls />
+                </div>
+              </header>
+              <main className="studio-workspace desktop-studio-loading-stage" role="status" aria-live="polite" aria-busy="true">
+                <div className="desktop-studio-loading-card">
+                  <div className="desktop-studio-loading-spinner" aria-hidden="true">
+                    <LoaderCircle size={24} className="desktop-studio-spin" />
+                  </div>
+                  <strong className="desktop-studio-loading-title">
+                    {navTab === "studio-readonly" ? "正在加载任务执行详情" : "正在加载流程编排画布"}
+                  </strong>
+                  <p className="desktop-studio-loading-desc">正在初始化画布引擎与节点组件…</p>
+                  <div className="desktop-studio-loading-track" aria-hidden="true">
+                    <div className="desktop-studio-loading-bar" />
+                  </div>
+                </div>
+              </main>
             </div>
           }
         >
@@ -820,7 +865,14 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
               />
             )}
             {navTab === "settings" && (
-              <Suspense fallback={<p className="text-xs text-[var(--muted)]" role="status">正在加载设置…</p>}>
+              <Suspense
+                fallback={
+                  <div className="desktop-view-loading" role="status" aria-live="polite">
+                    <LoaderCircle size={18} className="desktop-studio-spin" aria-hidden="true" />
+                    <span>正在加载设置…</span>
+                  </div>
+                }
+              >
                 <DesktopSettingsView general={generalSettings} startupMenus={DESKTOP_NAV_ITEMS} dataDir={dataDir}
                   maxParallel={taskResult.maxParallel}
                   onSaveGeneral={handleSaveGeneral} onSaveTaskLimit={handleChangeTaskLimit} onPreviewTheme={setThemePreview}

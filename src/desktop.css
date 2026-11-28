@@ -926,3 +926,94 @@
     padding-inline: 10px;
   }
 }
+
+/* Centered loading state for lazy-loaded Core studio & settings views */
+.desktop-studio-loading-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background-color: var(--canvas-bg);
+  background-image: radial-gradient(circle, var(--grid-dot) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.desktop-studio-loading-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  width: min(320px, 100%);
+  padding: 24px 28px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-panel);
+}
+.desktop-studio-loading-spinner {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.desktop-studio-loading-title {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--fg);
+}
+.desktop-studio-loading-desc {
+  margin: 0;
+  font-size: var(--desktop-caption-size);
+  color: var(--muted);
+}
+.desktop-studio-loading-track {
+  width: 180px;
+  height: 4px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: var(--surface-inset);
+  overflow: hidden;
+  position: relative;
+}
+.desktop-studio-loading-bar {
+  position: absolute;
+  inset-block: 0;
+  width: 42%;
+  border-radius: 999px;
+  background: var(--accent);
+  animation: desktop-studio-indeterminate 1.25s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+.desktop-studio-spin {
+  animation: desktop-studio-spin 0.9s linear infinite;
+}
+.desktop-view-loading {
+  height: 100%;
+  min-height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: var(--desktop-body-size);
+}
+@keyframes desktop-studio-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes desktop-studio-indeterminate {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(270%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .desktop-studio-spin {
+    animation: none;
+  }
+  .desktop-studio-loading-bar {
+    animation: none;
+    width: 60%;
+    transform: translateX(33%);
+  }
+}

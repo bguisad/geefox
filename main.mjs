@@ -943,6 +943,8 @@ function registerGeefoxProtocol() {
           init.signal = AbortSignal.timeout(2500);
         } else if (isBootstrapGet) {
           init.signal = AbortSignal.timeout(3000);
+        } else if (request.signal) {
+          init.signal = request.signal;
         }
         if (request.method !== "GET" && request.method !== "HEAD") {
           const buf = await request.arrayBuffer();
@@ -967,10 +969,15 @@ function registerGeefoxProtocol() {
             },
           });
         }
+        const outHeaders = buildCleanResponseHeaders(resp.headers);
+        if ((resp.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
+          outHeaders.set("Cache-Control", "no-cache, no-transform");
+          outHeaders.set("X-Content-Type-Options", "nosniff");
+        }
         return new Response(resp.body, {
           status: resp.status,
           statusText: resp.statusText,
-          headers: buildCleanResponseHeaders(resp.headers),
+          headers: outHeaders,
         });
       } catch (err) {
         const stillUp = await isTcpPortOpen(backendPort, "127.0.0.1", 120);

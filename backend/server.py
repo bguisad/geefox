@@ -548,8 +548,9 @@ def create_desktop_app(
             agent_origin = f"http://127.0.0.1:{agent_port}"
         target_url = f"{agent_origin}/{subpath}"
         body = await request.body()
-        headers = {k: v for k, v in request.headers.items() if k.lower() not in ("host", "content-length")}
-        client = httpx.AsyncClient(timeout=120.0, trust_env=False)
+        headers = {k: v for k, v in request.headers.items() if k.lower() not in ("host", "content-length", "accept-encoding")}
+        headers["accept-encoding"] = "identity"
+        client = httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0), trust_env=False)
         try:
             token = os.environ.get("GEEFOX_DESKTOP_SHUTDOWN_TOKEN", "")
             if not token:
@@ -573,7 +574,16 @@ def create_desktop_app(
                         await resp.aclose()
                         await client.aclose()
 
-                return StreamingResponse(_stream(), status_code=resp.status_code, media_type="text/event-stream")
+                return StreamingResponse(
+                    _stream(),
+                    status_code=resp.status_code,
+                    media_type="text/event-stream",
+                    headers={
+                        "Cache-Control": "no-cache, no-transform",
+                        "X-Accel-Buffering": "no",
+                        "X-Content-Type-Options": "nosniff",
+                    },
+                )
             data = await resp.aread()
             await resp.aclose()
             await client.aclose()
