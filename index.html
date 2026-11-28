@@ -22,12 +22,6 @@
             if (param === "dark" || param === "light" || param === "system") theme = param;
           } catch (e) {}
         }
-        if (!theme) {
-          try {
-            var legacy = localStorage.getItem("geefox.appearance.theme");
-            if (legacy === "dark" || legacy === "light") theme = legacy;
-          } catch (e) {}
-        }
         try {
           var dark = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
           if (dark) document.documentElement.dataset.prebootTheme = "dark";
@@ -72,7 +66,7 @@
       #preboot-splash {
         position: fixed;
         inset: 0;
-        z-index: 9999;
+        z-index: 99999;
         display: grid;
         place-items: center;
         overflow: hidden;
@@ -84,6 +78,16 @@
       #preboot-splash[data-fade="true"] {
         opacity: 0;
         pointer-events: none;
+      }
+      #preboot-splash[data-hidden="true"] {
+        display: none;
+        pointer-events: none;
+      }
+      #preboot-splash[data-mode="shutdown"] .preboot-winbar {
+        display: none;
+      }
+      #preboot-splash[data-mode="shutdown"] .preboot-brand {
+        animation: none;
       }
       .preboot-winbar {
         position: absolute;

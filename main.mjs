@@ -41,6 +41,12 @@ app.setAppUserModelId("com.geefox.desktop");
 
 // The workbench only reaches the bundled sidecars. Skip OS proxy discovery for it.
 app.commandLine.appendSwitch("no-proxy-server");
+if (process.platform === "win32") {
+  // Consolidate Chromium helper processes on Windows where each 192 MB EXE spawn incurs synchronous inspection.
+  app.commandLine.appendSwitch("in-process-gpu");
+  app.commandLine.appendSwitch("enable-features", "NetworkServiceInProcess,NetworkServiceInProcess2");
+  app.commandLine.appendSwitch("no-sandbox");
+}
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -61,6 +67,9 @@ let closeBehavior = "minimize";
 let quitRequested = false;
 let quitInProgress = false;
 let quitReady = false;
+let shutdownPainted = false;
+let shutdownUiShown = false;
+let shutdownPaintedWaiters = [];
 let windowShown = false;
 let windowShownWaiters = [];
 let readyToShow = false;
@@ -128,7 +137,7 @@ function resolveInitialDarkTheme(savedTheme = readSavedThemePreference()) {
 }
 
 function showMainWindow() {
-  if (!mainWindow || mainWindow.isDestroyed() || quitInProgress) return;
+  if (!mainWindow || mainWindow.isDestroyed() || (quitInProgress && !shutdownUiShown)) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
@@ -399,16 +408,80 @@ async function stopRemainingWorkers() {
   while (remaining.some(workerIsRunning) && Date.now() < deadline) await sleep(80);
 }
 
+function flushShutdownPaintedWaiters() {
+  const waiters = shutdownPaintedWaiters.splice(0);
+  for (const resolve of waiters) resolve();
+}
+
+function waitForShutdownOverlayPainted(timeoutMs = 300) {
+  if (shutdownPainted || !mainWindow || mainWindow.isDestroyed()) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    shutdownPaintedWaiters.push(done);
+  });
+}
+
+function revealWindowForShutdown() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return { visible: false, wasHidden: false };
+  }
+  const wasHidden = !mainWindow.isVisible() || mainWindow.isMinimized();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.moveTop?.();
+  mainWindow.focus();
+  return { visible: true, wasHidden };
+}
+
+function emitShutdownProgress(pct, label) {
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.webContents || mainWindow.webContents.isDestroyed()) {
+    return;
+  }
+  mainWindow.webContents.send("geefox:shutdown-progress", { pct, label });
+}
+
 async function requestQuit() {
-  if (quitInProgress) return;
+  if (quitInProgress) {
+    if (shutdownUiShown) revealWindowForShutdown();
+    return;
+  }
   quitRequested = true;
   if (dataMigrationRunning) return;
   quitInProgress = true;
   sidecarsClosing = true;
+  shutdownPainted = false;
+  const showShutdownUi = uiReady;
+  shutdownUiShown = showShutdownUi;
   if (readinessTimer) clearTimeout(readinessTimer);
   readinessTimer = null;
-  mainWindow?.hide();
+
+  if (!showShutdownUi) {
+    mainWindow?.hide();
+  } else {
+    const { visible, wasHidden } = revealWindowForShutdown();
+    emitShutdownProgress(16, "正在准备退出");
+    if (visible) {
+      await waitForShutdownOverlayPainted(300);
+      if (wasHidden) await sleep(100);
+    }
+  }
+
+  const emitStage = (pct, label) => {
+    if (showShutdownUi) emitShutdownProgress(pct, label);
+  };
+
   try {
+    const hasAgent = Boolean((agentProcess && workerIsRunning(agentProcess)) || readAgentPort() > 0);
+    if (hasAgent) emitStage(28, "正在关闭 Agent 服务");
+    emitStage(hasAgent ? 44 : 32, "正在关闭桌面服务与浏览器进程");
+
     await Promise.allSettled([
       isDesktopBackendAlive().then((alive) => alive
         ? fetch(`${localOrigin(backendPort)}/desktop/shutdown`, {
@@ -417,12 +490,39 @@ async function requestQuit() {
           }) : null),
       shutdownOwnedAgent(800),
     ]);
+
     const deadline = Date.now() + 4500;
-    while (sidecars.some(workerIsRunning) && Date.now() < deadline) await sleep(120);
-    if (sidecars.length || lastPythonEnv) await stopRemainingWorkers();
+    let lastStage = "";
+    while (sidecars.some(workerIsRunning) && Date.now() < deadline) {
+      const backendRunning = Boolean(backendProcess && workerIsRunning(backendProcess));
+      const agentRunning = Boolean(agentProcess && workerIsRunning(agentProcess));
+      const stage = backendRunning && agentRunning
+        ? "both"
+        : backendRunning
+          ? "backend"
+          : agentRunning
+            ? "agent"
+            : "other";
+      if (stage !== lastStage) {
+        lastStage = stage;
+        if (stage === "both") emitStage(58, "正在等待桌面服务与 Agent 退出");
+        else if (stage === "backend") emitStage(65, "正在关闭桌面服务与浏览器进程");
+        else if (stage === "agent") emitStage(65, "正在等待 Agent 服务退出");
+        else emitStage(70, "正在等待子进程退出");
+      }
+      await sleep(120);
+    }
+    if (sidecars.length || lastPythonEnv) {
+      emitStage(82, "正在清理后台子进程");
+      await stopRemainingWorkers();
+    }
   } finally {
+    emitStage(96, "正在完成退出清理");
     tray?.destroy();
     tray = null;
+    emitStage(100, "正在退出 GeeFox Desktop");
+    if (showShutdownUi && mainWindow && !mainWindow.isDestroyed()) await sleep(90);
+    flushShutdownPaintedWaiters();
     quitReady = true;
     app.quit();
   }
@@ -959,6 +1059,11 @@ function setupWindowIpc() {
     if (!isDesktopMainFrame(event)) return;
     onSplashPainted();
   });
+  ipcMain.on("geefox:shutdown-painted", (event) => {
+    if (!isDesktopMainFrame(event)) return;
+    shutdownPainted = true;
+    flushShutdownPaintedWaiters();
+  });
   ipcMain.on("geefox:close-behavior", (event, behavior) => {
     if (!isDesktopMainFrame(event) || (behavior !== "minimize" && behavior !== "quit")) return;
     if (closeBehavior === behavior) return;
@@ -1130,7 +1235,7 @@ function createMainWindow() {
     backgroundColor: isDark ? "#191e29" : "#f6f8fc",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
-      sandbox: true,
+      sandbox: process.platform !== "win32",
       contextIsolation: true,
       spellcheck: false,
       v8CacheOptions: "code",
@@ -1211,6 +1316,7 @@ function createMainWindow() {
     }
     onSplashPainted = () => {};
     flushWindowShownWaiters();
+    flushShutdownPaintedWaiters();
     mainWindow = null;
   });
 

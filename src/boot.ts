@@ -33,9 +33,13 @@ const BACKEND_STAGES: Readonly<Record<string, { pct: number; label: string }>> =
 
 let lastProgress = 14;
 let lastText = "";
+let shutdownActive = false;
+let shutdownPaintedNotified = false;
+let lastShutdownProgress = 0;
+let fadeTimer: number | null = null;
 
 function setBootProgress(progress: number, text: string) {
-  if (progress < lastProgress || (progress === lastProgress && text === lastText)) return;
+  if (shutdownActive || progress < lastProgress || (progress === lastProgress && text === lastText)) return;
   lastProgress = progress;
   lastText = text;
 
@@ -46,6 +50,68 @@ function setBootProgress(progress: number, text: string) {
   if (track) track.setAttribute("aria-valuenow", String(progress));
   if (label) label.textContent = text;
 }
+
+function syncPrebootTheme() {
+  const theme = document.body?.dataset?.theme;
+  if (theme === "dark") document.documentElement.dataset.prebootTheme = "dark";
+  else if (theme === "light") delete document.documentElement.dataset.prebootTheme;
+}
+
+function applyShutdownProgress(rawPct: number, label: string) {
+  if (fadeTimer !== null) {
+    window.clearTimeout(fadeTimer);
+    fadeTimer = null;
+  }
+  const firstEntry = !shutdownActive;
+  shutdownActive = true;
+  syncPrebootTheme();
+
+  const progress = Math.max(firstEntry ? 0 : lastShutdownProgress, Math.min(100, Math.round(rawPct)));
+  lastShutdownProgress = progress;
+
+  const splash = document.getElementById("preboot-splash");
+  const fill = document.getElementById("preboot-fill");
+  const track = document.getElementById("preboot-track");
+  const statusText = document.getElementById("preboot-status-text");
+
+  if (fill && firstEntry) {
+    fill.style.transition = "none";
+    fill.style.width = `${progress}%`;
+    void fill.offsetWidth;
+    fill.style.transition = "";
+  } else if (fill) {
+    fill.style.width = `${progress}%`;
+  }
+  if (track) {
+    track.setAttribute("aria-label", "退出进度");
+    track.setAttribute("aria-valuenow", String(progress));
+  }
+  if (statusText) statusText.textContent = label;
+
+  if (splash) {
+    const wasHidden = splash.dataset.hidden === "true";
+    splash.dataset.mode = "shutdown";
+    if (wasHidden) {
+      delete splash.dataset.hidden;
+      splash.dataset.fade = "true";
+      void splash.offsetWidth;
+    }
+    delete splash.dataset.fade;
+  }
+
+  if (!shutdownPaintedNotified) {
+    shutdownPaintedNotified = true;
+    void nextFrame().then(() => {
+      window.geefoxDesktop?.notifyShutdownPainted?.();
+    });
+  }
+}
+
+window.geefoxDesktop?.onShutdownProgress?.((payload) => {
+  if (payload && typeof payload.label === "string") {
+    applyShutdownProgress(Number(payload.pct) || 18, payload.label);
+  }
+});
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
@@ -202,18 +268,22 @@ async function runBootSequence() {
 
   const rootEl = document.getElementById("root");
   if (rootEl) appModule.mountDesktopApp(rootEl, finalBootstrap);
-  if (isDesktopProtocol) {
-    void fetch("/__boot__/ui-ready", { method: "POST" }).catch(() => {});
-  }
 
   await nextFrame();
   setBootProgress(100, "加载完成 即将启动");
 
   await sleep(160);
+  if (shutdownActive) return;
+  if (isDesktopProtocol) {
+    void fetch("/__boot__/ui-ready", { method: "POST" }).catch(() => {});
+  }
   const splash = document.getElementById("preboot-splash");
   if (splash) {
     splash.dataset.fade = "true";
-    window.setTimeout(() => splash.remove(), 280);
+    fadeTimer = window.setTimeout(() => {
+      fadeTimer = null;
+      if (!shutdownActive) splash.dataset.hidden = "true";
+    }, 280);
   }
 }
 

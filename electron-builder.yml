@@ -68,6 +68,7 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: "GeeFox Desktop"
+  include: build/installer.nsh
   artifactName: "GeeFox-Desktop-Setup-${version}-${arch}.${ext}"
 
 portable:

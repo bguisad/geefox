@@ -10,6 +10,8 @@ declare global {
       setCloseBehavior?: (behavior: "minimize" | "quit") => void;
       setGpuAcceleration?: (enabled: boolean) => void;
       notifySplashPainted?: () => void;
+      notifyShutdownPainted?: () => void;
+      onShutdownProgress?: (listener: (payload: { pct: number; label: string }) => void) => () => void;
       minimize?: () => void;
       toggleMaximize?: () => void;
       close?: () => void;

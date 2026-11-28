@@ -1,5 +1,15 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
+let latestShutdownProgress = null;
+const shutdownListeners = new Set();
+
+ipcRenderer.on("geefox:shutdown-progress", (_event, payload) => {
+  latestShutdownProgress = payload;
+  for (const listener of shutdownListeners) {
+    listener(payload);
+  }
+});
+
 contextBridge.exposeInMainWorld("geefoxDesktop", {
   isElectron: true,
   platform: process.platform,
@@ -7,6 +17,15 @@ contextBridge.exposeInMainWorld("geefoxDesktop", {
   setCloseBehavior: (behavior) => ipcRenderer.send("geefox:close-behavior", behavior),
   setGpuAcceleration: (enabled) => ipcRenderer.send("geefox:gpu-acceleration", enabled),
   notifySplashPainted: () => ipcRenderer.send("geefox:splash-painted"),
+  notifyShutdownPainted: () => ipcRenderer.send("geefox:shutdown-painted"),
+  onShutdownProgress: (listener) => {
+    if (typeof listener !== "function") return () => {};
+    shutdownListeners.add(listener);
+    if (latestShutdownProgress) listener(latestShutdownProgress);
+    return () => {
+      shutdownListeners.delete(listener);
+    };
+  },
   minimize: () => ipcRenderer.send("geefox:window-minimize"),
   toggleMaximize: () => ipcRenderer.send("geefox:window-toggle-maximize"),
   close: () => ipcRenderer.send("geefox:window-close"),
