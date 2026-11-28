@@ -175,6 +175,7 @@ class GeeFoxRuleAgent:
                 base_url=active_cfg.baseUrl,
                 api_key=active_cfg.apiKey,
                 timeout=90.0,
+                default_headers={"Accept-Encoding": "identity"},
             )
         except (TypeError, ValueError) as exc:
             yield {"type": "error", "content": f"Agent 无法初始化: {exc}", "timestamp": utc_now_iso()}
@@ -342,7 +343,7 @@ class GeeFoxRuleAgent:
                     yield {"type": "error", "content": f"新建流程失败。{last_workspace_error}", "timestamp": utc_now_iso()}
                     return
 
-            turns = final_review_turns = 0
+            turns = final_review_turns = stream_turn = 0
             while True:
                 review_only = turns >= max_turns or stops_after_failure >= 2
                 if review_only:
@@ -368,8 +369,11 @@ class GeeFoxRuleAgent:
                     stream=True,
                 )
 
+                stream_turn += 1
+                turn_id = f"turn_{stream_turn}"
                 assistant_text = ""
-                hold_text = bool(rejected_scope_edits) or needs_check() or needs_review()
+                tentative_text = bool(rejected_scope_edits) or needs_check() or needs_review()
+                streamed_text = False
                 tool_calls_acc: dict[int, dict[str, Any]] = {}
 
                 async for chunk in stream:
@@ -383,8 +387,14 @@ class GeeFoxRuleAgent:
 
                     if delta.content:
                         assistant_text += delta.content
-                        if not hold_text:
-                            yield {"type": "text_delta", "content": delta.content, "timestamp": utc_now_iso()}
+                        if not review_only:
+                            streamed_text = True
+                            yield {
+                                "type": "text_delta",
+                                "content": delta.content,
+                                "turnId": turn_id,
+                                "timestamp": utc_now_iso(),
+                            }
 
                     if delta.tool_calls:
                         for tc in delta.tool_calls:
@@ -409,9 +419,9 @@ class GeeFoxRuleAgent:
                     if review_only:
                         continue
                     if not (rejected_scope_edits or needs_check() or needs_review()):
-                        if hold_text and assistant_text:
-                            yield {"type": "text_delta", "content": assistant_text, "timestamp": utc_now_iso()}
                         break
+                    if tentative_text and streamed_text:
+                        yield {"type": "text_discard", "turnId": turn_id, "timestamp": utc_now_iso()}
                     if not rejected_scope_edits and needs_check() and checked_revision != revision:
                         async for event in call_tool(DRY_RUN_TOOL, {"maxIterationsCap": 2}):
                             yield event
@@ -433,8 +443,6 @@ class GeeFoxRuleAgent:
 
                 if not review_only:
                     stops_after_failure = 0
-                if hold_text and assistant_text and not review_only:
-                    yield {"type": "text_delta", "content": assistant_text, "timestamp": utc_now_iso()}
                 ordered_tcs = [tool_calls_acc[k] for k in sorted(tool_calls_acc.keys())]
                 if review_only:
                     ordered_tcs = [tc for tc in ordered_tcs if tc["function"]["name"] == OUTPUT_REVIEW_TOOL]

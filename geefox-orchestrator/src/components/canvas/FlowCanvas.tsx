@@ -8,7 +8,7 @@ import {
 import { createContainerNodePlugin } from "@flowgram.ai/free-container-plugin";
 import { createMinimapPlugin, FlowMinimapService, MinimapRender } from "@flowgram.ai/minimap-plugin";
 import { Modal } from "@arco-design/web-react";
-import { LayoutDashboard, Maximize, Minus, PackagePlus, Plus, Redo2, Undo2 } from "lucide-react";
+import { LayoutDashboard, LoaderCircle, Maximize, Minus, PackagePlus, Plus, Redo2, Undo2 } from "lucide-react";
 import { NODE_LIBRARY_MAP, NODE_SPEC_MAP } from "@/protocol/types";
 import { isAgentEditing, useWorkflowStore, type NodeConnection } from "@/store/useWorkflowStore";
 import { StudioButton } from "@/components/ui/StudioButton";
@@ -512,6 +512,15 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
       }
     }}>
     <EditorRenderer className="flowgram-editor" />
+    {!ready && <div className="canvas-loading-overlay" role="status" aria-live="polite" aria-busy="true">
+      <div className="canvas-loading-card">
+        <span className="canvas-loading-spinner" aria-hidden="true">
+          <LoaderCircle size={22} className="canvas-loading-spin" />
+        </span>
+        <strong>正在准备编排画布</strong>
+        <span>正在渲染流程图节点…</span>
+      </div>
+    </div>}
     {contextMenu && <div className="canvas-context-menu floating-panel" role="menu" aria-label="画布操作"
       data-canvas-obstacle tabIndex={-1} ref={menuRef}
       style={{ left: `clamp(8px, ${contextMenu.menu.x}px, calc(100% - 176px))`, top: `clamp(8px, ${contextMenu.menu.y}px, calc(100% - 184px))` }}

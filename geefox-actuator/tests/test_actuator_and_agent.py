@@ -1320,7 +1320,12 @@ async def test_agent_requires_current_execution_and_quality_review(monkeypatch, 
         [{"role": "user", "content": "读取两条详情"}], max_turns=max_turns
     )]
     assert any("调用工具修复根因" in str(message["content"]) for message in prompts[3])
-    text = [event["content"] for event in events if event["type"] == "text_delta"]
+    discarded_turns = {event["turnId"] for event in events if event["type"] == "text_discard"}
+    text = [
+        event["content"]
+        for event in events
+        if event["type"] == "text_delta" and event.get("turnId") not in discarded_turns
+    ]
     if outcome.startswith("accepted"):
         assert [name for name, _ in calls].count("actuator_dry_run_workflow") == 2
         assert events[-1]["type"] == "done" and events[-1]["verified"] is True
@@ -1338,6 +1343,82 @@ async def test_agent_requires_current_execution_and_quality_review(monkeypatch, 
         assert events[-1]["type"] == "error" and "数据质量验收未通过" in events[-1]["content"]
         assert available_tools[-2:] == [["actuator_review_output"], ["actuator_review_output"]]
         assert text == []
+
+
+@pytest.mark.asyncio
+async def test_agent_streams_text_deltas_incrementally_during_unverified_turns(monkeypatch):
+    turn_index = 0
+
+    async def create_completion(**_kwargs):
+        nonlocal turn_index
+        current = turn_index
+        turn_index += 1
+
+        async def stream():
+            if current == 0:
+                call = SimpleNamespace(index=0, id="call_0",
+                                       function=SimpleNamespace(name="canvas_upsert_node", arguments='{"id":"n1"}'))
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="", tool_calls=[call]))])
+            elif current == 1:
+                # Unverified turn: text chunks must be emitted incrementally BEFORE the tool call.
+                for tok in ["正在", "准备", "发起", "试跑"]:
+                    yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=tok, tool_calls=[]))])
+                call = SimpleNamespace(index=0, id="call_1",
+                                       function=SimpleNamespace(name="actuator_dry_run_workflow", arguments="{}"))
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="", tool_calls=[call]))])
+            elif current == 2:
+                # Premature no-tool completion claim while needs_review() is still True -> streamed then discarded.
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="假完成。", tool_calls=[]))])
+            elif current == 3:
+                call = SimpleNamespace(index=0, id="call_3", function=SimpleNamespace(
+                    name="actuator_review_output", arguments='{"runId":"r1","decision":"accept","reason":"ok"}'
+                ))
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="", tool_calls=[call]))])
+            else:
+                for tok in ["全部", "完成。"]:
+                    yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=tok, tool_calls=[]))])
+
+        return stream()
+
+    async def aclose():
+        pass
+
+    class FakeToolkit:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def execute_tool(self, name, _args):
+            if name == "canvas_upsert_node":
+                return {"ok": True}, [{"op": "add_node"}], None
+            if name == "actuator_dry_run_workflow":
+                report = {"ok": True, "status": "completed", "runId": "r1", "maxIterationsCap": 2}
+                return report, [], {"type": "dry_run_report", "report": report}
+            report = {"ok": True, "status": "accepted", "runId": "r1"}
+            return report, [], {"type": "output_review", "report": report}
+
+        close = staticmethod(aclose)
+
+    fake_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create_completion)), close=aclose
+    )
+    monkeypatch.setattr("geefox_agent.agent.AsyncOpenAI", lambda **_kwargs: fake_client)
+    monkeypatch.setattr("geefox_agent.agent.ActuatorToolkit", FakeToolkit)
+    agent = GeeFoxRuleAgent(LLMSettings(apiKey="test"))
+    events = [event async for event in agent.stream_session([{"role": "user", "content": "测试流式输出"}])]
+
+    dry_run_call_idx = next(
+        i for i, ev in enumerate(events) if ev["type"] == "tool_call" and ev["toolName"] == "actuator_dry_run_workflow"
+    )
+    pre_dry_run_deltas = [ev["content"] for ev in events[:dry_run_call_idx] if ev["type"] == "text_delta"]
+    assert pre_dry_run_deltas == ["正在", "准备", "发起", "试跑"]
+
+    discarded_turns = {ev["turnId"] for ev in events if ev["type"] == "text_discard"}
+    assert len(discarded_turns) == 1
+    committed_text = "".join(
+        ev["content"] for ev in events if ev["type"] == "text_delta" and ev.get("turnId") not in discarded_turns
+    )
+    assert "假完成。" not in committed_text
+    assert committed_text == "正在准备发起试跑全部完成。"
 
 
 @pytest.mark.asyncio

@@ -87,7 +87,9 @@ interface ToolResult {
 type AgentEvent =
   | { type: "status"; content?: string }
   | { type: "thinking" | "done" }
-  | { type: "text_delta" | "error"; content: string }
+  | { type: "text_delta"; content: string; turnId?: string }
+  | { type: "text_discard"; turnId: string }
+  | { type: "error"; content: string }
   | { type: "graph_patch"; patches: GraphPatchOp[] }
   | { type: "workflow_operation"; requestId: string; operation: WorkflowOperation }
   | { type: "recon_summary"; recon: ReconSummary }
@@ -98,7 +100,8 @@ type AgentEvent =
 
 type AgentFeedPart =
   | { type: "changes"; report: AgentChangesReport }
-  | { type: "text" | "error"; content: string }
+  | { type: "text"; content: string; turnId?: string }
+  | { type: "error"; content: string }
   | { type: "tool_call"; toolName: string; toolArgs: ToolArgs; result?: ToolResult | null }
   | Extract<AgentEvent, { type: "recon_summary" | "dry_run_report" | "output_review" }>;
 
@@ -107,10 +110,14 @@ function applyAgentEvent(parts: AgentFeedPart[], event: AgentEvent): AgentFeedPa
     case "text_delta": {
       if (!event.content) return parts;
       const last = parts.at(-1);
-      if (last?.type === "text") {
-        return [...parts.slice(0, -1), { type: "text", content: last.content + event.content }];
+      if (last?.type === "text" && last.turnId === event.turnId) {
+        return [...parts.slice(0, -1), { type: "text", content: last.content + event.content, turnId: event.turnId }];
       }
-      return [...parts, { type: "text", content: event.content }];
+      return [...parts, { type: "text", content: event.content, turnId: event.turnId }];
+    }
+    case "text_discard": {
+      const next = parts.filter((part) => !(part.type === "text" && part.turnId === event.turnId));
+      return next.length === parts.length ? parts : next;
     }
     case "tool_call":
     case "recon_summary":
@@ -180,13 +187,15 @@ function AgentReport({ icon: Icon, heading, note, status, children }: {
   </section>;
 }
 
-function AgentFeedEntry({ part, streaming, markdown }: { part: AgentFeedPart; streaming: boolean; markdown: boolean }) {
+function AgentFeedEntry({ part, streaming, activeText, markdown }: {
+  part: AgentFeedPart; streaming: boolean; activeText?: boolean; markdown: boolean;
+}) {
   switch (part.type) {
     case "changes":
       return <AgentChanges report={part.report} />;
     case "text":
       return markdown ? (
-        <div className="copilot-markdown">
+        <div className="copilot-markdown" data-streaming={activeText ? "true" : undefined}>
           <ReactMarkdown
             remarkPlugins={MARKDOWN_PLUGINS}
             skipHtml
@@ -445,7 +454,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
         return;
       }
       if (event.type === "thinking") return;
-      if (event.type === "tool_result") setThinking(true);
+      if (event.type === "tool_result" || event.type === "text_discard") setThinking(true);
       if (event.type === "tool_call" || event.type === "done" || event.type === "error"
         || (event.type === "text_delta" && event.content.trim())) setThinking(false);
       setFeed((items) => {
@@ -453,6 +462,83 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
         if (item?.id !== asstId) return items;
         const parts = applyAgentEvent(item.parts, event);
         return parts === item.parts ? items : [...items.slice(0, -1), { ...item, parts }];
+      });
+    };
+    const reducedMotion = typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    let pendingChars: string[] = [];
+    let pendingTurnId: string | undefined;
+    let frameHandle: { kind: "raf" | "timer"; id: number } | null = null;
+    let lastTick = 0;
+    let charBudget = 0;
+    let drainWaiters: Array<() => void> = [];
+    const resolveDrainWaiters = () => {
+      const waiters = drainWaiters;
+      drainWaiters = [];
+      for (const resolve of waiters) resolve();
+    };
+    const cancelPendingFrame = () => {
+      if (frameHandle === null) return;
+      if (frameHandle.kind === "raf") window.cancelAnimationFrame(frameHandle.id);
+      else window.clearTimeout(frameHandle.id);
+      frameHandle = null;
+    };
+    const dropPendingText = (turnId?: string) => {
+      if (turnId === undefined || pendingTurnId === turnId) {
+        cancelPendingFrame();
+        pendingChars = [];
+        pendingTurnId = undefined;
+        lastTick = 0;
+        charBudget = 0;
+        resolveDrainWaiters();
+      }
+    };
+    const schedulePendingStep = () => {
+      if (frameHandle !== null || !pendingChars.length || controller.signal.aborted) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        frameHandle = { kind: "timer", id: window.setTimeout(stepPendingText, 16) };
+      } else {
+        frameHandle = { kind: "raf", id: window.requestAnimationFrame(stepPendingText) };
+      }
+    };
+    const stepPendingText = () => {
+      frameHandle = null;
+      if (!pendingChars.length || controller.signal.aborted) {
+        lastTick = 0;
+        charBudget = 0;
+        resolveDrainWaiters();
+        return;
+      }
+      const now = performance.now();
+      if (lastTick === 0) {
+        lastTick = now;
+        charBudget = Math.max(charBudget, 1);
+      } else {
+        const dtSec = Math.min(0.05, Math.max(0.004, (now - lastTick) / 1000));
+        lastTick = now;
+        const charsPerSec = Math.min(420, Math.max(90, pendingChars.length * 0.65));
+        charBudget += dtSec * charsPerSec;
+      }
+      const take = Math.min(pendingChars.length, Math.floor(charBudget));
+      if (take >= 1) {
+        const chunk = pendingChars.splice(0, take).join("");
+        charBudget -= take;
+        const turnId = pendingTurnId;
+        if (!pendingChars.length) {
+          pendingTurnId = undefined;
+          lastTick = 0;
+          charBudget = 0;
+        }
+        receiveEvent({ type: "text_delta", content: chunk, turnId });
+      }
+      if (pendingChars.length > 0) schedulePendingStep();
+      else resolveDrainWaiters();
+    };
+    const drainPendingText = (): Promise<void> => {
+      if (!pendingChars.length || controller.signal.aborted) return Promise.resolve();
+      schedulePendingStep();
+      return new Promise((resolve) => {
+        drainWaiters.push(resolve);
       });
     };
     let hasCheckpoint = false;
@@ -475,6 +561,8 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
       });
     };
 
+    const onAbort = () => { dropPendingText(); };
+    controller.signal.addEventListener("abort", onAbort, { once: true });
     try {
       const resp = await fetch("/api/agent/chat/stream", {
         method: "POST",
@@ -497,6 +585,30 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
       let receivedTerminal = false;
       for await (const { data } of readSse(resp.body)) {
         const evt = data as AgentEvent;
+        if (evt.type === "text_delta") {
+          if (!evt.content) continue;
+          if (reducedMotion) {
+            receiveEvent(evt);
+          } else {
+            if (pendingChars.length > 0 && pendingTurnId !== evt.turnId) {
+              await drainPendingText();
+              controller.signal.throwIfAborted();
+            }
+            pendingTurnId = evt.turnId;
+            pendingChars.push(...Array.from(evt.content));
+            schedulePendingStep();
+          }
+          continue;
+        }
+        if (evt.type === "text_discard") {
+          dropPendingText(evt.turnId);
+          receiveEvent(evt);
+          continue;
+        }
+        if (evt.type !== "thinking" && pendingChars.length > 0) {
+          await drainPendingText();
+          controller.signal.throwIfAborted();
+        }
         if (evt.type === "workflow_operation") {
           controller.signal.throwIfAborted();
           const previous = currentAgentWorkflow();
@@ -557,10 +669,20 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
       }
       if (!receivedTerminal) throw new Error("Agent 连接提前结束，已收到的画布改动仍可撤销。");
     } catch (error) {
+      if (controller.signal.aborted) {
+        dropPendingText();
+      } else if (pendingChars.length > 0) {
+        const remaining = pendingChars.join("");
+        const turnId = pendingTurnId;
+        dropPendingText();
+        receiveEvent({ type: "text_delta", content: remaining, turnId });
+      }
       const message = controller.signal.aborted ? "已停止生成。"
         : error instanceof Error ? error.message : "Agent 请求失败";
       receiveEvent({ type: "error", content: message });
     } finally {
+      controller.signal.removeEventListener("abort", onAbort);
+      dropPendingText();
       reportChanges(currentAgentWorkflow());
       requestRef.current = null;
       setThinking(false);
@@ -612,6 +734,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
             >
               {msg.parts.map((part, index) => (
                 <AgentFeedEntry key={index} part={part} streaming={streaming && msg === feed.at(-1)}
+                  activeText={streaming && msg === feed.at(-1) && index === msg.parts.length - 1 && !thinking}
                   markdown={msg.role === "assistant"} />
               ))}
               {msg.role === "assistant" && msg === feed.at(-1) && streaming && thinking && <AgentThinking />}
