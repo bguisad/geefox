@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Switch } from "@arco-design/web-react";
 import {
-  Check, CheckCircle2, CircleAlert, Clock, Copy, Download, ExternalLink, FilePlus2, FolderOpen, Globe, Loader2,
-  Pause, Pencil, Play, Search, Square, Trash2, Upload, Wrench, X, XCircle,
+  Blocks, Check, CheckCircle2, CircleAlert, Clock, Copy, Download, ExternalLink, FilePlus2, FolderOpen, Globe, Loader2,
+  Pause, Pencil, Play, Search, ShieldAlert, Square, Trash2, Upload, Wrench, X, XCircle,
 } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
@@ -11,7 +11,8 @@ import { DesktopRuleThumbnail } from "./DesktopRuleThumbnail";
 import { DesktopPageHeading } from "./DesktopPageHeading";
 import { SETTINGS_SAVED_TITLE, type OperationNotice } from "./DesktopNotice";
 import { formatDuration } from "./formatDuration";
-import type { GFlowWorkflow, StepTrace } from "@/protocol/types";
+import type { GFlowWorkflow, HumanCheckpointPrompt, StepTrace } from "@/protocol/types";
+import type { NodeExecStatus } from "@/store/useWorkflowStore";
 
 export interface DesktopRuntimeProfile {
   id: string;
@@ -82,6 +83,23 @@ export function isActiveTaskStatus(status: DesktopTaskStatus) {
   return status === "queued" || status === "running" || status === "pausing" || status === "paused";
 }
 
+export interface PendingTaskCheckpoint {
+  runId: string;
+  ruleId: string;
+  ruleName: string;
+  runtimeName: string;
+  sessionId?: string | null;
+  checkpoint: HumanCheckpointPrompt;
+}
+
+export interface DesktopTaskLiveState {
+  nodeStatuses: Record<string, NodeExecStatus>;
+  nodeDurations: Record<string, number>;
+  nodeErrors: Record<string, string>;
+  loopIterations: Record<string, number>;
+  activeNodeIds: string[];
+}
+
 export interface DesktopTaskSummary {
   runId: string;
   ruleId: string;
@@ -99,15 +117,21 @@ export interface DesktopTaskSummary {
   startedAt: string | null;
   queuePosition: number | null;
   finishedAt?: string | null;
+  sessionId?: string | null;
+  activeCheckpoint?: HumanCheckpointPrompt | null;
 }
 
 export interface DesktopTaskDetail extends DesktopTaskSummary {
   workflowSnapshot: GFlowWorkflow;
   traces: StepTrace[];
   datasets: Record<string, any[]>;
+  liveState?: DesktopTaskLiveState | null;
 }
 
 export function taskProgressText(task: DesktopTaskSummary) {
+  if (task.activeCheckpoint) {
+    return `等待人工介入 · ${task.activeCheckpoint.title || task.activeCheckpoint.nodeLabel || "请在实时浏览器中处理"}`;
+  }
   if (task.status === "queued" && task.queuePosition) return `排队第 ${task.queuePosition} 位`;
   if (task.status === "pausing") return "当前节点结束后暂停";
   if (task.status === "paused") return `${task.completedSteps} / ${task.totalSteps} 步 · 等待继续`;
@@ -115,6 +139,9 @@ export function taskProgressText(task: DesktopTaskSummary) {
 }
 
 export function DesktopTaskStatusBadge({ task }: { task: DesktopTaskSummary }) {
+  if ((task.status === "running" || task.status === "pausing") && task.activeCheckpoint) {
+    return <span className="desktop-badge desktop-badge-warning desktop-badge-human"><ShieldAlert size={12} />等待人工介入</span>;
+  }
   switch (task.status) {
     case "completed":
       return <span className="desktop-badge desktop-badge-success"><Check size={12} />已完成</span>;
@@ -136,6 +163,7 @@ export interface DesktopTaskStats {
   total: number;
   running: number;
   paused?: number;
+  waitingHuman?: number;
   queued: number;
   completed: number;
   failed: number;
@@ -149,9 +177,10 @@ export interface DesktopTaskPage {
   page: number;
   pageSize: number;
   maxParallel: number;
+  pendingCheckpoints?: PendingTaskCheckpoint[];
 }
 
-export const EMPTY_TASK_STATS: DesktopTaskStats = { total: 0, running: 0, paused: 0, queued: 0, completed: 0, failed: 0, totalRows: 0 };
+export const EMPTY_TASK_STATS: DesktopTaskStats = { total: 0, running: 0, paused: 0, waitingHuman: 0, queued: 0, completed: 0, failed: 0, totalRows: 0 };
 
 export function RulesManagerView({
   rules,
@@ -161,6 +190,7 @@ export function RulesManagerView({
   onImportRule,
   onDuplicateRule,
   onDeleteRule,
+  onOpenNodeManager,
   onNotice,
 }: {
   rules: DesktopRuleRecord[];
@@ -170,6 +200,7 @@ export function RulesManagerView({
   onImportRule: (file: File) => void;
   onDuplicateRule: (rule: DesktopRuleRecord) => void;
   onDeleteRule: (rule: DesktopRuleRecord) => void;
+  onOpenNodeManager: () => void;
   onNotice: (notice: OperationNotice) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -215,6 +246,10 @@ export function RulesManagerView({
           </div>
 
           <div className="flex items-center gap-2">
+            <StudioButton className="studio-button" onClick={onOpenNodeManager}>
+              <Blocks size={14} />
+              <span>节点管理器</span>
+            </StudioButton>
             <input
               ref={fileInput}
               hidden
@@ -371,13 +406,13 @@ export function TaskCenterView({
   onStatusChange: (status: DesktopTaskStatusFilter) => void;
   onPage: (page: number) => void;
   loading: boolean;
-  onOpenTaskDetail: (runId: string) => void;
+  onOpenTaskDetail: (runId: string, options?: { focusCheckpoint?: boolean }) => void;
   onTaskAction: (task: DesktopTaskSummary, action: Exclude<DesktopTaskAction, "delete">) => void;
   onDeleteTask: (task: DesktopTaskSummary) => void;
   pendingAction: { runId: string; action: DesktopTaskAction } | null;
   onCreateTask: () => void;
 }) {
-  const { tasks, stats, page, pageSize, total, maxParallel } = result;
+  const { tasks, stats, page, pageSize, total, maxParallel, pendingCheckpoints } = result;
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const tableScroll = useRef<HTMLDivElement>(null);
 
@@ -394,6 +429,7 @@ export function TaskCenterView({
             <div className="text-xs text-[var(--muted)]">运行中任务</div>
             <div className="flex items-baseline gap-2 mt-0.5 whitespace-nowrap">
               <strong className="text-lg font-bold tabular-nums text-[var(--accent-ink)]">{stats.running}</strong>
+              {(stats.waitingHuman ?? 0) > 0 && <span className="text-xs font-semibold text-[var(--warning)]">待人工介入 {stats.waitingHuman}</span>}
               {(stats.paused ?? 0) > 0 && <span className="text-xs text-[var(--muted)]">已暂停 {stats.paused}</span>}
             </div>
           </div>
@@ -422,6 +458,35 @@ export function TaskCenterView({
           </div>
         </div>
       </div>
+
+      {(pendingCheckpoints?.length ?? 0) > 0 && (
+        <div className="desktop-human-banner" role="alert">
+          <div className="desktop-human-banner-list">
+            {pendingCheckpoints!.map((item) => (
+              <div key={`${item.runId}:${item.checkpoint.checkpointId}`} className="desktop-human-banner-row">
+                <div className="desktop-human-banner-info">
+                  <ShieldAlert size={16} className="shrink-0 text-[var(--warning)]" />
+                  <div className="min-w-0">
+                    <div className="desktop-human-banner-title">
+                      <strong>{item.ruleName}</strong>
+                      <span>等待人工介入 · {item.checkpoint.title || item.checkpoint.nodeLabel || "人工操作"}</span>
+                    </div>
+                    {item.checkpoint.instructions && (
+                      <p className="desktop-human-banner-desc">{item.checkpoint.instructions}</p>
+                    )}
+                  </div>
+                </div>
+                <StudioButton
+                  className="studio-button primary-button"
+                  onClick={() => onOpenTaskDetail(item.runId, { focusCheckpoint: true })}
+                >
+                  <ShieldAlert size={13} /><span>立即处理</span>
+                </StudioButton>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="desktop-surface-card desktop-task-panel" aria-busy={loading}>
         <div className="desktop-panel-toolbar">
@@ -464,9 +529,14 @@ export function TaskCenterView({
                 const submissionTime = task.queuedAt || task.startedAt;
                 const active = isActiveTaskStatus(task.status);
                 const paused = task.status === "paused" || task.status === "pausing";
+                const waitingHuman = Boolean(task.activeCheckpoint);
                 const busy = (action: DesktopTaskAction) => pendingAction?.runId === task.runId && pendingAction.action === action;
                 return (
-                  <tr key={task.runId} onClick={() => onOpenTaskDetail(task.runId)}>
+                  <tr
+                    key={task.runId}
+                    data-waiting-human={waitingHuman || undefined}
+                    onClick={() => onOpenTaskDetail(task.runId, { focusCheckpoint: waitingHuman })}
+                  >
                     <td><DesktopTaskStatusBadge task={task} /></td>
                     <td>
                       <div className="desktop-task-title" title={task.ruleName}>{task.ruleName}</div>
@@ -488,6 +558,14 @@ export function TaskCenterView({
                     </td>
                     <td className="text-right" onClick={(e) => e.stopPropagation()}>
                       <div className="inline-flex items-center justify-end gap-1.5">
+                        {waitingHuman && (
+                          <StudioButton
+                            className="studio-button primary-button"
+                            onClick={() => onOpenTaskDetail(task.runId, { focusCheckpoint: true })}
+                          >
+                            <ShieldAlert size={12} /><span>人工介入</span>
+                          </StudioButton>
+                        )}
                         {(task.status === "running" || paused) && (
                           <StudioButton className="studio-button" disabled={pendingAction !== null} onClick={() => onTaskAction(task, paused ? "resume" : "pause")}>
                             {busy(paused ? "resume" : "pause") ? <Loader2 size={12} className="animate-spin" /> : paused ? <Play size={12} /> : <Pause size={12} />}

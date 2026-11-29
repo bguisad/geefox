@@ -498,6 +498,25 @@ class DesktopStore:
             if "request_json" not in task_columns:
                 conn.execute("ALTER TABLE task_runs ADD COLUMN request_json TEXT")
             conn.execute("CREATE INDEX IF NOT EXISTS task_runs_status_idx ON task_runs(status)")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS agent_conversations (
+                    id TEXT NOT NULL,
+                    rule_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    messages_json TEXT NOT NULL,
+                    message_count INTEGER NOT NULL DEFAULT 0,
+                    last_status TEXT NOT NULL DEFAULT 'idle',
+                    preview TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (rule_id, id)
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS agent_conversations_rule_idx ON agent_conversations(rule_id, updated_at DESC)"
+            )
             if version < 3:
                 conn.execute("PRAGMA user_version = 3")
 
@@ -841,6 +860,7 @@ class DesktopStore:
 
     def delete_rule(self, rule_id: str) -> bool:
         with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM agent_conversations WHERE rule_id = ?", (rule_id,))
             cur = conn.execute("DELETE FROM rules WHERE id = ?", (rule_id,))
             return cur.rowcount > 0
 
@@ -1175,3 +1195,122 @@ class DesktopStore:
                     (status, total_rows, rule_id, run_id),
                 )
         return self.get_task(run_id)
+
+    @staticmethod
+    def _agent_row_to_summary(row: Any) -> dict[str, Any]:
+        return {
+            "id": str(row[0]),
+            "ruleId": str(row[1]),
+            "title": str(row[2]),
+            "messageCount": int(row[3] or 0),
+            "lastStatus": str(row[4] or "idle"),
+            "preview": str(row[5] or ""),
+            "createdAt": str(row[6]),
+            "updatedAt": str(row[7]),
+        }
+
+    def list_agent_threads(self, rule_id: str) -> list[dict[str, Any]]:
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT id, rule_id, title, message_count, last_status, preview, created_at, updated_at
+                FROM agent_conversations
+                WHERE rule_id = ?
+                ORDER BY updated_at DESC, rowid DESC
+                """,
+                (rule_id,),
+            ).fetchall()
+        return [self._agent_row_to_summary(row) for row in rows]
+
+    def get_agent_thread(self, rule_id: str, thread_id: str) -> dict[str, Any] | None:
+        import json as _json
+
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                """
+                SELECT id, rule_id, title, message_count, last_status, preview, created_at, updated_at, messages_json
+                FROM agent_conversations
+                WHERE rule_id = ? AND id = ?
+                """,
+                (rule_id, thread_id),
+            ).fetchone()
+        if row is None:
+            return None
+        record = self._agent_row_to_summary(row)
+        try:
+            parsed = _json.loads(row[8])
+            record["messages"] = parsed if isinstance(parsed, list) else []
+        except Exception:
+            record["messages"] = []
+        return record
+
+    def save_agent_thread(
+        self,
+        rule_id: str,
+        thread_id: str,
+        *,
+        title: str,
+        messages: list[dict[str, Any]],
+        last_status: str = "idle",
+        preview: str = "",
+    ) -> dict[str, Any]:
+        from datetime import datetime, timezone
+        import json as _json
+
+        now = datetime.now(timezone.utc).isoformat()
+        safe_messages = [item for item in messages if isinstance(item, dict)]
+        clean_title = (title or "").strip()[:120] or "新对话"
+        clean_status = last_status if last_status in {"idle", "running", "done", "error"} else "idle"
+        clean_preview = (preview or "").strip()[:240]
+        messages_json = _json.dumps(safe_messages, ensure_ascii=False)
+        msg_count = len(safe_messages)
+        with self._lock, closing(self._connect()) as conn, conn:
+            existing = conn.execute(
+                "SELECT created_at FROM agent_conversations WHERE rule_id = ? AND id = ?",
+                (rule_id, thread_id),
+            ).fetchone()
+            created_at = str(existing[0]) if existing else now
+            conn.execute(
+                """
+                INSERT INTO agent_conversations (
+                    id, rule_id, title, messages_json, message_count, last_status, preview, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(rule_id, id) DO UPDATE SET
+                    title = excluded.title,
+                    messages_json = excluded.messages_json,
+                    message_count = excluded.message_count,
+                    last_status = excluded.last_status,
+                    preview = excluded.preview,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    thread_id,
+                    rule_id,
+                    clean_title,
+                    messages_json,
+                    msg_count,
+                    clean_status,
+                    clean_preview,
+                    created_at,
+                    now,
+                ),
+            )
+        return {
+            "id": thread_id,
+            "ruleId": rule_id,
+            "title": clean_title,
+            "messageCount": msg_count,
+            "lastStatus": clean_status,
+            "preview": clean_preview,
+            "createdAt": created_at,
+            "updatedAt": now,
+            "messages": safe_messages,
+        }
+
+    def delete_agent_thread(self, rule_id: str, thread_id: str) -> bool:
+        with self._lock, closing(self._connect()) as conn, conn:
+            cur = conn.execute(
+                "DELETE FROM agent_conversations WHERE rule_id = ? AND id = ?",
+                (rule_id, thread_id),
+            )
+            return cur.rowcount > 0

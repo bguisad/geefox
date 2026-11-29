@@ -45,6 +45,14 @@ class TaskExecution:
     active_steps: int = 0
     pause_waiters: int = 0
     on_pause_reached: Callable[[], None] | None = None
+    session_id: str = ""
+    runner: Any = None
+    node_statuses: dict[str, str] = field(default_factory=dict)
+    node_durations: dict[str, float] = field(default_factory=dict)
+    node_errors: dict[str, str] = field(default_factory=dict)
+    loop_iterations: dict[str, int] = field(default_factory=dict)
+    active_nodes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    active_checkpoint: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         self.can_run.set()
@@ -145,6 +153,56 @@ class DesktopTaskQueue:
             return False
         current[0].can_run.set()
         return True
+
+    def live_summary(self, run_id: str) -> dict[str, Any] | None:
+        current = self._active.get(run_id)
+        if current is None:
+            return None
+        execution, _ = current
+        return {
+            "sessionId": execution.session_id or None,
+            "activeCheckpoint": dict(execution.active_checkpoint) if execution.active_checkpoint else None,
+        }
+
+    def live_detail(self, run_id: str) -> dict[str, Any] | None:
+        current = self._active.get(run_id)
+        if current is None:
+            return None
+        execution, _ = current
+        completed_traces = [
+            trace.model_dump() if hasattr(trace, "model_dump") else dict(trace)
+            for trace in (getattr(execution.runner, "live_traces", None) or ())
+        ]
+        traces = completed_traces + [dict(item) for item in execution.active_nodes.values()]
+        datasets = getattr(execution.runner, "live_datasets", None)
+        return {
+            "sessionId": execution.session_id or None,
+            "activeCheckpoint": dict(execution.active_checkpoint) if execution.active_checkpoint else None,
+            "liveState": {
+                "nodeStatuses": dict(execution.node_statuses),
+                "nodeDurations": dict(execution.node_durations),
+                "nodeErrors": dict(execution.node_errors),
+                "loopIterations": dict(execution.loop_iterations),
+                "activeNodeIds": list(execution.active_nodes.keys()),
+            },
+            "traces": traces,
+            "datasets": {k: list(v) for k, v in datasets.items()} if isinstance(datasets, dict) else None,
+        }
+
+    def pending_checkpoints(self) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        for run_id, (execution, _) in self._active.items():
+            if not execution.active_checkpoint:
+                continue
+            items.append({
+                "runId": run_id,
+                "ruleId": execution.record.get("ruleId", ""),
+                "ruleName": execution.record.get("ruleName", ""),
+                "runtimeName": execution.record.get("runtimeName", ""),
+                "sessionId": execution.session_id or None,
+                "checkpoint": dict(execution.active_checkpoint),
+            })
+        return items
 
     @staticmethod
     def _cancel(execution: TaskExecution, task: asyncio.Task[None]) -> None:

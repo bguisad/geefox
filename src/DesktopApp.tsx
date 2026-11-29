@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Modal } from "@arco-design/web-react";
-import { ArrowLeft, ChevronsRight, ListChecks, LoaderCircle, MonitorCog, Moon, Play, Settings, Sun, Waypoints } from "lucide-react";
+import { ArrowLeft, ChevronsRight, ListChecks, LoaderCircle, MonitorCog, Moon, Play, Settings, ShieldAlert, Sun, Waypoints } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
 import { StudioTooltipLayer } from "@/components/ui/StudioTooltipLayer";
@@ -24,11 +24,15 @@ import {
   type DesktopTaskPage,
   type DesktopTaskStatusFilter,
   type DesktopTaskSummary,
+  type PendingTaskCheckpoint,
 } from "./DesktopViews";
 import { refreshNodeCatalog } from "@/engine/nodePackages";
+import { NodeManagerModal } from "@/components/nodes/NodeManagerModal";
+import { openNodeManager } from "@/store/useNodeManagerStore";
 import { copyWorkflow, createWorkflow, parseWorkflow } from "@/engine/workflowDrafts";
 import { readPreference, savePreference } from "@/engine/appearance";
-import { useWorkflowStore } from "@/store/useWorkflowStore";
+import { useAgentChatStore } from "@/store/useAgentChatStore";
+import { useWorkflowStore, type NodeExecStatus } from "@/store/useWorkflowStore";
 import type { FieldSchema, GFlowWorkflow } from "@/protocol/types";
 import type { InitialBootstrapPayload } from "./boot";
 
@@ -78,19 +82,60 @@ function parseTaskInputs(fields: FieldSchema[], values: Record<string, string>):
   return result;
 }
 
-function showTaskResult(detail: DesktopTaskDetail) {
+function showTaskResult(detail: DesktopTaskDetail, options?: { initial?: boolean }) {
   const state = useWorkflowStore.getState();
   if (isActiveTaskStatus(detail.status)) {
-    useWorkflowStore.setState({ traces: detail.traces, datasets: detail.datasets });
+    const expectedSession = detail.sessionId || `task_${detail.runId}`;
+    const nextStatuses: Record<string, NodeExecStatus> = {};
+    const nextDurations: Record<string, number> = {};
+    const nextErrors: Record<string, string> = {};
+    const nextSamples: Record<string, any> = options?.initial ? {} : { ...state.pinnedSamples };
+    const traces = detail.traces ?? [];
+    for (const trace of traces) {
+      nextStatuses[trace.nodeId] = trace.status;
+      nextDurations[trace.nodeId] = trace.durationMs;
+      if (trace.output !== undefined && trace.output !== null) nextSamples[trace.nodeId] = trace.output;
+      if (trace.error) nextErrors[trace.nodeId] = trace.error;
+    }
+    if (detail.liveState) {
+      Object.assign(nextStatuses, detail.liveState.nodeStatuses);
+      Object.assign(nextDurations, detail.liveState.nodeDurations);
+      Object.assign(nextErrors, detail.liveState.nodeErrors);
+    }
+    const autoFollow = options?.initial ? true : state.traceAutoFollow;
+    const nextSelectedTrace = autoFollow
+      ? (traces.length ? traces.length - 1 : null)
+      : (state.selectedTrace !== null && state.selectedTrace < traces.length
+          ? state.selectedTrace
+          : (traces.length ? traces.length - 1 : null));
+    useWorkflowStore.setState({
+      ...(state.sessionId !== expectedSession ? { sessionId: expectedSession } : {}),
+      isRunning: detail.status === "running" || detail.status === "pausing",
+      traces,
+      datasets: detail.datasets ?? {},
+      runSource: detail.workflowSnapshot,
+      nodeStatuses: nextStatuses,
+      nodeDurations: nextDurations,
+      nodeErrors: nextErrors,
+      loopIterations: detail.liveState?.loopIterations ?? state.loopIterations,
+      pinnedSamples: nextSamples,
+      activeHumanCheckpoint: detail.activeCheckpoint ?? null,
+      selectedTrace: nextSelectedTrace,
+      ...(options?.initial ? { traceAutoFollow: true } : {}),
+    });
     return;
   }
+  const keepManualTrace = state.traceAutoFollow === false;
   const selectedTrace = state.selectedTrace;
   state.applyRunResult({
     runId: detail.runId, workflowId: detail.workflowSnapshot.id,
     status: detail.status === "completed" ? "completed" : detail.status === "stopped" ? "stopped" : "failed",
     traces: detail.traces, datasets: detail.datasets,
   }, detail.workflowSnapshot, false);
-  if (selectedTrace !== null && selectedTrace < detail.traces.length) useWorkflowStore.setState({ selectedTrace });
+  useWorkflowStore.setState((current) => ({
+    ...(current.centerView === "browser" ? { centerView: "flow" as const, bottomDockOpen: true } : {}),
+    ...(keepManualTrace && selectedTrace !== null && selectedTrace < detail.traces.length ? { selectedTrace } : {}),
+  }));
 }
 
 async function requireSuccess(response: Response, fallback: string) {
@@ -113,6 +158,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   const actuatorOnline = useWorkflowStore((s) => s.actuatorOnline);
   const agentOnline = useWorkflowStore((s) => s.agentOnline);
   const activeWorkflowId = useWorkflowStore((s) => s.workflow.id);
+  const currentWorkflow = useWorkflowStore((s) => s.workflow);
   const [migrationNotice] = useState(readDataMigrationNotice);
   const [generalSettings, setGeneralSettings] = useState(readDesktopGeneralSettings);
   const [navTab, setNavTab] = useState<DesktopNavTab>(() => {
@@ -152,6 +198,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     tasks: initialBootstrap?.tasks ?? [], stats: initialBootstrap?.taskStats ?? EMPTY_TASK_STATS,
     total: initialBootstrap?.taskTotal ?? 0, page: 1, pageSize: TASK_PAGE_SIZE,
     maxParallel: initialBootstrap?.taskMaxParallel ?? 3,
+    pendingCheckpoints: initialBootstrap?.pendingCheckpoints ?? [],
   }));
   const [taskPage, setTaskPage] = useState(1);
   const [taskQuery, setTaskQuery] = useState("");
@@ -168,7 +215,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   const replayRequest = useRef(0);
   const ruleWriteEpoch = useRef(0);
   useLayoutEffect(() => {
-    if (navTab !== "tasks") replayRequest.current += 1;
+    if (navTab !== "tasks" && navTab !== "studio-readonly") replayRequest.current += 1;
   }, [navTab]);
   const [runtimes, setRuntimes] = useState<DesktopRuntimeProfile[]>(
     () => (initialBootstrap?.runtimes as DesktopRuntimeProfile[] | undefined) ?? [],
@@ -271,6 +318,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       if (epoch === ruleWriteEpoch.current) setRules(data.rules ?? []);
       if (data.taskStats) setTaskResult((current) => ({
         ...current, stats: data.taskStats,
+        ...(Array.isArray(data.pendingCheckpoints) ? { pendingCheckpoints: data.pendingCheckpoints } : {}),
         maxParallel: limitEpoch === taskLimitEpoch.current ? data.taskMaxParallel ?? current.maxParallel : current.maxParallel,
       }));
       if (typeof data.dataDir === "string") setDataDir(data.dataDir);
@@ -309,12 +357,23 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     if (actuatorOnline) void fetchBootstrap();
   }, [fetchBootstrap, actuatorOnline]);
 
+  const hasActiveTasks = taskResult.stats.running > 0
+    || taskResult.stats.queued > 0
+    || (taskResult.stats.paused ?? 0) > 0
+    || (taskResult.stats.waitingHuman ?? 0) > 0
+    || (taskResult.pendingCheckpoints?.length ?? 0) > 0;
   const refreshTaskRows = navTab === "tasks";
-  const refreshTaskTotals = !refreshTaskRows && (taskResult.stats.running > 0 || taskResult.stats.queued > 0 || (taskResult.stats.paused ?? 0) > 0);
+  const refreshTaskTotals = !refreshTaskRows && hasActiveTasks;
+  useEffect(() => {
+    const onResolved = () => reloadTasks((revision) => revision + 1);
+    window.addEventListener("geefox:human-checkpoint-resolved", onResolved);
+    return () => window.removeEventListener("geefox:human-checkpoint-resolved", onResolved);
+  }, []);
   useEffect(() => {
     if (!refreshTaskRows && !refreshTaskTotals) return;
     const controller = new AbortController();
     let timer: number;
+    const pollMs = hasActiveTasks ? 1200 : 2000;
     const refresh = async () => {
       const limitEpoch = taskLimitEpoch.current;
       try {
@@ -330,6 +389,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         if (!controller.signal.aborted) {
           setTaskResult((current) => ({
             ...(refreshTaskRows ? result : current), stats: result.stats,
+            pendingCheckpoints: result.pendingCheckpoints ?? [],
             maxParallel: limitEpoch === taskLimitEpoch.current ? result.maxParallel : current.maxParallel,
           }));
           if (refreshTaskRows) setTaskListUnavailable(false);
@@ -339,14 +399,14 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       } finally {
         if (!controller.signal.aborted) {
           setTaskLoading(false);
-          timer = window.setTimeout(refresh, 2000);
+          timer = window.setTimeout(refresh, pollMs);
         }
       }
     };
     setTaskLoading(refreshTaskRows);
     timer = window.setTimeout(refresh, refreshTaskRows && taskQuery ? 200 : 0);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [refreshTaskRows, refreshTaskTotals, taskPage, taskQuery, taskStatus, taskRevision]);
+  }, [refreshTaskRows, refreshTaskTotals, hasActiveTasks, taskPage, taskQuery, taskStatus, taskRevision]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -383,8 +443,10 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
 
   const openRuleInEditor = (rule: DesktopRuleRecord) => {
     const state = useWorkflowStore.getState();
-    state.loadWorkflow(rule.workflow, false);
-    state.setCenterView("flow");
+    const fromTaskView = navTab === "studio-readonly" || state.sessionId.startsWith("task_");
+    if (state.workflow.id !== rule.id || fromTaskView) {
+      state.loadWorkflow(rule.workflow, false);
+    }
     setNavTab("studio-edit");
   };
 
@@ -421,6 +483,31 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     return pending;
   }, []);
 
+  useEffect(() => {
+    if (navTab === "studio-edit") return;
+    let pending: GFlowWorkflow | null = null;
+    let timer = 0;
+    const flush = () => {
+      if (pending) {
+        const wf = pending;
+        pending = null;
+        void writeRule(wf);
+      }
+    };
+    const unsubscribe = useWorkflowStore.subscribe((current, previous) => {
+      if (current.workflow === previous.workflow) return;
+      if (current.agentWorkflowId !== current.workflow.id) return;
+      pending = current.workflow;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(flush, 350);
+    });
+    return () => {
+      unsubscribe();
+      window.clearTimeout(timer);
+      flush();
+    };
+  }, [navTab, writeRule]);
+
   const handleImportRule = async (file: File) => {
     try {
       const imported = parseWorkflow(JSON.parse(await file.text()));
@@ -455,6 +542,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         const response = await fetch(`/api/actuator/desktop/rules/${encodeURIComponent(rule.id)}`, { method: "DELETE" });
         await requireSuccess(response, "流程删除失败");
         ruleWriteEpoch.current += 1;
+        void useAgentChatStore.getState().deleteWorkflowHistory(rule.id);
+        useWorkflowStore.getState().clearWorkflowRunState(rule.id);
         setRules((current) => current.filter(({ id }) => id !== rule.id));
         setOperationNotice({ state: "success", title: `已删除「${rule.name}」。` });
         return true;
@@ -466,6 +555,31 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     ruleWrites.current = pending;
     return pending;
   }, []);
+
+  useEffect(() => {
+    if (navTab === "studio-edit") return;
+    let pending: GFlowWorkflow | null = null;
+    let timer = 0;
+    const flush = () => {
+      if (pending) {
+        const wf = pending;
+        pending = null;
+        void writeRule(wf);
+      }
+    };
+    const unsubscribe = useWorkflowStore.subscribe((current, previous) => {
+      if (current.workflow === previous.workflow) return;
+      if (current.agentWorkflowId !== current.workflow.id) return;
+      pending = current.workflow;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(flush, 350);
+    });
+    return () => {
+      unsubscribe();
+      window.clearTimeout(timer);
+      flush();
+    };
+  }, [navTab, writeRule]);
 
   const chooseTaskRuntime = (rule: DesktopRuleRecord) => {
     setTaskPickerOpen(false);
@@ -504,7 +618,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     }
   };
 
-  const openTaskReplayDetail = async (runId: string) => {
+  const openTaskReplayDetail = async (runId: string, options?: { focusCheckpoint?: boolean }) => {
     const request = ++replayRequest.current;
     setTaskDetailUnavailable(false);
     try {
@@ -516,16 +630,25 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       if (request !== replayRequest.current) return;
       setActiveTaskDetail(detail);
 
+      const live = isActiveTaskStatus(detail.status);
       const state = useWorkflowStore.getState();
-      state.loadWorkflow(detail.workflowSnapshot, false);
-      showTaskResult(detail);
+      state.loadWorkflow(detail.workflowSnapshot, false, {
+        sessionId: live ? (detail.sessionId || `task_${detail.runId}`) : undefined,
+      });
+      showTaskResult(detail, { initial: true });
       const traces = detail.traces ?? [];
       const firstErr = traces.findIndex((t) => t.status === "error");
+      const openBrowser = Boolean(
+        live && detail.activeCheckpoint && (options?.focusCheckpoint || detail.activeCheckpoint.openBrowserView),
+      );
       useWorkflowStore.setState({
-        centerView: "flow",
-        bottomDockOpen: true,
+        centerView: openBrowser ? "browser" : "flow",
+        bottomDockOpen: !openBrowser,
         bottomDockTab: "traces",
-        selectedTrace: firstErr >= 0 ? firstErr : traces.length ? 0 : null,
+        traceAutoFollow: live,
+        selectedTrace: live
+          ? (traces.length ? traces.length - 1 : null)
+          : (firstErr >= 0 ? firstErr : traces.length ? traces.length - 1 : null),
       });
       setNavTab("studio-readonly");
     } catch (error) {
@@ -534,6 +657,14 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       }
     }
   };
+
+  useEffect(() => {
+    if (navTab === "studio-readonly") return;
+    const state = useWorkflowStore.getState();
+    if (state.sessionId.startsWith("task_")) {
+      state.restoreWorkflowSession();
+    }
+  }, [navTab]);
 
   const pendingReplay = navTab === "studio-readonly" && activeTaskDetail
     && isActiveTaskStatus(activeTaskDetail.status) ? activeTaskDetail.runId : null;
@@ -552,15 +683,28 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         setActiveTaskDetail(detail);
         setTaskDetailUnavailable(false);
         showTaskResult(detail);
-        if (!isActiveTaskStatus(detail.status)) return;
+        if (!isActiveTaskStatus(detail.status)) {
+          reloadTasks((revision) => revision + 1);
+          void fetchBootstrap();
+          return;
+        }
       } catch {
         if (!controller.signal.aborted) setTaskDetailUnavailable(true);
       }
-      if (!controller.signal.aborted) timer = window.setTimeout(poll, 1600);
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, 1000);
     };
-    timer = window.setTimeout(poll, 1200);
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [pendingReplay]);
+    const onResolved = () => {
+      window.clearTimeout(timer);
+      void poll();
+    };
+    window.addEventListener("geefox:human-checkpoint-resolved", onResolved);
+    timer = window.setTimeout(poll, 800);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      window.removeEventListener("geefox:human-checkpoint-resolved", onResolved);
+    };
+  }, [pendingReplay, fetchBootstrap]);
 
   const handleTaskAction = async (task: DesktopTaskSummary, action: DesktopTaskAction) => {
     if (pendingTaskAction !== null) return;
@@ -646,8 +790,14 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   const runFeedback = navTab === "studio-edit" && lastRunFeedback?.workflowId === activeWorkflowId ? lastRunFeedback : null;
   const retryMessage = navTab === "tasks" && taskListUnavailable ? "任务列表读取失败，正在重试。"
     : navTab === "studio-readonly" && taskDetailUnavailable ? "任务详情暂时无法刷新，正在重试。" : "";
+  const waitingHumanCount = Math.max(taskResult.stats.waitingHuman ?? 0, taskResult.pendingCheckpoints?.length ?? 0);
   const activeTaskCount = taskResult.stats.running + (taskResult.stats.queued ?? 0) + (taskResult.stats.paused ?? 0);
-  const taskCountHint = `${taskResult.stats.running} 个运行中，${taskResult.stats.queued ?? 0} 个排队，${taskResult.stats.paused ?? 0} 个已暂停`;
+  const taskCountHint = `${taskResult.stats.running} 个运行中${waitingHumanCount > 0 ? `（${waitingHumanCount} 待人工介入）` : ""}，${taskResult.stats.queued ?? 0} 个排队，${taskResult.stats.paused ?? 0} 个已暂停`;
+  const visibleHumanAlerts = (taskResult.pendingCheckpoints ?? []).filter((item: PendingTaskCheckpoint) => {
+    if (navTab === "tasks") return false;
+    if (navTab === "studio-readonly" && activeTaskDetail?.runId === item.runId) return false;
+    return true;
+  });
   const menuToggleLabel = menuExpanded ? "收起菜单" : "展开菜单";
   const runtimeAvailability = !actuatorOnline || !bootstrapLive || !activeRuntime ? "等待检测"
     : activeRuntime.probe?.status === "error" && activeRuntime.probe.mode === activeRuntime.connectionMode ? "环境检测未通过"
@@ -732,6 +882,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             onDeleteRule={handleDeleteRule}
             onNotice={setOperationNotice}
             onRunFeedback={setRunFeedback}
+            onTaskAction={navTab === "studio-readonly" ? (task, action) => void handleTaskAction(task, action) : undefined}
+            pendingTaskAction={pendingTaskAction}
             taskMeta={navTab === "studio-readonly" ? activeTaskDetail : null}
             onOpenRuleEdit={
               navTab === "studio-readonly" && activeTaskDetail
@@ -806,7 +958,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                 >
                   <span className="desktop-island-icon" aria-hidden="true">
                     <Icon size={18} strokeWidth={1.75} />
-                    {hasTasks && <span className="desktop-island-task-dot" />}
+                    {hasTasks && <span className="desktop-island-task-dot" data-attention={waitingHumanCount > 0 ? "human" : undefined} />}
                   </span>
                   <span className="desktop-island-label" aria-hidden="true">{label}</span>
                 </StudioButton>;
@@ -830,6 +982,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                 onRunRule={chooseTaskRuntime}
                 onCreateRule={() => void handleCreateRule()}
                 onImportRule={(f) => void handleImportRule(f)}
+                onOpenNodeManager={() => openNodeManager({ workflowContext: null })}
                 onDuplicateRule={(r) => void handleDuplicateRule(r)}
                 onDeleteRule={setPendingRuleDelete}
                 onNotice={setOperationNotice}
@@ -845,7 +998,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                 onStatusChange={(status) => { setTaskStatus(status); setTaskPage(1); }}
                 onPage={setTaskPage}
                 loading={taskLoading}
-                onOpenTaskDetail={(runId) => void openTaskReplayDetail(runId)}
+                onOpenTaskDetail={(runId, options) => void openTaskReplayDetail(runId, options)}
                 onTaskAction={(task, action) => void handleTaskAction(task, action)}
                 onDeleteTask={setPendingTaskDelete}
                 pendingAction={pendingTaskAction}
@@ -972,6 +1125,33 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         {runFeedback && <DesktopNotice feedback={runFeedback} onDismiss={() => setRunFeedback(null)} />}
         {retryMessage && <DesktopNotice feedback={{ state: "error", title: retryMessage }} />}
       </div>}
+      {visibleHumanAlerts.length > 0 && (
+        <div className="desktop-human-alert-stack" data-in-studio={inStudio ? "true" : undefined} role="region" aria-label="人工介入提醒">
+          {visibleHumanAlerts.map((item) => (
+            <div key={`${item.runId}:${item.checkpoint.checkpointId}`} className="desktop-human-alert-card" role="alert">
+              <div className="desktop-human-alert-copy">
+                <ShieldAlert size={16} className="shrink-0 text-[var(--warning)] mt-0.5" />
+                <div className="min-w-0">
+                  <strong title={item.ruleName}>{item.ruleName} · 等待人工介入</strong>
+                  <span title={item.checkpoint.instructions || item.checkpoint.title}>
+                    {item.checkpoint.title || item.checkpoint.nodeLabel || "请在实时浏览器中操作后继续"}
+                  </span>
+                </div>
+              </div>
+              <StudioButton
+                className="studio-button primary-button"
+                onClick={() => void openTaskReplayDetail(item.runId, { focusCheckpoint: true })}
+              >
+                <span>立即处理</span>
+              </StudioButton>
+            </div>
+          ))}
+        </div>
+      )}
+      <NodeManagerModal
+        workflowContext={navTab === "studio-edit" || navTab === "studio-readonly" ? currentWorkflow : null}
+        actuatorOnline={actuatorOnline}
+      />
       <StudioTooltipLayer />
     </>
   );

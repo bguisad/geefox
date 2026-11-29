@@ -2,7 +2,7 @@
  * Drive the Electron startup splash screen with real backend stages and smooth fade-out.
  */
 
-import type { DesktopRuntimeProfile, DesktopTaskStats, DesktopTaskSummary } from "./DesktopViews";
+import type { DesktopRuntimeProfile, DesktopTaskStats, DesktopTaskSummary, PendingTaskCheckpoint } from "./DesktopViews";
 
 export interface InitialBootstrapPayload {
   dataDir?: string;
@@ -11,6 +11,7 @@ export interface InitialBootstrapPayload {
   taskStats?: DesktopTaskStats;
   taskTotal?: number;
   taskMaxParallel?: number;
+  pendingCheckpoints?: PendingTaskCheckpoint[];
   runtimes?: DesktopRuntimeProfile[];
   activeRuntime?: unknown;
   fromLive: boolean;

@@ -2,19 +2,20 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Input } from "@arco-design/web-react";
 import {
   ArrowLeft, AudioLines, Check, CircleAlert, Focus, Info, LayoutDashboard, LoaderCircle, Lock,
-  Monitor, Moon, PanelRight, Play, Plus, Redo2, Save, ScanLine, Sparkles, Sun, Undo2, Waypoints, X,
+  Monitor, Moon, PanelRight, Pause, Play, Plus, Redo2, Save, ScanLine, ShieldAlert, Sparkles, Square, Sun, Undo2, Waypoints, X,
 } from "lucide-react";
 import { AgentCopilotPanel } from "@/components/agent/AgentCopilotPanel";
 import { FlowCanvas, type QuickNodeDrop } from "@/components/canvas/FlowCanvas";
 import { LiveDebugDock } from "@/components/debugger/LiveDebugDock";
 import { BrowserPreview } from "@/components/debugger/BrowserPreview";
 import { CanvasRunPreview } from "@/components/debugger/CanvasRunPreview";
+import { HumanCheckpointOverlay } from "@/components/debugger/HumanCheckpointOverlay";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { NodeInspector } from "@/components/inspector/NodeInspector";
 import { NodePaletteSidebar } from "@/components/sidebar/NodePaletteSidebar";
 import { DesktopWorkflowFiles, type DesktopWorkflowFilesHandle } from "./DesktopWorkflowFiles";
 import type { OperationNotice } from "./DesktopNotice";
-import { DesktopTaskStatusBadge, isActiveTaskStatus, taskProgressText, type DesktopRuleRecord, type DesktopTaskSummary } from "./DesktopViews";
+import { DesktopTaskStatusBadge, isActiveTaskStatus, taskProgressText, type DesktopRuleRecord, type DesktopTaskDetail, type DesktopTaskSummary } from "./DesktopViews";
 import type { GFlowWorkflow, WorkflowOperation, WorkflowOperationResult } from "@/protocol/types";
 import { WorkflowRunControls, type RunFeedback } from "@/components/WorkflowRunControls";
 import { analyzeWorkflowDiagnostics } from "@/engine/diagnostics";
@@ -43,7 +44,9 @@ export interface CoreStudioProps {
   onRunFeedback: (feedback: RunFeedback | null) => void;
   onTriggerTaskRun?: () => Promise<void>;
   onOpenRuleEdit?: () => void;
-  taskMeta?: DesktopTaskSummary | null;
+  onTaskAction?: (task: DesktopTaskSummary, action: "pause" | "resume" | "stop") => void;
+  pendingTaskAction?: { runId: string; action: string } | null;
+  taskMeta?: DesktopTaskDetail | null;
 }
 
 function ServiceStatus({ name, online }: { name: string; online: boolean }) {
@@ -55,9 +58,18 @@ function ServiceStatus({ name, online }: { name: string; online: boolean }) {
   );
 }
 
-function TaskReplayDetails({ task, onClose }: { task: DesktopTaskSummary; onClose: () => void }) {
+function TaskReplayDetails({ task, onClose, onOpenBrowser }: {
+  task: DesktopTaskDetail;
+  onClose: () => void;
+  onOpenBrowser?: () => void;
+}) {
   const progress = taskProgressText(task);
-  const duration = task.startedAt && !isActiveTaskStatus(task.status) ? formatDuration(task.durationMs) : "—";
+  const live = isActiveTaskStatus(task.status);
+  const duration = task.startedAt && !live
+    ? formatDuration(task.durationMs)
+    : live && task.startedAt
+      ? `进行中 (${Math.max(0, Math.round((Date.now() - Date.parse(task.startedAt)) / 1000))} s)`
+      : "—";
   const times = [
     { label: "提交时间", value: task.queuedAt },
     { label: "开始时间", value: task.startedAt },
@@ -80,7 +92,19 @@ function TaskReplayDetails({ task, onClose }: { task: DesktopTaskSummary; onClos
           <DesktopTaskStatusBadge task={task} />
           {progress && <p>{progress}</p>}
         </div>
+        {task.activeCheckpoint && (
+          <div className="desktop-replay-details-checkpoint">
+            <h3><ShieldAlert size={14} /> 等待人工介入</h3>
+            <p>{task.activeCheckpoint.instructions || task.activeCheckpoint.title || "请在实时浏览器中完成操作并点击继续执行。"}</p>
+            {onOpenBrowser && (
+              <StudioButton className="studio-button primary-button" onClick={onOpenBrowser}>
+                <Monitor size={13} /><span>前往实时浏览器处理</span>
+              </StudioButton>
+            )}
+          </div>
+        )}
         <dl>
+          <div><dt>执行进度</dt><dd>{task.completedSteps} / {task.totalSteps} 步</dd></div>
           <div><dt>执行环境</dt><dd>{task.runtimeName || "—"}</dd></div>
           <div><dt>采集数据</dt><dd>{task.totalRows} 条</dd></div>
           <div><dt>耗时</dt><dd>{duration}</dd></div>
@@ -112,9 +136,12 @@ export default function CoreStudioHost({
   onRunFeedback,
   onTriggerTaskRun,
   onOpenRuleEdit,
+  onTaskAction,
+  pendingTaskAction,
   taskMeta,
 }: CoreStudioProps) {
   const isReadOnly = mode === "readonly";
+  const isTaskLive = isReadOnly && Boolean(taskMeta && isActiveTaskStatus(taskMeta.status));
   const workflow = useWorkflowStore((s) => s.workflow);
   const inspectorOpen = useWorkflowStore((s) => s.inspectorOpen);
   const selectedId = useWorkflowStore((s) => s.selectedNodeId);
@@ -274,8 +301,16 @@ export default function CoreStudioHost({
     return () => window.removeEventListener("keydown", save);
   }, [isReadOnly, handleDesktopSave]);
 
+  const liveProgress = isTaskLive && taskMeta ? taskProgressText(taskMeta) : "";
+  const livePaused = Boolean(taskMeta && (taskMeta.status === "paused" || taskMeta.status === "pausing"));
+  const taskActionBusy = (action: "pause" | "resume" | "stop") =>
+    Boolean(taskMeta && pendingTaskAction?.runId === taskMeta.runId && pendingTaskAction.action === action);
+
   return (
-    <div className={`workbench desktop-studio-host${isReadOnly ? " desktop-readonly-host" : ""}`}>
+    <div
+      className={`workbench desktop-studio-host${isReadOnly ? " desktop-readonly-host" : ""}`}
+      data-task-live={isTaskLive || undefined}
+    >
       <header className="workbench-header">
         <div className="workbench-identity">
           <div className="workbench-brand cursor-pointer" onClick={onBack}>
@@ -285,10 +320,19 @@ export default function CoreStudioHost({
           {isReadOnly ? (
             <div className="desktop-replay-identity">
               <strong title={taskMeta?.ruleName || workflow.name}>{taskMeta?.ruleName || workflow.name}</strong>
-              <span className="desktop-badge desktop-badge-neutral">
-                <Lock size={11} />
-                <span>只读回放</span>
-              </span>
+              {taskMeta ? (
+                <>
+                  <DesktopTaskStatusBadge task={taskMeta} />
+                  {liveProgress && (
+                    <span className="desktop-replay-live-progress" data-tooltip={liveProgress}>{liveProgress}</span>
+                  )}
+                </>
+              ) : (
+                <span className="desktop-badge desktop-badge-neutral">
+                  <Lock size={11} />
+                  <span>只读回放</span>
+                </span>
+              )}
             </div>
           ) : (
             <>
@@ -311,12 +355,12 @@ export default function CoreStudioHost({
           )}
         </div>
 
-        {!isReadOnly && (
+        {(!isReadOnly || isTaskLive) && (
           <nav className="canvas-view-tabs" aria-label="工作区视图">
             <StudioButton className="canvas-view-tab" aria-label="流程画布" aria-pressed={centerView === "flow"}
               onClick={() => setCenterView("flow")}><Waypoints size={15} /><span>流程画布</span></StudioButton>
             <StudioButton className="canvas-view-tab" aria-label="浏览器预览" aria-pressed={centerView === "browser"}
-              onClick={() => setCenterView("browser")}><Monitor size={15} /><span>浏览器预览</span></StudioButton>
+              onClick={() => setCenterView("browser")}><Monitor size={15} /><span>{isTaskLive ? "实时浏览器" : "浏览器预览"}</span></StudioButton>
           </nav>
         )}
 
@@ -327,6 +371,29 @@ export default function CoreStudioHost({
                 <ArrowLeft size={14} />
                 <span>返回任务中心</span>
               </StudioButton>
+              {isTaskLive && taskMeta && onTaskAction && (
+                <>
+                  {(taskMeta.status === "running" || livePaused) && (
+                    <StudioButton
+                      className="studio-button"
+                      disabled={pendingTaskAction !== null}
+                      onClick={() => onTaskAction(taskMeta, livePaused ? "resume" : "pause")}
+                    >
+                      {taskActionBusy(livePaused ? "resume" : "pause") ? <LoaderCircle size={13} className="motion-safe:animate-spin" />
+                        : livePaused ? <Play size={13} /> : <Pause size={13} />}
+                      <span>{livePaused ? "继续运行" : "暂停"}</span>
+                    </StudioButton>
+                  )}
+                  <StudioButton
+                    className="studio-button run-stop"
+                    disabled={pendingTaskAction !== null}
+                    onClick={() => onTaskAction(taskMeta, "stop")}
+                  >
+                    {taskActionBusy("stop") ? <LoaderCircle size={13} className="motion-safe:animate-spin" /> : <Square size={13} />}
+                    <span>{taskMeta.status === "queued" ? "取消排队" : "中断"}</span>
+                  </StudioButton>
+                </>
+              )}
               {onOpenRuleEdit && (
                 <StudioButton className="studio-button new-workflow-button" onClick={onOpenRuleEdit}>
                   <span>编辑此流程</span>
@@ -346,7 +413,7 @@ export default function CoreStudioHost({
                   <span>查看任务详情</span>
                 </StudioButton>
               )}
-              {onTriggerTaskRun && (
+              {!isTaskLive && onTriggerTaskRun && (
                 <StudioButton className="studio-button primary-button" onClick={() => void onTriggerTaskRun()}>
                   <Play size={14} />
                   <span>重新运行任务</span>
@@ -381,7 +448,7 @@ export default function CoreStudioHost({
             onInsertEdge={(id) => { if (!isReadOnly) { setQuickDrop(null); setInsertEdgeId(id); setLibraryOpen(true); setFocused(false); } }}
             onDropConnection={(drop) => { if (!isReadOnly) { setInsertEdgeId(null); setQuickDrop(drop); setLibraryOpen(true); setFocused(false); } }} />
         </div>
-        {!isReadOnly && centerView === "browser" && <div className="canvas-view browser-workspace"><BrowserPreview /></div>}
+        {(!isReadOnly || isTaskLive) && centerView === "browser" && <div className="canvas-view browser-workspace"><BrowserPreview /></div>}
 
         {!isReadOnly && centerView === "flow" && <div className="canvas-tool-rail floating-panel" data-canvas-obstacle aria-label="画布工具">
           <StudioButton ref={libraryButton} className="studio-icon-button" aria-label="节点库" title="节点库（/）"
@@ -461,10 +528,17 @@ export default function CoreStudioHost({
           </div> : <NodeInspector onClose={closeInspector} />}
         </aside>}
 
-        {taskDetails && <TaskReplayDetails task={taskDetails} onClose={closeTaskDetails} />}
+        {taskDetails && (
+          <TaskReplayDetails
+            task={taskDetails}
+            onClose={closeTaskDetails}
+            onOpenBrowser={isTaskLive ? () => { setCenterView("browser"); closeTaskDetails(); } : undefined}
+          />
+        )}
 
-        {!isReadOnly && <CanvasRunPreview workspace={workspace} suppressed={focused} />}
+        {(!isReadOnly || isTaskLive) && <CanvasRunPreview workspace={workspace} suppressed={focused} />}
         <LiveDebugDock visible={!focused} />
+        <HumanCheckpointOverlay />
 
         <div className="workspace-tools floating-panel" data-canvas-obstacle>
           <div className="workspace-info" onBlur={(event) => {

@@ -1100,3 +1100,241 @@ def test_local_cdp_windows_no_sandbox_and_direct_ws_endpoint(tmp_path: Path, mon
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_desktop_node_manager_proxy_and_shared_execution(tmp_path: Path) -> None:
+    app = create_desktop_app(data_dir=tmp_path / "data", dist_dir=tmp_path / "dist-web")
+    with TestClient(app) as client:
+        pkg_res = client.get("/api/actuator/node-manager/packages")
+        assert pkg_res.status_code == 200
+        pkgs = {p["id"]: p for p in pkg_res.json()["packages"]}
+        assert pkgs["builtin.core"]["enabled"] is True
+        assert pkgs["builtin.cache"]["status"] == "needs_config"
+
+        save_res = client.put(
+            "/api/actuator/node-manager/configs/builtin.cache/profiles/prof_desk",
+            json={
+                "name": "桌面本地缓存",
+                "isDefault": True,
+                "enableAfterSave": True,
+                "values": {"driver": "sqlite_local", "dbName": "desk_cache.db"},
+            },
+        )
+        assert save_res.status_code == 200
+        assert app.state.node_manager.node_availability("io.cache")["usable"] is True
+
+        run_res = client.post(
+            "/api/actuator/runs",
+            json={
+                "captureStepFrames": False,
+                "workflow": {
+                    "nodes": [
+                        {"id": "start", "slug": "start", "label": "Start", "type": "flow.start", "config": {"browserMode": "none"}},
+                        {"id": "c1", "slug": "c1", "label": "Cache", "type": "io.cache", "config": {
+                            "operation": "set", "key": "desktop_proxy_key", "value": "ok",
+                        }},
+                    ],
+                    "edges": [{"id": "e1", "source": "start", "target": "c1"}],
+                },
+            },
+        )
+        assert run_res.status_code == 200
+        body = run_res.json()
+        assert body["status"] == "completed", body.get("error")
+        assert body["traces"][-1]["output"]["written"] is True
+
+
+def test_desktop_task_human_checkpoint_live_state_and_preview_interaction(tmp_path: Path) -> None:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    class PageHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_GET(self):
+            html = (
+                "<!doctype html><html><body style='margin:0'>"
+                "<button id='cp-btn' style='position:fixed;inset:0;width:100%;height:100%;font-size:28px' "
+                "onclick=\"this.textContent='TASK_BACKEND_OPERATED'\">WAIT</button>"
+                "</body></html>"
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html)))
+            self.end_headers()
+            self.wfile.write(html)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), PageHandler)
+    Thread(target=srv.serve_forever, daemon=True).start()
+    page_url = f"http://127.0.0.1:{srv.server_port}/"
+
+    workflow = {
+        "version": "1.0",
+        "id": "rule_task_human_live",
+        "name": "任务中心人工介入联调测试",
+        "inputs": [],
+        "stateSchema": [],
+        "nodes": [
+            {"id": "start", "slug": "start", "type": "flow.start", "label": "入口"},
+            {"id": "nav", "slug": "nav", "type": "page.navigate", "label": "打开网页", "config": {
+                "action": "goto", "url": page_url, "waitUntil": "domcontentloaded",
+            }},
+            {"id": "cp", "slug": "cp", "type": "control.human_checkpoint", "label": "人工点击操作", "config": {
+                "title": "请点击按钮", "instructions": "请在实时浏览器中点击按钮", "openBrowserView": True, "timeoutSeconds": 60,
+            }},
+            {"id": "ext", "slug": "ext", "type": "extract.scalar", "label": "读取结果", "config": {
+                "locator": {"strategy": "css", "selector": "#cp-btn"}, "source": "innerText",
+            }},
+            {"id": "emit", "slug": "emit", "type": "output.emit", "label": "输出结果", "config": {
+                "datasetName": "items",
+                "source": [{"result": {"$kind": "ref", "path": "ext"}}],
+                "exportFormat": "none",
+            }},
+        ],
+        "edges": [
+            {"id": "e1", "source": "start", "target": "nav"},
+            {"id": "e2", "source": "nav", "target": "cp"},
+            {"id": "e3", "source": "cp", "target": "ext"},
+            {"id": "e4", "source": "ext", "target": "emit"},
+        ],
+    }
+
+    app = create_desktop_app(data_dir=tmp_path / "data", dist_dir=tmp_path / "dist-web")
+    try:
+        with TestClient(app) as client:
+            runtimes = client.get("/desktop/runtimes").json()["runtimes"]
+            installed = {r["id"]: r for r in runtimes if (r.get("installation") or {}).get("installed")}
+            runtime_id = (
+                "rt_local_chrome" if "rt_local_chrome" in installed
+                else "rt_local_edge" if "rt_local_edge" in installed
+                else None
+            )
+            save_resp = client.post("/desktop/rules", json={"workflow": workflow})
+            assert save_resp.status_code == 200, save_resp.text
+            run_payload = {"ruleId": "rule_task_human_live", "headless": True}
+            if runtime_id:
+                run_payload["runtimeId"] = runtime_id
+            run_resp = client.post("/desktop/tasks/run", json=run_payload)
+            assert run_resp.status_code == 202, run_resp.text
+            run_id = run_resp.json()["runId"]
+            session_id = f"task_{run_id}"
+
+            wait_until(
+                lambda: len(client.get("/desktop/tasks").json().get("pendingCheckpoints") or []) == 1,
+                timeout=25,
+            )
+            task_page = client.get("/desktop/tasks").json()
+            assert task_page["stats"]["waitingHuman"] == 1
+            pending = task_page["pendingCheckpoints"][0]
+            assert pending["runId"] == run_id
+            checkpoint_id = pending["checkpoint"]["checkpointId"]
+            task_row = next(t for t in task_page["tasks"] if t["runId"] == run_id)
+            assert task_row["sessionId"] == session_id
+            assert task_row["activeCheckpoint"]["checkpointId"] == checkpoint_id
+
+            boot = client.get("/desktop/bootstrap").json()
+            assert len(boot["pendingCheckpoints"]) == 1 and boot["pendingCheckpoints"][0]["runId"] == run_id
+
+            detail = client.get(f"/desktop/tasks/{run_id}").json()
+            assert detail["sessionId"] == session_id
+            assert detail["activeCheckpoint"]["checkpointId"] == checkpoint_id
+            live_state = detail["liveState"]
+            assert live_state["nodeStatuses"]["nav"] == "success"
+            assert live_state["nodeStatuses"]["cp"] == "running"
+            assert any(t["nodeId"] == "cp" and t["status"] == "running" for t in detail["traces"])
+
+            shot = client.get(f"/api/actuator/sessions/{session_id}/screenshot").json()
+            assert shot["pageVersion"]
+            click_resp = client.post(
+                f"/api/actuator/sessions/{session_id}/preview-action",
+                json={"action": "click", "x": 300, "y": 240, "pageVersion": shot["pageVersion"], "captureScreenshot": True},
+            )
+            assert click_resp.status_code == 200, click_resp.text
+
+            resolve_resp = client.post(
+                f"/api/actuator/human-checkpoints/{checkpoint_id}/resolve",
+                json={"action": "resume", "userInputs": {}},
+            )
+            assert resolve_resp.status_code == 200
+
+            wait_until(lambda: client.get(f"/desktop/tasks/{run_id}").json()["status"] == "completed", timeout=15)
+            final_detail = client.get(f"/desktop/tasks/{run_id}").json()
+            assert final_detail["activeCheckpoint"] is None
+            assert final_detail["liveState"] is None
+            assert final_detail["datasets"]["items"] == [{"result": "TASK_BACKEND_OPERATED"}]
+            assert client.get("/desktop/tasks").json()["stats"]["waitingHuman"] == 0
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_agent_conversation_history_scoped_per_rule_and_deleted_with_rule(tmp_path: Path) -> None:
+    app = create_desktop_app(data_dir=tmp_path / "data", dist_dir=tmp_path / "dist-web")
+    with TestClient(app) as client:
+        template_wf = client.get("/desktop/rules").json()["rules"][0]["workflow"]
+        for rid, name in (("rule_agent_a", "流程 A"), ("rule_agent_b", "流程 B")):
+            resp = client.post("/desktop/rules", json={"workflow": {**template_wf, "id": rid, "name": name}})
+            assert resp.status_code == 200, resp.text
+
+        t1_msgs = [
+            {"id": "u1", "role": "user", "parts": [{"type": "text", "content": "帮我抓取标题"}]},
+            {"id": "a1", "role": "assistant", "parts": [{"type": "text", "content": "好的，已添加到流程 A"}]},
+        ]
+        t2_msgs = [
+            {"id": "u2", "role": "user", "parts": [{"type": "text", "content": "补充翻页提取"}]},
+            {"id": "a2", "role": "assistant", "parts": [{"type": "text", "content": "已增加下一页循环"}]},
+        ]
+        tb_msgs = [
+            {"id": "ub", "role": "user", "parts": [{"type": "text", "content": "流程 B 的需求"}]},
+            {"id": "ab", "role": "assistant", "parts": [{"type": "text", "content": "流程 B 已规划完成"}]},
+        ]
+
+        r1 = client.put(
+            "/desktop/rules/rule_agent_a/agent-threads/thr_a1",
+            json={"title": "对话 1", "messages": t1_msgs, "lastStatus": "done", "preview": "好的，已添加到流程 A"},
+        )
+        assert r1.status_code == 200, r1.text
+        created_at_a1 = r1.json()["createdAt"]
+        sleep(0.015)
+
+        r2 = client.put(
+            "/desktop/rules/rule_agent_a/agent-threads/thr_a2",
+            json={"title": "对话 2", "messages": t2_msgs, "lastStatus": "done", "preview": "已增加下一页循环"},
+        )
+        assert r2.status_code == 200, r2.text
+
+        rb = client.put(
+            "/desktop/rules/rule_agent_b/agent-threads/thr_b1",
+            json={"title": "流程 B 对话", "messages": tb_msgs, "lastStatus": "done", "preview": "流程 B 已规划完成"},
+        )
+        assert rb.status_code == 200, rb.text
+
+        list_a = client.get("/api/actuator/desktop/rules/rule_agent_a/agent-threads").json()["threads"]
+        assert [t["id"] for t in list_a] == ["thr_a2", "thr_a1"]
+        assert all(t["ruleId"] == "rule_agent_a" for t in list_a)
+
+        list_b = client.get("/desktop/rules/rule_agent_b/agent-threads").json()["threads"]
+        assert [t["id"] for t in list_b] == ["thr_b1"]
+
+        full_a1 = client.get("/desktop/rules/rule_agent_a/agent-threads/thr_a1").json()
+        assert full_a1["messages"] == t1_msgs
+
+        updated_msgs = [*t1_msgs, {"id": "u1b", "role": "user", "parts": [{"type": "text", "content": "继续对话 1"}]}]
+        upd_a1 = client.put(
+            "/desktop/rules/rule_agent_a/agent-threads/thr_a1",
+            json={"title": "对话 1", "messages": updated_msgs, "lastStatus": "done", "preview": "继续对话 1"},
+        ).json()
+        assert upd_a1["createdAt"] == created_at_a1
+        assert upd_a1["messageCount"] == 3
+        assert client.get("/desktop/rules/rule_agent_a/agent-threads").json()["threads"][0]["id"] == "thr_a1"
+
+        del_one = client.delete("/desktop/rules/rule_agent_a/agent-threads/thr_a1")
+        assert del_one.status_code == 200
+        assert client.get("/desktop/rules/rule_agent_a/agent-threads/thr_a1").status_code == 404
+        assert [t["id"] for t in client.get("/desktop/rules/rule_agent_a/agent-threads").json()["threads"]] == ["thr_a2"]
+
+        del_rule = client.delete("/desktop/rules/rule_agent_a")
+        assert del_rule.status_code == 200
+        assert client.get("/desktop/rules/rule_agent_a/agent-threads").json()["threads"] == []
+        assert [t["id"] for t in client.get("/desktop/rules/rule_agent_b/agent-threads").json()["threads"]] == ["thr_b1"]

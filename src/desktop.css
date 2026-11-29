@@ -38,7 +38,7 @@
   margin-top: 6px; padding: 9px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
   border: 1px solid var(--line); border-radius: 8px; background: var(--surface-inset); color: var(--fg);
 }
-.desktop-readonly-host .workbench-header { grid-template-columns: minmax(0, 1fr) auto; }
+.desktop-readonly-host:not([data-task-live="true"]) .workbench-header { grid-template-columns: minmax(0, 1fr) auto; }
 .desktop-readonly-host .header-actions > .studio-button { min-height: 37px; }
 .desktop-replay-identity {
   display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 10px; border-left: 1px solid var(--line);
@@ -1016,4 +1016,161 @@
     width: 60%;
     transform: translateX(33%);
   }
+}
+
+/* Live task execution & Task Center human checkpoint UX */
+.desktop-badge-human {
+  font-weight: 650;
+}
+.desktop-replay-live-progress {
+  min-width: 0;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--desktop-caption-size);
+  color: var(--muted);
+}
+.desktop-task-table tr[data-waiting-human="true"] {
+  background: color-mix(in srgb, var(--warning) 8%, var(--surface));
+}
+.desktop-task-table tr[data-waiting-human="true"]:hover {
+  background: color-mix(in srgb, var(--warning) 13%, var(--surface));
+}
+.desktop-human-banner {
+  border: 1px solid color-mix(in srgb, var(--warning) 42%, var(--line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--warning) 9%, var(--surface));
+  padding: 10px 14px;
+}
+.desktop-human-banner-list {
+  display: grid;
+  gap: 8px;
+}
+.desktop-human-banner-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+.desktop-human-banner-info {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.desktop-human-banner-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-size: var(--desktop-body-size);
+  color: var(--fg);
+}
+.desktop-human-banner-title span {
+  font-size: var(--desktop-caption-size);
+  color: var(--warning);
+  font-weight: 600;
+}
+.desktop-human-banner-desc {
+  margin: 2px 0 0;
+  font-size: var(--desktop-caption-size);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desktop-human-alert-stack {
+  position: fixed;
+  z-index: 1090;
+  right: 16px;
+  bottom: 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  width: min(380px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.desktop-human-alert-stack[data-in-studio="true"] {
+  top: 66px;
+  bottom: auto;
+}
+.desktop-human-alert-card {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--warning) 48%, var(--line));
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-panel);
+}
+.desktop-human-alert-card > .studio-button {
+  flex-shrink: 0;
+}
+.desktop-human-alert-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 0;
+  overflow: hidden;
+}
+.desktop-human-alert-copy > div {
+  min-width: 0;
+  flex: 1 1 0;
+  overflow: hidden;
+}
+.desktop-human-alert-copy strong {
+  display: block;
+  font-size: var(--desktop-body-size);
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desktop-human-alert-copy span {
+  display: block;
+  font-size: var(--desktop-caption-size);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desktop-replay-details-checkpoint {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warning) 9%, var(--surface));
+  display: grid;
+  gap: 8px;
+}
+.desktop-replay-details-checkpoint h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--desktop-body-size);
+  font-weight: 650;
+  color: var(--warning);
+}
+.desktop-replay-details-checkpoint p {
+  margin: 0;
+  font-size: var(--desktop-caption-size);
+  color: var(--fg);
+}
+.desktop-island-task-dot[data-attention="human"] {
+  background: var(--warning);
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px color-mix(in srgb, var(--warning) 30%, transparent);
 }

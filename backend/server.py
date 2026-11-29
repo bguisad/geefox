@@ -53,7 +53,7 @@ from geefox_actuator.models.events import ActuatorEvent, StepTrace
 from geefox_actuator.models.ir import GFlowWorkflow
 from geefox_actuator.node_packages import NodeRegistry, validate_output
 from geefox_actuator.server.app import create_actuator_app
-from geefox_actuator.server.sessions import SessionHub
+from geefox_actuator.server.sessions import SessionActivity, SessionHub
 
 
 class RuleSaveRequest(BaseModel):
@@ -84,6 +84,13 @@ class RuntimeProbeRequest(BaseModel):
 
 class TaskSettingsRequest(BaseModel):
     maxParallel: int = Field(strict=True, ge=1, le=MAX_TASK_PARALLELISM)
+
+
+class AgentThreadSaveRequest(BaseModel):
+    title: str = "新对话"
+    messages: list[dict[str, Any]] = Field(default_factory=list)
+    lastStatus: str = "idle"
+    preview: str = ""
 
 
 _editor_run = ContextVar("desktop_editor_run", default=False)
@@ -150,6 +157,7 @@ class DesktopTaskRunner(ActuatorRunner):
 async def execute_desktop_task(
     execution: TaskExecution, store: DesktopStore, hub: SessionHub,
     registry: NodeRegistry, browsers: DesktopBrowserPool,
+    node_manager: Any = None,
 ) -> None:
     record = execution.record
     run_id = record["runId"]
@@ -187,16 +195,78 @@ async def execute_desktop_task(
 
     async def _on_event(evt: ActuatorEvent) -> None:
         nonlocal emitted_rows, current_label, checkpoint_timer
+        nid = evt.nodeId
         if evt.event == "item.emitted" and isinstance(evt.output, dict):
             emitted_rows += int(evt.output.get("emittedCount") or 0)
-        elif evt.event in ("node.started", "node.completed", "node.failed"):
-            if evt.event == "node.completed" and evt.nodeId in enabled_nodes:
-                completed_nodes.add(evt.nodeId)
-            status = {"node.started": "正在执行", "node.completed": "已完成", "node.failed": "执行失败"}[evt.event]
+        elif evt.event == "loop.iteration" and nid and isinstance(evt.output, dict):
+            idx = evt.output.get("index")
+            if isinstance(idx, int):
+                execution.loop_iterations[nid] = max(execution.loop_iterations.get(nid, 0), idx + 1)
+        elif evt.event in ("node.started", "node.completed", "node.failed", "node.skipped", "node.paused", "node.waiting_human", "node.resumed"):
+            if evt.event == "node.started" and nid:
+                execution.node_statuses[nid] = "running"
+                execution.node_errors.pop(nid, None)
+                if nid in execution.loop_iterations:
+                    execution.loop_iterations[nid] = 0
+                execution.active_nodes[nid] = {
+                    "nodeId": nid,
+                    "slug": evt.slug or nid,
+                    "nodeType": evt.nodeType or "",
+                    "label": evt.label or evt.slug or nid,
+                    "status": "running",
+                    "durationMs": 0.0,
+                    "startedAt": evt.timestamp,
+                    "pageUrl": evt.pageUrl,
+                }
+            elif evt.event == "node.waiting_human":
+                if nid:
+                    execution.node_statuses[nid] = "running"
+                    if nid in execution.active_nodes and evt.pageUrl:
+                        execution.active_nodes[nid]["pageUrl"] = evt.pageUrl
+                execution.active_checkpoint = dict(evt.checkpointPrompt) if evt.checkpointPrompt else None
+            elif evt.event == "node.resumed":
+                execution.active_checkpoint = None
+                if nid:
+                    execution.node_statuses[nid] = "running"
+            elif evt.event == "node.completed" and nid:
+                execution.node_statuses[nid] = "success"
+                if isinstance(evt.durationMs, (int, float)):
+                    execution.node_durations[nid] = float(evt.durationMs)
+                execution.active_nodes.pop(nid, None)
+                if nid in enabled_nodes:
+                    completed_nodes.add(nid)
+            elif evt.event == "node.failed" and nid:
+                execution.node_statuses[nid] = "error"
+                execution.node_errors[nid] = evt.error or "Execution failed"
+                execution.active_nodes.pop(nid, None)
+            elif evt.event == "node.skipped" and nid:
+                execution.node_statuses[nid] = "skipped"
+                if evt.error:
+                    execution.node_errors[nid] = evt.error
+                execution.active_nodes.pop(nid, None)
+            elif evt.event == "node.paused" and nid:
+                execution.node_statuses[nid] = "idle"
+                execution.active_nodes.pop(nid, None)
+
+            status = {
+                "node.started": "正在执行",
+                "node.completed": "已完成",
+                "node.failed": "执行失败",
+                "node.skipped": "已跳过",
+                "node.paused": "已暂停",
+                "node.waiting_human": "等待人工介入",
+                "node.resumed": "继续执行",
+            }[evt.event]
             current_label = f"{status} {evt.label or evt.slug or ''}".strip()
-        else:
+        elif evt.event in ("run.completed", "run.failed", "run.stopped"):
+            execution.active_checkpoint = None
+            execution.active_nodes.clear()
+
+        await hub.broadcast(session.session_id, evt.model_dump())
+
+        if evt.event not in ("item.emitted", "node.started", "node.completed", "node.failed", "node.waiting_human", "node.resumed"):
             return
-        if evt.event == "node.failed" or time.monotonic() - last_checkpoint >= 1:
+        if evt.event in ("node.failed", "node.waiting_human", "node.resumed") or time.monotonic() - last_checkpoint >= 1:
             if checkpoint_timer is not None:
                 checkpoint_timer.cancel()
             write_progress(checkpoint=True)
@@ -208,7 +278,8 @@ async def execute_desktop_task(
                 )
 
     headless_flag = bool(runtime.get("headless", True))
-    session = BrowserSession(session_id=f"task_{run_id}", provider=provider, headless=headless_flag, artifact_dir=hub.artifact_dir)
+    session_id = f"task_{run_id}"
+    session = BrowserSession(session_id=session_id, provider=provider, headless=headless_flag, artifact_dir=hub.artifact_dir)
 
     runner = DesktopTaskRunner(
         execution,
@@ -218,11 +289,20 @@ async def execute_desktop_task(
         capture_step_frames=True,
         capture_step_inputs=True,
         node_packages=registry.packages,
+        node_manager=node_manager,
+        human_checkpoints=hub.human_checkpoints,
     )
 
+    execution.session_id = session_id
+    execution.runner = runner
     execution.stop_browser_run = runner.request_stop
+    async with hub.lock:
+        hub.sessions[session_id] = session
+        activity = hub.activity.setdefault(session_id, SessionActivity())
+        activity.pending += 1
     try:
-        res = await runner.run(workflow_snapshot, inputs=execution.request.get("inputs", {}), session=session)
+        async with session.execution_lock:
+            res = await runner.run(workflow_snapshot, inputs=execution.request.get("inputs", {}), session=session)
         interrupted = execution.interrupted and res.status == "stopped"
         store.finalize_task_run(
             run_id, rule_id=record["ruleId"], status="failed" if interrupted else res.status,
@@ -246,7 +326,18 @@ async def execute_desktop_task(
     finally:
         if checkpoint_timer is not None:
             checkpoint_timer.cancel()
+        execution.active_checkpoint = None
+        execution.active_nodes.clear()
+        execution.runner = None
+        async with hub.lock:
+            if hub.sessions.get(session_id) is session:
+                hub.sessions.pop(session_id, None)
+            hub.activity.pop(session_id, None)
         await session.close()
+        await hub.broadcast(
+            session_id,
+            {"event": "browser.reclaimed", "sessionId": session_id, "generation": session.generation},
+        )
 
 
 
@@ -270,11 +361,42 @@ def create_desktop_router(
             health["proof"] = digest(token.encode(), f"geefox-desktop:{challenge}".encode(), "sha256").hex()
         return health
 
+    def _enrich_task_page(page_data: dict[str, Any]) -> dict[str, Any]:
+        pending = queue.pending_checkpoints()
+        for item in page_data.get("tasks", ()):
+            active = item.get("status") in ("queued", "running", "pausing", "paused")
+            live = queue.live_summary(item["runId"]) if active else None
+            item["sessionId"] = live["sessionId"] if live else None
+            item["activeCheckpoint"] = live["activeCheckpoint"] if live else None
+        stats = dict(page_data.get("stats") or {})
+        stats["waitingHuman"] = len(pending)
+        page_data["stats"] = stats
+        page_data["pendingCheckpoints"] = pending
+        return page_data
+
+    def _enrich_task_detail(detail: dict[str, Any]) -> dict[str, Any]:
+        active = detail.get("status") in ("queued", "running", "pausing", "paused")
+        live = queue.live_detail(detail["runId"]) if active else None
+        if live is None:
+            detail["sessionId"] = None
+            detail["activeCheckpoint"] = None
+            detail["liveState"] = None
+            return detail
+        detail["sessionId"] = live["sessionId"]
+        detail["activeCheckpoint"] = live["activeCheckpoint"]
+        detail["liveState"] = live["liveState"]
+        if live["traces"]:
+            detail["traces"] = live["traces"]
+        if live["datasets"] is not None:
+            detail["datasets"] = live["datasets"]
+            detail["totalRows"] = sum(len(rows) for rows in live["datasets"].values() if isinstance(rows, list))
+        return detail
+
     @router.get("/bootstrap")
     async def desktop_bootstrap() -> dict[str, Any]:
         await asyncio.to_thread(store.refresh_browser_installations)
         runtimes = store.list_runtimes()
-        task_page = store.task_page()
+        task_page = _enrich_task_page(store.task_page())
         active_rt = next((r for r in runtimes if r["isDefault"]), runtimes[0] if runtimes else None)
         return {
             "status": "ok",
@@ -284,6 +406,7 @@ def create_desktop_router(
             "taskStats": task_page["stats"],
             "taskTotal": task_page["total"],
             "taskMaxParallel": task_page["maxParallel"],
+            "pendingCheckpoints": task_page["pendingCheckpoints"],
             "runtimes": runtimes,
             "activeRuntime": active_rt,
         }
@@ -330,11 +453,38 @@ def create_desktop_router(
             raise HTTPException(status_code=404, detail="找不到要删除的流程。")
         return {"deleted": rule_id}
 
+    @router.get("/rules/{rule_id}/agent-threads")
+    async def list_agent_threads(rule_id: str) -> dict[str, Any]:
+        return {"threads": store.list_agent_threads(rule_id)}
+
+    @router.get("/rules/{rule_id}/agent-threads/{thread_id}")
+    async def get_agent_thread(rule_id: str, thread_id: str) -> dict[str, Any]:
+        record = store.get_agent_thread(rule_id, thread_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="找不到该对话记录。")
+        return record
+
+    @router.put("/rules/{rule_id}/agent-threads/{thread_id}")
+    async def save_agent_thread(rule_id: str, thread_id: str, req: AgentThreadSaveRequest) -> dict[str, Any]:
+        return store.save_agent_thread(
+            rule_id,
+            thread_id,
+            title=req.title,
+            messages=req.messages,
+            last_status=req.lastStatus,
+            preview=req.preview,
+        )
+
+    @router.delete("/rules/{rule_id}/agent-threads/{thread_id}")
+    async def delete_agent_thread(rule_id: str, thread_id: str) -> dict[str, Any]:
+        deleted = store.delete_agent_thread(rule_id, thread_id)
+        return {"deleted": thread_id if deleted else None, "ruleId": rule_id}
+
     @router.get("/tasks")
     async def list_tasks(page: int = Query(1, ge=1), pageSize: int = Query(30, ge=1, le=100),
                          q: str = Query("", max_length=200),
                          status: Literal["queued", "running", "pausing", "paused", "completed", "failed", "stopped"] | None = None) -> dict[str, Any]:
-        return store.task_page(page=page, page_size=pageSize, query=q, status=status)
+        return _enrich_task_page(store.task_page(page=page, page_size=pageSize, query=q, status=status))
 
     @router.put("/tasks/settings")
     async def update_task_settings(req: TaskSettingsRequest) -> dict[str, int]:
@@ -345,7 +495,7 @@ def create_desktop_router(
     @router.get("/tasks/{run_id}")
     async def get_task(run_id: str) -> dict[str, Any]:
         try:
-            return store.get_task(run_id)
+            return _enrich_task_detail(store.get_task(run_id))
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="找不到该任务执行记录。") from exc
 
@@ -515,8 +665,9 @@ def create_desktop_app(
     core_app = create_actuator_app(artifact_dir=str(resolved_data / "artifacts"))
     hub: SessionHub = core_app.state.hub
     bind_editor_runtime(hub, store, browsers)
-    registry = NodeRegistry(resolved_data / "artifacts" / "node-packages")
-    queue = DesktopTaskQueue(store, lambda execution: execute_desktop_task(execution, store, hub, registry, browsers))
+    registry = core_app.state.registry
+    node_manager = core_app.state.node_manager
+    queue = DesktopTaskQueue(store, lambda execution: execute_desktop_task(execution, store, hub, registry, browsers, node_manager=node_manager))
     core_lifespan = core_app.router.lifespan_context
 
     @asynccontextmanager
