@@ -7,7 +7,7 @@ import json
 import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from anyio import CancelScope
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
@@ -161,6 +161,7 @@ class StepRunRequest(BaseModel):
     inputs: dict[str, Any] | None = None
     priorOutputs: dict[str, Any] = Field(default_factory=dict)
     sampleLimit: int | None = Field(default=None, ge=1, le=50)
+    captureStepScreenshots: bool | None = None
 
 
 class WorkflowRunRequest(BaseModel):
@@ -169,6 +170,7 @@ class WorkflowRunRequest(BaseModel):
     sessionId: str | None = None
     headless: bool = True
     captureStepFrames: bool = True
+    captureStepScreenshots: bool | None = None
     captureStepInputs: bool = False
     maxIterationsCap: int | None = Field(default=None, ge=1)
     sampleLimit: int | None = Field(default=None, ge=1, le=50)
@@ -193,8 +195,20 @@ def page_version_check(session: BrowserSession, expected: str | None) -> None:
     raise HTTPException(status_code=409, detail="浏览器画面已更新，请在新画面上重新操作。")
 
 
-def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
+def create_actuator_app(
+    artifact_dir: str = "artifacts",
+    default_capture_step_screenshots: Callable[[], bool] | None = None,
+) -> FastAPI:
     hub = SessionHub(artifact_dir=artifact_dir)
+
+    def _resolve_step_screenshots(explicit: bool | None, frames_enabled: bool) -> bool:
+        if not frames_enabled:
+            return False
+        if explicit is not None:
+            return explicit
+        if default_capture_step_screenshots is not None:
+            return bool(default_capture_step_screenshots())
+        return True
     registry = NodeRegistry(Path(artifact_dir) / "node-packages")
     node_manager = NodeManagerStore(Path(artifact_dir) / "node-manager")
     preview_streams: dict[str, PreviewStream] = {}
@@ -828,6 +842,7 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
             artifact_dir=str(hub.artifact_dir),
             on_event=_forward if req.sampleLimit is None else None,
             capture_step_frames=req.sampleLimit is None,
+            capture_step_screenshots=_resolve_step_screenshots(req.captureStepScreenshots, req.sampleLimit is None),
             capture_step_inputs=True,
             preview_limit=req.sampleLimit,
             node_packages=registry.packages,
@@ -879,6 +894,7 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
             artifact_dir=str(hub.artifact_dir),
             on_event=_forward,
             capture_step_frames=req.captureStepFrames,
+            capture_step_screenshots=_resolve_step_screenshots(req.captureStepScreenshots, req.captureStepFrames),
             max_iterations_cap=req.maxIterationsCap if req.sampleLimit is None else min(req.maxIterationsCap or req.sampleLimit, req.sampleLimit),
             capture_step_inputs=req.captureStepInputs,
             preview_limit=req.sampleLimit,
@@ -937,7 +953,10 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
             await hub.broadcast(session_id, evt.model_dump())
 
         runner = ActuatorRunner(
-            on_event=forward, capture_step_frames=True, capture_step_inputs=True,
+            on_event=forward,
+            capture_step_frames=True,
+            capture_step_screenshots=_resolve_step_screenshots(None, True),
+            capture_step_inputs=True,
             artifact_dir=artifact_dir, node_packages=registry.packages,
             node_manager=node_manager, human_checkpoints=hub.human_checkpoints,
         )

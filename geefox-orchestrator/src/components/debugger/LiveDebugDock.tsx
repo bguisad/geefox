@@ -28,7 +28,17 @@ function TraceScreenshot({ url }: { url: string }) {
   </Disclosure>;
 }
 
-function TraceValues({ trace }: { trace: StepTrace }) {
+function TraceValues({
+  trace,
+  stepScreenshotsEnabled = true,
+  onOpenScreenshotSettings,
+  showDisabledScreenshotHint = false,
+}: {
+  trace: StepTrace;
+  stepScreenshotsEnabled?: boolean;
+  onOpenScreenshotSettings?: () => void;
+  showDisabledScreenshotHint?: boolean;
+}) {
   const preview = trace.inputPreview;
   return <div className="trace-values">
     {trace.error && <p className="text-rose-300 whitespace-pre-wrap break-words">{trace.error}</p>}
@@ -45,11 +55,34 @@ function TraceValues({ trace }: { trace: StepTrace }) {
         </Disclosure>)}
       </div>
     </Disclosure>}
-    {trace.screenshotArtifact?.url && <TraceScreenshot url={trace.screenshotArtifact.url} />}
+    {trace.screenshotArtifact?.url ? (
+      <TraceScreenshot url={trace.screenshotArtifact.url} />
+    ) : (showDisabledScreenshotHint && !stepScreenshotsEnabled && trace.status !== "running") ? (
+      <Disclosure defaultOpen label="执行时截图">
+        <div className="trace-screenshot-disabled">
+          <span>当前未开启执行时截图，可前往设置。</span>
+          {onOpenScreenshotSettings && (
+            <StudioButton type="button" className="studio-button" onClick={onOpenScreenshotSettings}>
+              去设置
+            </StudioButton>
+          )}
+        </div>
+      </Disclosure>
+    ) : null}
   </div>;
 }
 
-function TraceInspector({ trace, onInspect }: { trace: StepTrace; onInspect: () => void }) {
+function TraceInspector({
+  trace,
+  onInspect,
+  stepScreenshotsEnabled = true,
+  onOpenScreenshotSettings,
+}: {
+  trace: StepTrace;
+  onInspect: () => void;
+  stepScreenshotsEnabled?: boolean;
+  onOpenScreenshotSettings?: () => void;
+}) {
   const busy = useWorkflowStore((s) => s.isRunning || isAgentEditing(s));
   const nodeExists = useWorkflowStore((s) => s.workflow.nodes.some((node) => node.id === trace.nodeId));
   const [running, setRunning] = useState(false);
@@ -87,7 +120,12 @@ function TraceInspector({ trace, onInspect }: { trace: StepTrace; onInspect: () 
       <h3 className="font-semibold">{trace.label}{trace.iteration != null && " · 第 " + (trace.iteration + 1) + " 轮"}</h3>
       {nodeExists && <StudioButton type="button" className="studio-button" onClick={onInspect}>查看节点参数</StudioButton>}
     </header>
-    <TraceValues trace={trace} />
+    <TraceValues
+      trace={trace}
+      stepScreenshotsEnabled={stepScreenshotsEnabled}
+      onOpenScreenshotSettings={onOpenScreenshotSettings}
+      showDisabledScreenshotHint
+    />
     {checkpointId && nodeExists && <StudioButton type="button" className="studio-button" disabled={busy} onClick={() => void replay()}>
       {running && <Loader2 size={13} className="animate-spin" />}从失败处单步复验
     </StudioButton>}
@@ -95,12 +133,27 @@ function TraceInspector({ trace, onInspect }: { trace: StepTrace; onInspect: () 
     {replayed && <div className="trace-replay">
       <strong>单步复验 · {replayed.trace.status === "success" ? "通过" : "失败"}</strong>
       <p>{replayed.pageRecovery === "live" ? "使用原页面" : "从原地址重新打开页面"}</p>
-      <TraceValues trace={replayed.trace} />
+      <TraceValues
+        trace={replayed.trace}
+        stepScreenshotsEnabled={stepScreenshotsEnabled}
+        onOpenScreenshotSettings={onOpenScreenshotSettings}
+        showDisabledScreenshotHint
+      />
     </div>}
   </section>;
 }
 
-export function LiveDebugDock({ visible }: { visible: boolean }) {
+export function LiveDebugDock({
+  visible,
+  readOnly = false,
+  stepScreenshotsEnabled = true,
+  onOpenScreenshotSettings,
+}: {
+  visible: boolean;
+  readOnly?: boolean;
+  stepScreenshotsEnabled?: boolean;
+  onOpenScreenshotSettings?: () => void;
+}) {
   const open = useWorkflowStore((s) => s.bottomDockOpen);
   const tab = useWorkflowStore((s) => s.bottomDockTab);
   const setOpen = useWorkflowStore((s) => s.setBottomDockOpen);
@@ -233,7 +286,9 @@ export function LiveDebugDock({ visible }: { visible: boolean }) {
       )}
       {runFromAgent && <span className="debug-agent-source">GeeFox Agent 试跑</span>}
     </div>
-      {stale && <p className="debug-stale">流程已编辑，以下是改动前的运行结果。</p>}
+      {readOnly
+        ? <p className="debug-snapshot-notice">当前为任务执行时快照</p>
+        : stale && <p className="debug-stale">流程已编辑，以下是改动前的运行结果。</p>}
       {tab === "traces" ? (
         traces.length ? (
           <div className={"trace-layout " + (trace ? "trace-layout-selected" : "")}>
@@ -252,9 +307,15 @@ export function LiveDebugDock({ visible }: { visible: boolean }) {
                 </StudioButton>;
               })}
             </div>
-            {trace && <TraceInspector key={selectedTrace} trace={trace} onInspect={() => {
-              useWorkflowStore.getState().focusNode(trace.nodeId, true);
-            }} />}
+            {trace && <TraceInspector
+              key={selectedTrace}
+              trace={trace}
+              stepScreenshotsEnabled={stepScreenshotsEnabled}
+              onOpenScreenshotSettings={onOpenScreenshotSettings}
+              onInspect={() => {
+                useWorkflowStore.getState().focusNode(trace.nodeId, true);
+              }}
+            />}
           </div>
         ) : <p className="p-4 text-xs text-slate-400">运行流程后可查看每个步骤的耗时、输入和输出。</p>
       ) : datasetEntries.length ? (

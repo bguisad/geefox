@@ -142,6 +142,7 @@ class ActuatorRunner:
         artifact_dir: str = "artifacts",
         on_event: EventCallback | None = None,
         capture_step_frames: bool = False,
+        capture_step_screenshots: bool | None = None,
         max_iterations_cap: int | None = None,
         capture_step_inputs: bool = False,
         preview_limit: int | None = None,
@@ -154,6 +155,9 @@ class ActuatorRunner:
         self.artifact_dir = artifact_dir
         self.on_event = on_event
         self.capture_step_frames = capture_step_frames
+        self.capture_step_screenshots = (
+            capture_step_frames if capture_step_screenshots is None else capture_step_screenshots
+        )
         self.max_iterations_cap = max_iterations_cap
         self.capture_step_inputs = capture_step_inputs
         self.preview_limit = preview_limit
@@ -708,7 +712,7 @@ class ActuatorRunner:
                 )
                 traces.append(trace)
 
-                shot = await session.capture_viewport_base64() if self.capture_step_frames else None
+                shot = await session.capture_viewport_base64() if self.capture_step_screenshots else None
                 if shot:
                     try:
                         trace.screenshotArtifact = session.artifacts.save_bytes(
@@ -767,7 +771,7 @@ class ActuatorRunner:
             "inputPreview": input_preview,
             "children": children if children else None,
         }
-        failure_shot = await session.capture_viewport_base64() if self.capture_step_frames else None
+        failure_shot = await session.capture_viewport_base64() if self.capture_step_screenshots else None
         if failure_shot:
             try:
                 trace_context["screenshotArtifact"] = session.artifacts.save_bytes(
