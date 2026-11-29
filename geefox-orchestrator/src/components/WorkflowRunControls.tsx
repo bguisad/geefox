@@ -1,5 +1,5 @@
 import { StudioButton } from "@/components/ui/StudioButton";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Input, Modal } from "@arco-design/web-react";
 import { FlaskConical, Loader2, Play, Square } from "lucide-react";
 import { readSse } from "@/engine/sse";
@@ -37,90 +37,119 @@ function readInputs(data: FormData, fields: FieldSchema[]) {
   return result;
 }
 
+type FeedbackListener = (feedback: RunFeedback | null) => void;
+let activeFeedbackListener: FeedbackListener | null = null;
+
+function notifyRunFeedback(feedback: RunFeedback | null) {
+  activeFeedbackListener?.(feedback);
+}
+
+async function runWorkflowInStore(runMode: RunMode, inputs: Record<string, unknown> = {}, sampleLimit = 5) {
+  const initialState = useWorkflowStore.getState();
+  if (initialState.isRunning || initialState.manualRunWorkflowId || initialState.manualRun || isAgentEditing(initialState) || !initialState.actuatorOnline) return;
+  const id = crypto.randomUUID();
+  const launchWorkflow = initialState.workflow;
+  const workflowId = launchWorkflow.id;
+  const isActiveWorkflow = () => useWorkflowStore.getState().workflow.id === workflowId;
+  const notify = (feedback: Omit<RunFeedback, "workflowId">) => notifyRunFeedback({ ...feedback, workflowId });
+
+  initialState.resetRunState();
+  initialState.setManualRun(workflowId);
+  initialState.setManualRunState({ id, workflowId, mode: runMode, ready: false });
+  useWorkflowStore.setState({
+    bottomDockTab: "traces",
+    traceAutoFollow: true,
+    ...(initialState.centerView === "flow" ? { bottomDockOpen: true } : {}),
+  });
+
+  const title = runMode === "sample" ? "样本试跑" : "正式运行";
+  notify({ state: "running", title: `${title}中`, detail: runMode === "sample" ? `每个数据集最多 ${sampleLimit} 条` : undefined });
+  try {
+    const response = await fetch("/api/actuator/runs/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        workflow: launchWorkflow, sessionId: initialState.sessionId, inputs, requestId: id,
+        captureStepInputs: true, ...(runMode === "sample" ? { sampleLimit } : {}),
+      }),
+    });
+    if (!response.ok || !response.body) throw new Error(`运行启动失败（HTTP ${response.status}）`);
+    for await (const frame of readSse(response.body)) {
+      const store = useWorkflowStore.getState();
+      if (frame.event === "trace") {
+        store.handleActuatorEvent(frame.data);
+        if (frame.data.event === "run.started") {
+          store.setManualRunState({ id, workflowId, mode: runMode, ready: true, stopping: store.manualRun?.stopping });
+        }
+        if (frame.data.event === "node.started" && frame.data.label) {
+          notify({ state: "running", title: `${title}中`, detail: frame.data.label });
+        }
+      } else if (frame.event === "error") throw new Error(frame.data.error || "执行连接失败。");
+      else if (frame.event === "result") {
+        const result = frame.data;
+        store.applyRunResult(result, launchWorkflow);
+        const traces: StepTrace[] = result.traces ?? [];
+        const firstFailure = traces.findIndex((trace) => trace.status === "error");
+        if (result.status === "failed") {
+          if (isActiveWorkflow()) {
+            if (firstFailure >= 0) store.selectTrace(firstFailure, { manual: false });
+            else store.setBottomDockTab("traces");
+          }
+          notify({ state: "error", title: runMode === "sample" ? "试跑失败" : "运行失败", detail: result.error || "请查看执行轨迹。" });
+        } else {
+          const rows = Object.values((result.datasets ?? {}) as Record<string, unknown[]>).reduce((sum, records) => sum + records.length, 0);
+          if (isActiveWorkflow()) store.setBottomDockTab(rows ? "datasets" : "traces");
+          notify(result.status === "stopped"
+            ? { state: "stopped", title: "运行已停止", detail: `已保留 ${rows} 条数据` }
+            : { state: "success", title: runMode === "sample" ? "试跑完成" : "执行完成",
+                rows, durationMs: Math.round(result.durationMs) });
+        }
+        return;
+      }
+    }
+    throw new Error("连接在收到执行结果前结束。");
+  } catch (error) {
+    notify({ state: "error", title: "运行失败", detail: error instanceof Error ? error.message : "无法连接 Actuator" });
+  } finally {
+    const store = useWorkflowStore.getState();
+    store.setManualRun(null);
+    store.setManualRunState(null);
+  }
+}
+
+async function stopActiveWorkflowRun() {
+  const store = useWorkflowStore.getState();
+  const run = store.manualRun;
+  if (!run?.ready || run.stopping) return;
+  const { id, workflowId } = run;
+  store.setManualRunState({ ...run, stopping: true });
+  try {
+    const response = await fetch(`/api/actuator/runs/${id}/stop`, { method: "POST" });
+    if (!response.ok) throw new Error(`停止请求失败（HTTP ${response.status}）`);
+  } catch (error) {
+    notifyRunFeedback({ state: "error", workflowId, title: "停止请求失败", detail: error instanceof Error ? error.message : undefined });
+    const latest = useWorkflowStore.getState();
+    if (latest.manualRun?.id === id) latest.setManualRunState({ ...latest.manualRun, stopping: false });
+  }
+}
+
 export function WorkflowRunControls({ onFeedback }: { onFeedback: (feedback: RunFeedback | null) => void }) {
   const inputFields = useWorkflowStore((s) => s.workflow.inputs);
+  const run = useWorkflowStore((s) => s.manualRun);
   const enabled = useWorkflowStore((s) => !s.isRunning && !isAgentEditing(s) && s.actuatorOnline && s.workflow.nodes.length > 0);
   const [configOpen, setConfigOpen] = useState(false);
   const [mode, setMode] = useState<RunMode>("sample");
   const [launchError, setLaunchError] = useState("");
-  const [run, setRun] = useState<{ id: string; workflowId: string; ready: boolean; stopping?: boolean } | null>(null);
 
-  const runWorkflow = async (runMode: RunMode, inputs: Record<string, unknown> = {}, sampleLimit = 5) => {
-    const state = useWorkflowStore.getState();
-    if (state.isRunning || state.manualRunWorkflowId || isAgentEditing(state) || !state.actuatorOnline) return;
-    const id = crypto.randomUUID();
-    const workflowId = state.workflow.id;
-    const isActiveWorkflow = () => useWorkflowStore.getState().workflow.id === workflowId;
-    const notify = (feedback: Omit<RunFeedback, "workflowId">) => onFeedback({ ...feedback, workflowId });
-    state.resetRunState();
-    state.setManualRun(workflowId);
-    setRun({ id, workflowId, ready: false });
-    const title = runMode === "sample" ? "样本试跑" : "正式运行";
-    notify({ state: "running", title: `${title}中`, detail: runMode === "sample" ? `每个数据集最多 ${sampleLimit} 条` : undefined });
-    try {
-      const response = await fetch("/api/actuator/runs/stream", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          workflow: state.workflow, sessionId: state.sessionId, inputs, requestId: id,
-          captureStepInputs: true, ...(runMode === "sample" ? { sampleLimit } : {}),
-        }),
-      });
-      if (!response.ok || !response.body) throw new Error(`运行启动失败（HTTP ${response.status}）`);
-      for await (const frame of readSse(response.body)) {
-        if (frame.event === "trace") {
-          state.handleActuatorEvent(frame.data);
-          if (frame.data.event === "run.started") setRun({ id, workflowId, ready: true });
-          if (frame.data.event === "node.started" && frame.data.label) {
-            notify({ state: "running", title: `${title}中`, detail: frame.data.label });
-          }
-        } else if (frame.event === "error") throw new Error(frame.data.error || "执行连接失败。");
-        else if (frame.event === "result") {
-          const result = frame.data;
-          state.applyRunResult(result, state.workflow);
-          const traces: StepTrace[] = result.traces ?? [];
-          const firstFailure = traces.findIndex((trace) => trace.status === "error");
-          if (result.status === "failed") {
-            if (isActiveWorkflow()) {
-              if (firstFailure >= 0) state.selectTrace(firstFailure);
-              else state.setBottomDockTab("traces");
-            }
-            notify({ state: "error", title: runMode === "sample" ? "试跑失败" : "运行失败", detail: result.error || "请查看执行轨迹。" });
-          } else {
-            const rows = Object.values((result.datasets ?? {}) as Record<string, unknown[]>).reduce((sum, records) => sum + records.length, 0);
-            if (isActiveWorkflow()) state.setBottomDockTab(rows ? "datasets" : "traces");
-            notify(result.status === "stopped"
-              ? { state: "stopped", title: "运行已停止", detail: `已保留 ${rows} 条数据` }
-              : { state: "success", title: runMode === "sample" ? "试跑完成" : "执行完成",
-                  rows, durationMs: Math.round(result.durationMs) });
-          }
-          return;
-        }
-      }
-      throw new Error("连接在收到执行结果前结束。");
-    } catch (error) {
-      notify({ state: "error", title: "运行失败", detail: error instanceof Error ? error.message : "无法连接 Actuator" });
-    } finally {
-      state.setManualRun(null);
-      setRun(null);
-    }
-  };
-
-  const stop = async () => {
-    if (!run?.ready || run.stopping) return;
-    const { id } = run;
-    setRun({ ...run, stopping: true });
-    try {
-      const response = await fetch(`/api/actuator/runs/${id}/stop`, { method: "POST" });
-      if (!response.ok) throw new Error(`停止请求失败（HTTP ${response.status}）`);
-    } catch (error) {
-      onFeedback({ state: "error", workflowId: run.workflowId, title: "停止请求失败", detail: error instanceof Error ? error.message : undefined });
-      setRun((current) => current?.id === id ? { ...current, stopping: false } : current);
-    }
-  };
+  useEffect(() => {
+    activeFeedbackListener = onFeedback;
+    return () => {
+      if (activeFeedbackListener === onFeedback) activeFeedbackListener = null;
+    };
+  }, [onFeedback]);
 
   const openConfig = (kind: RunMode) => {
-    if (kind === "full" && !inputFields.length) { void runWorkflow(kind); return; }
+    if (kind === "full" && !inputFields.length) { void runWorkflowInStore(kind); return; }
     setLaunchError("");
     setMode(kind);
     setConfigOpen(true);
@@ -132,7 +161,7 @@ export function WorkflowRunControls({ onFeedback }: { onFeedback: (feedback: Run
     try {
       const inputs = readInputs(data, inputFields);
       setConfigOpen(false);
-      void runWorkflow(mode, inputs, Number(data.get("sampleLimit") || 5));
+      void runWorkflowInStore(mode, inputs, Number(data.get("sampleLimit") || 5));
     } catch (error) {
       setLaunchError(error instanceof Error ? error.message : "请输入有效参数。");
     }
@@ -144,7 +173,7 @@ export function WorkflowRunControls({ onFeedback }: { onFeedback: (feedback: Run
       <FlaskConical size={15} /><span>样本试跑</span>
     </StudioButton>
     {run ? (
-      <StudioButton type="button" className="studio-button run-stop" disabled={!run.ready || run.stopping} onClick={() => void stop()}>
+      <StudioButton type="button" className="studio-button run-stop" disabled={!run.ready || run.stopping} onClick={() => void stopActiveWorkflowRun()}>
         {run.stopping ? <Loader2 size={14} className="animate-spin" /> : <Square size={14} />}
         <span>{run.stopping ? "正在停止" : "停止运行"}</span>
       </StudioButton>

@@ -5,6 +5,7 @@ import {
   GFlowNode,
   GFlowWorkflow,
   GraphPatchOp,
+  HumanCheckpointPrompt,
   NODE_LIBRARY_MAP,
   NODE_SPEC_MAP,
   PickerSelectorStrategy,
@@ -49,6 +50,7 @@ interface WorkflowState {
   agentStreaming: boolean;
   agentWorkflowId: string | null;
   manualRunWorkflowId: string | null;
+  manualRun: { id: string; workflowId: string; mode: "sample" | "full"; ready: boolean; stopping?: boolean } | null;
   isRunning: boolean;
   nodeStatuses: Record<string, NodeExecStatus>;
   loopIterations: Record<string, number>;
@@ -61,9 +63,11 @@ interface WorkflowState {
   runFromAgent: boolean;
   activeAgentRunId: string | null;
   selectedTrace: number | null;
+  traceAutoFollow: boolean;
   liveFrameBase64: string | null;
   livePageUrl: string;
   livePageVersion: string | null;
+  activeHumanCheckpoint: HumanCheckpointPrompt | null;
   elementPickerActive: boolean;
   elementPickerOptions: ElementPickerOptions | null;
   onElementPicked: ApplyPickedElement | null;
@@ -73,7 +77,8 @@ interface WorkflowState {
   focusNode: (id: string, inspect?: boolean) => void;
   followBrowser: () => void;
   setAutoFollow: (follow: boolean) => void;
-  selectTrace: (index: number) => void;
+  selectTrace: (index: number, options?: { manual?: boolean }) => void;
+  setTraceAutoFollow: (follow: boolean) => void;
   setInspectorOpen: (open: boolean) => void;
   toggleContainer: (id: string) => void;
   setCenterView: (view: "flow" | "browser") => void;
@@ -82,7 +87,9 @@ interface WorkflowState {
   setServiceHealth: (actuator: boolean, agent: boolean) => void;
   setAgentStreaming: (streaming: boolean, workflowId?: string) => void;
 
-  loadWorkflow: (wf: GFlowWorkflow, keepHistory?: boolean) => void;
+  loadWorkflow: (wf: GFlowWorkflow, keepHistory?: boolean, options?: { sessionId?: string }) => void;
+  restoreWorkflowSession: () => void;
+  clearWorkflowRunState: (workflowId: string) => void;
   clearCanvas: () => void;
   checkpointWorkflow: () => void;
   undo: () => void;
@@ -114,6 +121,7 @@ interface WorkflowState {
   resetRunState: () => void;
   setIsRunning: (running: boolean) => void;
   setManualRun: (workflowId: string | null) => void;
+  setManualRunState: (run: WorkflowState["manualRun"]) => void;
   handleActuatorEvent: (evt: any) => void;
   applyRunResult: (res: RunReceipt, runSource?: GFlowWorkflow, fromAgent?: boolean) => void;
   recordStepTraces: (traces: StepTrace[]) => void;
@@ -199,7 +207,7 @@ function getWorkspaceSessionId() {
 }
 
 export const workspaceSessionId = getWorkspaceSessionId();
-function workflowSessionId(id: string) {
+export function workflowSessionId(id: string) {
   const encoded = Array.from(new TextEncoder().encode(id), (byte) => byte.toString(16).padStart(2, "0")).join("");
   return workspaceSessionId + "_" + encoded;
 }
@@ -213,17 +221,41 @@ function storeRunState(id: string, result: Partial<WorkflowState>) {
   if (runStates.size > 12) runStates.delete(runStates.keys().next().value!);
 }
 
-function changeWorkflow(state: WorkflowState, id: string): Partial<WorkflowState> {
-  if (state.workflow.id === id) return {};
-  const { traces, datasets, runSource, runFromAgent, pinnedSamples, nodeStatuses, nodeDurations, nodeErrors } = state;
-  if (traces.length || Object.keys(datasets).length) {
-    storeRunState(state.workflow.id, { traces, datasets, runSource, runFromAgent, pinnedSamples, nodeStatuses, nodeDurations, nodeErrors });
+function changeWorkflow(state: WorkflowState, id: string, nextSessionId?: string): Partial<WorkflowState> {
+  const targetSessionId = nextSessionId ?? workflowSessionId(id);
+  const enteringTask = Boolean(nextSessionId?.startsWith("task_"));
+  const leavingTask = state.sessionId.startsWith("task_");
+  if (state.workflow.id === id && !enteringTask && !leavingTask) {
+    return state.sessionId === targetSessionId ? {} : {
+      sessionId: targetSessionId,
+      liveFrameBase64: null, livePageUrl: "", livePageVersion: null,
+    };
   }
+  const {
+    traces, datasets, runSource, runFromAgent, pinnedSamples, nodeStatuses,
+    loopIterations, nodeDurations, nodeErrors, selectedTrace, traceAutoFollow,
+    bottomDockOpen, bottomDockTab, centerView, liveFrameBase64, livePageUrl, livePageVersion,
+  } = state;
+  if (!leavingTask && (traces.length || Object.keys(datasets).length || Object.keys(nodeStatuses).length || Boolean(liveFrameBase64))) {
+    storeRunState(state.workflow.id, {
+      traces, datasets, runSource, runFromAgent, pinnedSamples, nodeStatuses,
+      loopIterations, nodeDurations, nodeErrors, selectedTrace, traceAutoFollow,
+      bottomDockOpen, bottomDockTab, centerView, liveFrameBase64, livePageUrl, livePageVersion,
+    });
+  }
+  const saved = enteringTask ? undefined : runStates.get(id);
   return {
-    ...workflowRunState(), ...runStates.get(id), sessionId: workflowSessionId(id),
-    isRunning: state.manualRunWorkflowId === id,
-    liveFrameBase64: null, livePageUrl: "", livePageVersion: null, elementPickerActive: false,
-    elementPickerOptions: null, onElementPicked: null, centerView: "flow",
+    ...workflowRunState(),
+    ...saved,
+    sessionId: targetSessionId,
+    isRunning: !enteringTask && state.manualRunWorkflowId === id,
+    liveFrameBase64: enteringTask ? null : (saved?.liveFrameBase64 ?? null),
+    livePageUrl: enteringTask ? "" : (saved?.livePageUrl ?? ""),
+    livePageVersion: enteringTask ? null : (saved?.livePageVersion ?? null),
+    bottomDockOpen: enteringTask ? false : (saved?.bottomDockOpen ?? false),
+    bottomDockTab: enteringTask ? "traces" : (saved?.bottomDockTab ?? "traces"),
+    elementPickerActive: false, elementPickerOptions: null, onElementPicked: null,
+    ...(!enteringTask && !saved?.centerView ? { centerView: "flow" as const } : {}),
   };
 }
 
@@ -242,6 +274,8 @@ function workflowRunState() {
     runFromAgent: false,
     activeAgentRunId: null,
     selectedTrace: null,
+    traceAutoFollow: true,
+    activeHumanCheckpoint: null,
   };
 }
 
@@ -319,6 +353,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   agentStreaming: false,
   agentWorkflowId: null,
   manualRunWorkflowId: null,
+  manualRun: null,
   isRunning: false,
   nodeStatuses: {},
   loopIterations: {},
@@ -327,10 +362,12 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   pinnedSamples: {},
   traces: [],
   datasets: {},
+  activeHumanCheckpoint: null,
   runSource: null,
   runFromAgent: false,
   activeAgentRunId: null,
   selectedTrace: null,
+  traceAutoFollow: true,
   liveFrameBase64: null,
   livePageUrl: "",
   livePageVersion: null,
@@ -363,12 +400,24 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   setAutoFollow: (autoFollow) => set((s) => ({
     autoFollow, ...(autoFollow || !s.nodeFocus?.automatic ? {} : { nodeFocus: null }),
   })),
-  selectTrace: (index) => {
-    const trace = get().traces[index];
+  selectTrace: (index, options) => {
+    const state = get();
+    const trace = state.traces[index];
     if (!trace) return;
-    set({ selectedTrace: index, bottomDockTab: "traces", bottomDockOpen: true });
+    const manual = options?.manual !== false;
+    const isLast = index === state.traces.length - 1;
+    set({
+      selectedTrace: index,
+      bottomDockTab: "traces",
+      bottomDockOpen: true,
+      ...(manual ? { traceAutoFollow: isLast } : {}),
+    });
     get().focusNode(trace.nodeId);
   },
+  setTraceAutoFollow: (follow) => set((s) => ({
+    traceAutoFollow: follow,
+    ...(follow && s.traces.length ? { selectedTrace: s.traces.length - 1 } : {}),
+  })),
   setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
   toggleContainer: (id) => set((s) => {
     const collapsedContainers = new Set(s.collapsedContainers);
@@ -388,7 +437,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
     ...(!streaming && { activeAgentRunId: null }),
   })),
 
-  loadWorkflow: (wf, keepHistory = true) =>
+  loadWorkflow: (wf, keepHistory = true, options) =>
     set((s) => ({
       past: keepHistory ? [...s.past.slice(-30), cloneWf(s.workflow)] : [],
       future: [],
@@ -400,8 +449,34 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
       elementPickerOptions: null,
       onElementPicked: null,
       ...workflowRunState(),
-      ...changeWorkflow(s, wf.id),
+      ...changeWorkflow(s, wf.id, options?.sessionId),
     })),
+
+  restoreWorkflowSession: () =>
+    set((s) => {
+      const target = workflowSessionId(s.workflow.id);
+      const isTaskSession = s.sessionId.startsWith("task_");
+      if (!isTaskSession && s.sessionId === target && !s.activeHumanCheckpoint) return s;
+      const saved = runStates.get(s.workflow.id);
+      return {
+        ...workflowRunState(),
+        ...saved,
+        sessionId: target,
+        isRunning: s.manualRunWorkflowId === s.workflow.id,
+        liveFrameBase64: saved?.liveFrameBase64 ?? null,
+        livePageUrl: saved?.livePageUrl ?? "",
+        livePageVersion: saved?.livePageVersion ?? null,
+        ...(!saved?.centerView ? { centerView: "flow" as const } : {}),
+      };
+    }),
+
+  clearWorkflowRunState: (workflowId) => {
+    runStates.delete(workflowId);
+    set((s) => {
+      if (s.workflow.id !== workflowId || s.sessionId.startsWith("task_")) return s;
+      return workflowRunState();
+    });
+  },
 
   clearCanvas: () => get().loadWorkflow(createWorkflow(undefined, true)),
 
@@ -467,7 +542,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
     const entry = NODE_LIBRARY_MAP[libraryId];
     const type = entry?.type ?? libraryId;
     const spec = NODE_SPEC_MAP[type];
-    if (!spec || spec.available === false) return "";
+    if (!spec || spec.available === false || spec.availability?.usable === false) return "";
     const state = get();
     const replacement = spliceEdgeId ? state.workflow.edges.find(({ id }) => id === spliceEdgeId) : undefined;
     if (spliceEdgeId && (!replacement || !spec.hasInput || !spec.outputHandles.some(({ id }) => id === "out"))) return "";
@@ -720,6 +795,8 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
     ...(s.workflow.id === (workflowId ?? s.manualRunWorkflowId) ? { isRunning: Boolean(workflowId) } : {}),
   })),
 
+  setManualRunState: (manualRun) => set({ manualRun }),
+
   handleActuatorEvent: (evt) =>
     set((s) => {
       if (evt.sessionId && evt.sessionId !== s.sessionId) return s;
@@ -730,10 +807,16 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
         if (s.livePageVersion && !s.livePageVersion.startsWith(evt.generation + ":")) return s;
         return { liveFrameBase64: null, livePageVersion: null };
       }
-      if (isAgentEditing(s) && !s.isRunning && evt.event === "run.started" && evt.runId) {
+      const inTaskSession = s.sessionId.startsWith("task_");
+      const isManualRun = !inTaskSession && s.manualRunWorkflowId === s.workflow.id && s.isRunning;
+      const isAgentRunStart = !inTaskSession && isAgentEditing(s) && !s.isRunning && Boolean(evt.runId);
+      if (evt.event === "run.started" && (isManualRun || isAgentRunStart)) {
         return {
-          activeAgentRunId: evt.runId, runFromAgent: true, runSource: s.workflow,
-          traces: [], datasets: {}, selectedTrace: null, bottomDockOpen: true, bottomDockTab: "traces",
+          ...(isAgentRunStart ? { activeAgentRunId: evt.runId, runFromAgent: true } : { activeAgentRunId: null, runFromAgent: false }),
+          runSource: s.workflow,
+          traces: [], datasets: {}, selectedTrace: null, traceAutoFollow: true,
+          ...(s.centerView === "flow" ? { bottomDockOpen: true } : {}),
+          bottomDockTab: "traces",
           nodeStatuses: {}, nodeDurations: {}, nodeErrors: {}, loopIterations: {},
         };
       }
@@ -742,7 +825,8 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
         return { loopIterations: { ...s.loopIterations, [evt.nodeId]: Math.max(s.loopIterations[evt.nodeId] ?? 0, iteration) } };
       }
       const followingNode = evt.event === "node.started" && s.autoFollow && (s.isRunning || isAgentEditing(s))
-        && (s.centerView !== "flow" || s.nodeFocus?.id !== evt.nodeId)
+        && !s.activeHumanCheckpoint
+        && (inTaskSession ? s.centerView === "flow" && s.nodeFocus?.id !== evt.nodeId : (s.centerView !== "flow" || s.nodeFocus?.id !== evt.nodeId))
         && s.workflow.nodes.some((node) => node.id === evt.nodeId);
       const nextStatuses = { ...s.nodeStatuses };
       const nextDurations = { ...s.nodeDurations };
@@ -769,35 +853,61 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
         if (evt.error) nextErrors[evt.nodeId] = evt.error;
       } else if (evt.event === "node.paused" && evt.nodeId) {
         nextStatuses[evt.nodeId] = "idle";
+      } else if ((evt.event === "node.waiting_human" || evt.event === "node.resumed") && evt.nodeId) {
+        nextStatuses[evt.nodeId] = "running";
       }
 
       let traces = s.traces;
       const status = evt.nodeId ? nextStatuses[evt.nodeId] : "idle";
-      if (s.activeAgentRunId && s.activeAgentRunId === evt.runId && evt.event.startsWith("node.") && status !== "idle") {
+      const trackLiveTraces = isManualRun || Boolean(s.activeAgentRunId && s.activeAgentRunId === evt.runId) || inTaskSession;
+      if (trackLiveTraces && evt.event.startsWith("node.") && status !== "idle") {
         const node = s.workflow.nodes.find(({ id }) => id === evt.nodeId);
         if (node && status) {
           traces = [...traces];
-          // Several loop iterations can have the same node ID. The final receipt carries the precise iteration context.
-          const index = status === "running" ? -1
-            : traces.findIndex((trace) => trace.nodeId === node.id && trace.status === "running");
-          const record: StepTrace = {
-            nodeId: node.id, slug: evt.slug ?? node.slug, nodeType: evt.nodeType ?? node.type,
-            label: evt.label ?? node.label, status, durationMs: evt.durationMs ?? 0,
-            startedAt: traces[index]?.startedAt ?? evt.timestamp, output: evt.output, error: evt.error, pageUrl: evt.pageUrl,
-          };
-          if (index < 0) traces.push(record);
-          else traces[index] = record;
+          const waitingEvent = evt.event === "node.waiting_human" || evt.event === "node.resumed";
+          let lastRunning = -1;
+          for (let i = traces.length - 1; i >= 0; i--) {
+            if (traces[i].nodeId === node.id && traces[i].status === "running") {
+              lastRunning = i;
+              break;
+            }
+          }
+          const index = evt.event === "node.started" ? (inTaskSession ? lastRunning : -1) : lastRunning;
+          if (!waitingEvent || index >= 0) {
+            const existing = index >= 0 ? traces[index] : undefined;
+            const iterCount = node.parentId ? s.loopIterations[node.parentId] : undefined;
+            const iteration = existing?.iteration ?? (typeof iterCount === "number" && iterCount > 0 ? iterCount - 1 : undefined);
+            const record: StepTrace = {
+              nodeId: node.id, slug: evt.slug ?? node.slug, nodeType: evt.nodeType ?? node.type,
+              label: evt.label ?? node.label, status, durationMs: evt.durationMs ?? existing?.durationMs ?? 0,
+              startedAt: existing?.startedAt ?? evt.timestamp,
+              output: evt.output !== undefined ? evt.output : existing?.output,
+              error: evt.error !== undefined ? evt.error : existing?.error,
+              pageUrl: evt.pageUrl ?? existing?.pageUrl,
+              ...(iteration !== undefined ? { iteration } : {}),
+            };
+            if (index < 0) traces.push(record);
+            else traces[index] = record;
+          }
         }
       }
+      const nextSelectedTrace = traces !== s.traces && s.traceAutoFollow && traces.length
+        ? traces.length - 1 : s.selectedTrace;
       return {
         ...(followingNode ? { centerView: "flow" as const, nodeFocus: { id: evt.nodeId, automatic: true } } : {}),
         ...(evt.event === "node.started" && evt.nodeId && s.loopIterations[evt.nodeId] !== undefined
           ? { loopIterations: { ...s.loopIterations, [evt.nodeId]: 0 } } : {}),
+        ...(evt.event === "node.waiting_human" && evt.checkpointPrompt
+          ? { activeHumanCheckpoint: evt.checkpointPrompt }
+          : (evt.event === "node.resumed" || evt.event === "run.started" || evt.event === "run.completed" || evt.event === "run.failed" || evt.event === "run.stopped")
+            ? { activeHumanCheckpoint: null }
+            : {}),
         nodeStatuses: nextStatuses,
         nodeDurations: nextDurations,
         nodeErrors: nextErrors,
         pinnedSamples: nextSamples,
         traces,
+        selectedTrace: nextSelectedTrace,
         liveFrameBase64: frame,
         livePageUrl: url,
         livePageVersion: evt.screenshotBase64 ? evt.pageVersion ?? null : s.livePageVersion,
@@ -826,8 +936,16 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
         else delete nextErrors[t.nodeId];
       }
 
+      const keepManualSelection = previous?.traceAutoFollow === false
+        && previous?.selectedTrace !== null && previous?.selectedTrace !== undefined
+        && previous.selectedTrace < traces.length;
+      const nextSelectedTrace = keepManualSelection
+        ? previous!.selectedTrace!
+        : traces.length > 0 ? traces.length - 1 : null;
+
       const result: Partial<WorkflowState> = {
         isRunning: false,
+        activeHumanCheckpoint: null,
         traces, datasets,
         runSource: runSource ?? s.workflow,
         runFromAgent: fromAgent,
@@ -837,14 +955,15 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
           bottomDockTab: res.status === "completed" && Object.values(datasets).some((rows) => rows.length)
             ? "datasets" as const : "traces" as const,
         } : {}),
-        selectedTrace: null,
+        selectedTrace: nextSelectedTrace,
+        traceAutoFollow: previous?.traceAutoFollow ?? true,
         pinnedSamples: nextSamples,
         nodeStatuses: nextStatuses,
         nodeDurations: nextDurations,
         nodeErrors: nextErrors,
       };
       if (background) {
-        storeRunState(workflowId, result);
+        storeRunState(workflowId, { ...previous, ...result });
         return s;
       }
       return result;

@@ -42,6 +42,27 @@
       "description": "协程安全状态累加去重、JMESPath 清洗、JS/Playwright 脚本与标准数据交付",
       "color": "#f3a9bd",
       "icon": "Sparkles"
+    },
+    {
+      "key": "network",
+      "label": "网络与通知",
+      "description": "脱离浏览器的高并发 HTTP API 请求，以及飞书/钉钉/企微/邮件消息通知",
+      "color": "#38bdf8",
+      "icon": "Send"
+    },
+    {
+      "key": "ai_doc",
+      "label": "AI 与文档",
+      "description": "大模型文本/视觉推理、通用文档 OCR 文字提取，以及 PDF/Excel/HTML/RSS 解析",
+      "color": "#a78bfa",
+      "icon": "BrainCircuit"
+    },
+    {
+      "key": "storage",
+      "label": "缓存与存储",
+      "description": "Redis/本地 TTL 缓存去重、本地文件安全读写、SQLite/MySQL/Postgres 与受控本地命令",
+      "color": "#f59e0b",
+      "icon": "HardDrive"
     }
   ],
   "nodes": [
@@ -50,12 +71,13 @@
       "category": "context",
       "label": "流程入口与环境",
       "defaultSlug": "start",
-      "description": "工作流唯一起点：配置外部入参、初始状态槽、浏览器视口、代理、登录会话与静态资源加速策略。",
+      "description": "工作流唯一起点：配置外部入参、初始状态槽、浏览器启动策略、视口、代理、登录会话与静态资源加速策略。",
       "isEntry": true,
       "isContainer": false,
       "hasInput": false,
       "outputHandles": [{ "id": "out", "label": "开始" }],
       "defaultConfig": {
+        "browserMode": "lazy",
         "viewportWidth": 1440,
         "viewportHeight": 900,
         "userAgent": "",
@@ -67,6 +89,16 @@
         "cookiesJson": ""
       },
       "params": [
+        {
+          "key": "browserMode",
+          "label": "浏览器启动模式",
+          "kind": "select",
+          "options": [
+            { "label": "按需启动浏览器（推荐 · 纯接口/缓存/文档流程不启动 Chromium）", "value": "lazy" },
+            { "label": "启动流程时立即打开浏览器（eager）", "value": "eager" },
+            { "label": "纯无浏览器模式（禁止拉起浏览器）", "value": "none" }
+          ]
+        },
         { "key": "viewportWidth", "label": "视口宽度 (px)", "kind": "number", "default": 1440 },
         { "key": "viewportHeight", "label": "视口高度 (px)", "kind": "number", "default": 900 },
         { "key": "userAgent", "label": "自定义 User-Agent", "kind": "string", "placeholder": "留空使用真实浏览器默认 UA" },
@@ -1155,9 +1187,9 @@
     {
       "type": "code.script",
       "category": "data",
-      "label": "高自由度脚本 (JS / Playwright)",
+      "label": "高自由度脚本 (JS / Python)",
       "defaultSlug": "custom_script",
-      "description": "100% 释放底层能力：支持在页面沙箱执行原生 JavaScript（正确注入 args），或执行异步 Python Playwright 代码直接操纵 page / context。",
+      "description": "100% 释放底层能力：支持页面 JS、原生 Python Playwright，以及不启动浏览器的纯 Python (purePython) 脚本。",
       "isContainer": false,
       "hasInput": true,
       "outputHandles": [{ "id": "out", "label": "产出结果" }],
@@ -1174,7 +1206,8 @@
           "kind": "select",
           "options": [
             { "label": "浏览器页面 JavaScript (page.evaluate)", "value": "browserJs" },
-            { "label": "原生 Python Playwright (async def run(ctx))", "value": "playwrightPython" }
+            { "label": "原生 Python Playwright (async def run(ctx))", "value": "playwrightPython" },
+            { "label": "纯 Python 逻辑脚本 (purePython，不启动浏览器)", "value": "purePython" }
           ]
         },
         { "key": "args", "label": "传入脚本参数绑定 (在脚本中通过 args.<key> 读取)", "kind": "kv" },
@@ -1222,6 +1255,765 @@
           { "name": "datasetName", "type": "string" },
           { "name": "emittedCount", "type": "number" },
           { "name": "exportFile", "type": "string" }
+        ]
+      }
+    },
+    {
+      "type": "control.human_checkpoint",
+      "category": "control",
+      "label": "人工介入 / 等待确认",
+      "defaultSlug": "human_wait",
+      "description": "执行到此节点时暂停流程并提示用户；适用于账号登录、二次验证、人机检查或敏感操作人工审批，完成后点击继续执行。",
+      "keywords": ["人工", "暂停", "接管", "确认", "登录", "校验", "human", "checkpoint", "pause"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "继续执行" }],
+      "defaultConfig": {
+        "title": "等待人工完成操作",
+        "instructions": "请在实时浏览器页面中完成登录、验证或检查后，点击「已完成操作，继续流程」。",
+        "openBrowserView": true,
+        "inputFields": [],
+        "timeoutSeconds": 300
+      },
+      "params": [
+        { "key": "title", "label": "提示标题", "kind": "string", "required": true, "default": "等待人工完成操作" },
+        { "key": "instructions", "label": "给操作人的说明", "kind": "string" },
+        { "key": "openBrowserView", "label": "暂停时自动提示查看实时浏览器画面", "kind": "boolean", "default": true },
+        { "key": "inputFields", "label": "可选人工表单字段 (JSON 数组，如 [{\"key\":\"note\",\"label\":\"备注\"}])", "kind": "json", "placeholder": "[{\"key\":\"remark\",\"label\":\"审批备注\",\"default\":\"\"}]" },
+        { "key": "timeoutSeconds", "label": "最长等待超时 (秒)", "kind": "number", "default": 300 }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "resumed", "type": "boolean" },
+          { "name": "userInputs", "type": "object" },
+          { "name": "waitedMs", "type": "number" },
+          { "name": "timedOut", "type": "boolean" }
+        ]
+      }
+    },
+    {
+      "type": "data.text_parse",
+      "category": "data",
+      "label": "文本、正则与编解码",
+      "defaultSlug": "parse_text",
+      "description": "零代码文本与二进制处理：正则提取/替换、分隔合并、Base64 互转（支持产物图片转 Base64）、URL/JSON 编解码、Hash/HMAC 签名、日期格式与 UUID。",
+      "keywords": ["正则", "regex", "base64", "hash", "md5", "sha256", "hmac", "json", "split", "url", "uuid", "编码"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "完成" }],
+      "defaultConfig": {
+        "operation": "regexExtract",
+        "input": "",
+        "artifactId": "",
+        "pattern": "",
+        "replacement": "",
+        "groupIndex": 0,
+        "flags": "",
+        "separator": ",",
+        "algorithm": "sha256",
+        "secretKey": "",
+        "dateFormat": "%Y-%m-%d %H:%M:%S"
+      },
+      "params": [
+        {
+          "key": "operation",
+          "label": "处理操作",
+          "kind": "select",
+          "options": [
+            { "label": "正则提取首个匹配 (regexExtract)", "value": "regexExtract" },
+            { "label": "正则提取全部匹配 (regexExtractAll)", "value": "regexExtractAll" },
+            { "label": "正则替换 (regexReplace)", "value": "regexReplace" },
+            { "label": "按分隔符拆分数组 (split)", "value": "split" },
+            { "label": "数组拼接字符串 (join)", "value": "join" },
+            { "label": "Base64 编码 (base64Encode)", "value": "base64Encode" },
+            { "label": "Base64 解码 (base64Decode)", "value": "base64Decode" },
+            { "label": "产物文件转 Base64 (artifactToBase64)", "value": "artifactToBase64" },
+            { "label": "URL 编码 (urlEncode)", "value": "urlEncode" },
+            { "label": "URL 解码 (urlDecode)", "value": "urlDecode" },
+            { "label": "解析 JSON 字符串 (jsonParse)", "value": "jsonParse" },
+            { "label": "序列化为 JSON 字符串 (jsonStringify)", "value": "jsonStringify" },
+            { "label": "摘要哈希 MD5/SHA256 (hash)", "value": "hash" },
+            { "label": "HMAC 签名 (hmac)", "value": "hmac" },
+            { "label": "时间格式转换 (formatDate)", "value": "formatDate" },
+            { "label": "生成 UUID (uuid)", "value": "uuid" }
+          ]
+        },
+        {
+          "key": "input",
+          "label": "输入文本 / 数据",
+          "kind": "any",
+          "showWhen": { "operation": ["regexExtract", "regexExtractAll", "regexReplace", "split", "join", "base64Encode", "base64Decode", "urlEncode", "urlDecode", "jsonParse", "jsonStringify", "hash", "hmac", "formatDate"] }
+        },
+        { "key": "artifactId", "label": "产物 ID 或文件路径", "kind": "string", "showWhen": { "operation": ["artifactToBase64"] }, "placeholder": "{{ save_media.artifactId }}" },
+        { "key": "pattern", "label": "正则表达式", "kind": "string", "showWhen": { "operation": ["regexExtract", "regexExtractAll", "regexReplace"] } },
+        { "key": "replacement", "label": "替换文本", "kind": "string", "showWhen": { "operation": ["regexReplace"] } },
+        { "key": "groupIndex", "label": "提取分组序号 (0=整段匹配)", "kind": "number", "showWhen": { "operation": ["regexExtract", "regexExtractAll"] }, "default": 0 },
+        { "key": "flags", "label": "正则标志 (i=忽略大小写, m=多行, s=点匹配换行)", "kind": "string", "showWhen": { "operation": ["regexExtract", "regexExtractAll", "regexReplace"] } },
+        { "key": "separator", "label": "分隔符", "kind": "string", "showWhen": { "operation": ["split", "join"] }, "default": "," },
+        {
+          "key": "algorithm",
+          "label": "哈希算法",
+          "kind": "select",
+          "showWhen": { "operation": ["hash", "hmac"] },
+          "options": [
+            { "label": "SHA-256", "value": "sha256" },
+            { "label": "MD5", "value": "md5" },
+            { "label": "SHA-1", "value": "sha1" },
+            { "label": "SHA-512", "value": "sha512" }
+          ]
+        },
+        { "key": "secretKey", "label": "HMAC 密钥", "kind": "string", "showWhen": { "operation": ["hmac"] } },
+        { "key": "dateFormat", "label": "目标时间格式 (strftime)", "kind": "string", "showWhen": { "operation": ["formatDate"] }, "default": "%Y-%m-%d %H:%M:%S" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "value", "type": "any" },
+          { "name": "matches", "type": "array", "items": { "type": "string" } },
+          { "name": "groups", "type": "object" }
+        ]
+      }
+    },
+    {
+      "type": "data.batch",
+      "category": "data",
+      "label": "列表与集合运算",
+      "defaultSlug": "batch_ops",
+      "description": "面向数组数据的批量运算：条件过滤、排序、按主键去重、分组聚合、分块切分 (chunk)、字段重命名及双数组 Join 关联。",
+      "keywords": ["过滤", "排序", "去重", "分组", "分块", "重命名", "filter", "sort", "dedupe", "groupBy", "chunk", "join"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "完成" }],
+      "defaultConfig": {
+        "operation": "dedupe",
+        "items": { "$kind": "ref", "path": "" },
+        "rightItems": { "$kind": "ref", "path": "" },
+        "field": "url",
+        "operator": "notEmpty",
+        "compareValue": "",
+        "order": "asc",
+        "chunkSize": 10,
+        "fieldMap": [],
+        "leftKey": "id",
+        "rightKey": "id",
+        "joinType": "left"
+      },
+      "params": [
+        {
+          "key": "operation",
+          "label": "集合操作",
+          "kind": "select",
+          "options": [
+            { "label": "按主键去重 (dedupe)", "value": "dedupe" },
+            { "label": "条件过滤 (filter)", "value": "filter" },
+            { "label": "排序 (sort)", "value": "sort" },
+            { "label": "分组聚合 (groupBy)", "value": "groupBy" },
+            { "label": "按批切分分块 (chunk)", "value": "chunk" },
+            { "label": "批量字段重命名/投影 (renameFields)", "value": "renameFields" },
+            { "label": "双数组主键合并 (join)", "value": "join" }
+          ]
+        },
+        { "key": "items", "label": "主输入数组", "kind": "any", "required": true },
+        { "key": "rightItems", "label": "右表数组 (Join)", "kind": "any", "showWhen": { "operation": ["join"] } },
+        { "key": "field", "label": "目标字段名 (点分路径，如 meta.id)", "kind": "string", "showWhen": { "operation": ["dedupe", "filter", "sort", "groupBy"] } },
+        {
+          "key": "operator",
+          "label": "过滤比较条件",
+          "kind": "select",
+          "showWhen": { "operation": ["filter"] },
+          "options": [
+            { "label": "非空 (notEmpty)", "value": "notEmpty" },
+            { "label": "为空 (isEmpty)", "value": "isEmpty" },
+            { "label": "等于 (eq)", "value": "eq" },
+            { "label": "不等于 (neq)", "value": "neq" },
+            { "label": "包含 (contains)", "value": "contains" },
+            { "label": "正则匹配 (matches)", "value": "matches" },
+            { "label": "大于 (gt)", "value": "gt" },
+            { "label": "大于等于 (gte)", "value": "gte" },
+            { "label": "小于 (lt)", "value": "lt" },
+            { "label": "小于等于 (lte)", "value": "lte" }
+          ]
+        },
+        { "key": "compareValue", "label": "比较右值", "kind": "any", "showWhen": { "operation": ["filter"] } },
+        {
+          "key": "order",
+          "label": "排序方向",
+          "kind": "select",
+          "showWhen": { "operation": ["sort"] },
+          "options": [
+            { "label": "升序 (asc)", "value": "asc" },
+            { "label": "降序 (desc)", "value": "desc" }
+          ]
+        },
+        { "key": "chunkSize", "label": "每块条数", "kind": "number", "showWhen": { "operation": ["chunk"] }, "default": 10 },
+        { "key": "fieldMap", "label": "字段映射 (新字段名 -> 原字段名)", "kind": "kv", "showWhen": { "operation": ["renameFields"] } },
+        { "key": "leftKey", "label": "主数组关联键", "kind": "string", "showWhen": { "operation": ["join"] }, "default": "id" },
+        { "key": "rightKey", "label": "右表关联键", "kind": "string", "showWhen": { "operation": ["join"] }, "default": "id" },
+        {
+          "key": "joinType",
+          "label": "关联方式",
+          "kind": "select",
+          "showWhen": { "operation": ["join"] },
+          "options": [
+            { "label": "左连接 (left)", "value": "left" },
+            { "label": "内连接 (inner)", "value": "inner" }
+          ]
+        }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "items", "type": "array", "items": { "type": "any" } },
+          { "name": "count", "type": "number" },
+          { "name": "chunks", "type": "array", "items": { "type": "any" } },
+          { "name": "groups", "type": "object" }
+        ]
+      }
+    },
+    {
+      "type": "net.http_request",
+      "category": "network",
+      "label": "HTTP / API 请求",
+      "defaultSlug": "http_request",
+      "description": "脱离浏览器直发 HTTP/HTTPS 请求（GET/POST/PUT/PATCH/DELETE），支持复用服务鉴权配置、继承浏览器会话 Cookie/UA、Multipart 上传产物文件、JMESPath 抽取与二进制落盘。",
+      "keywords": ["http", "https", "requests", "api", "fetch", "get", "post", "接口", "请求"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "收到响应" }],
+      "defaultConfig": {
+        "profileId": "",
+        "method": "GET",
+        "url": "https://httpbin.org/get",
+        "queryParams": [],
+        "headers": [],
+        "bodyType": "none",
+        "jsonBody": "{}",
+        "formFields": [],
+        "rawBody": "",
+        "multipartFiles": [],
+        "inheritBrowserSession": false,
+        "proxyUrl": "",
+        "timeoutSeconds": 30,
+        "followRedirects": true,
+        "verifySsl": true,
+        "responseType": "auto",
+        "jmespath": ""
+      },
+      "params": [
+        { "key": "profileId", "label": "可选服务鉴权配置 (Base URL / API Key)", "kind": "profileSelect" },
+        {
+          "key": "method",
+          "label": "请求方法",
+          "kind": "select",
+          "options": [
+            { "label": "GET", "value": "GET" },
+            { "label": "POST", "value": "POST" },
+            { "label": "PUT", "value": "PUT" },
+            { "label": "PATCH", "value": "PATCH" },
+            { "label": "DELETE", "value": "DELETE" },
+            { "label": "HEAD", "value": "HEAD" }
+          ]
+        },
+        { "key": "url", "label": "请求 URL（若已选含 Base URL 的配置，可填相对路径）", "kind": "string", "required": true, "placeholder": "https://api.example.com/v1/items 或 /v1/items" },
+        { "key": "queryParams", "label": "URL 查询参数 (Query)", "kind": "kv" },
+        { "key": "headers", "label": "请求头 (Headers)", "kind": "kv" },
+        {
+          "key": "bodyType",
+          "label": "请求体类型",
+          "kind": "select",
+          "showWhen": { "method": ["POST", "PUT", "PATCH", "DELETE"] },
+          "options": [
+            { "label": "无请求体 (none)", "value": "none" },
+            { "label": "JSON 对象 (json)", "value": "json" },
+            { "label": "表单 (application/x-www-form-urlencoded)", "value": "form" },
+            { "label": "Multipart 文件与字段 (支持传 artifactId)", "value": "multipart" },
+            { "label": "纯文本 / Raw Body", "value": "raw" }
+          ]
+        },
+        { "key": "jsonBody", "label": "JSON 请求体", "kind": "json", "showWhen": { "bodyType": ["json"] } },
+        { "key": "formFields", "label": "表单字段", "kind": "kv", "showWhen": { "bodyType": ["form", "multipart"] } },
+        { "key": "multipartFiles", "label": "上传文件 (字段名 -> artifactId 或本地文件路径)", "kind": "kv", "showWhen": { "bodyType": ["multipart"] } },
+        { "key": "rawBody", "label": "Raw 文本请求体", "kind": "code", "showWhen": { "bodyType": ["raw"] } },
+        { "key": "inheritBrowserSession", "label": "继承当前浏览器会话 Cookie 与 User-Agent", "kind": "boolean", "default": false },
+        { "key": "proxyUrl", "label": "独立代理地址 (可选)", "kind": "string", "placeholder": "http://127.0.0.1:7890" },
+        { "key": "timeoutSeconds", "label": "请求超时 (秒)", "kind": "number", "default": 30 },
+        { "key": "followRedirects", "label": "自动跟随重定向", "kind": "boolean", "default": true },
+        { "key": "verifySsl", "label": "校验 HTTPS SSL 证书", "kind": "boolean", "default": true },
+        {
+          "key": "responseType",
+          "label": "响应解析方式",
+          "kind": "select",
+          "options": [
+            { "label": "自动识别 (JSON / 文本 / 二进制保存产物)", "value": "auto" },
+            { "label": "强制 JSON", "value": "json" },
+            { "label": "纯文本", "value": "text" },
+            { "label": "二进制文件保存至产物仓 (artifact)", "value": "artifact" }
+          ]
+        },
+        { "key": "jmespath", "label": "JMESPath 响应投影 (可选)", "kind": "string", "placeholder": "data.list[*].{title: title, url: url}" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "status", "type": "number" },
+          { "name": "ok", "type": "boolean" },
+          { "name": "url", "type": "url" },
+          { "name": "headers", "type": "object" },
+          { "name": "json", "type": "any" },
+          { "name": "text", "type": "string" },
+          { "name": "data", "type": "any" },
+          { "name": "artifact", "type": "object" },
+          { "name": "elapsedMs", "type": "number" }
+        ]
+      }
+    },
+    {
+      "type": "net.notify",
+      "category": "network",
+      "label": "消息通知与告警",
+      "defaultSlug": "send_notify",
+      "description": "使用节点管理器配置好的通道发送结构化消息或异常告警：支持飞书、钉钉、企业微信、通用 Webhook 与 SMTP 邮件。",
+      "keywords": ["通知", "告警", "飞书", "钉钉", "企微", "邮件", "notify", "webhook", "smtp", "feishu", "dingtalk"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "已发送" }],
+      "defaultConfig": {
+        "profileId": "",
+        "title": "GeeFox 采集通知",
+        "content": "",
+        "format": "markdown",
+        "atAll": false,
+        "extraJson": "{}"
+      },
+      "params": [
+        { "key": "profileId", "label": "通知通道配置 (在节点管理器管理)", "kind": "profileSelect" },
+        { "key": "title", "label": "消息标题 / 邮件主题", "kind": "string", "required": true },
+        { "key": "content", "label": "正文内容 (支持 {{ 变量 }} 插值)", "kind": "code", "required": true },
+        {
+          "key": "format",
+          "label": "消息格式",
+          "kind": "select",
+          "options": [
+            { "label": "Markdown / 富文本", "value": "markdown" },
+            { "label": "纯文本 (Text)", "value": "text" }
+          ]
+        },
+        { "key": "atAll", "label": "@所有人 (群机器人生效)", "kind": "boolean", "default": false },
+        { "key": "extraJson", "label": "额外自定义负载 (JSON 对象，仅通用 Webhook)", "kind": "json" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "sent", "type": "boolean" },
+          { "name": "provider", "type": "string" },
+          { "name": "status", "type": "number" },
+          { "name": "detail", "type": "string" }
+        ]
+      }
+    },
+    {
+      "type": "io.cache",
+      "category": "storage",
+      "label": "缓存数据库读写与去重",
+      "defaultSlug": "cache_ops",
+      "description": "支持 Redis / Valkey / Memcached 与本地 SQLite 持久化 TTL 缓存：支持批量增量过滤去重 (filterNew)、并发占位 (claimNx)、单条读写、过期控制与前缀清理。",
+      "keywords": ["redis", "cache", "缓存", "去重", "增量", "过期", "ttl", "sqlite", "dedupe", "memcached"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "完成" }],
+      "defaultConfig": {
+        "profileId": "",
+        "operation": "filterNew",
+        "namespace": "{{ $workflow.id }}",
+        "items": { "$kind": "ref", "path": "" },
+        "itemKeyExpr": "url",
+        "itemValueExpr": "",
+        "writeMode": "none",
+        "key": "",
+        "hashKey": true,
+        "value": "",
+        "condition": "always",
+        "ttlSeconds": "",
+        "slidingTtl": false,
+        "defaultValue": null,
+        "deleteByPrefix": false
+      },
+      "params": [
+        { "key": "profileId", "label": "缓存连接配置 (Redis / 本地 SQLite)", "kind": "profileSelect" },
+        {
+          "key": "operation",
+          "label": "缓存操作",
+          "kind": "select",
+          "options": [
+            { "label": "批量增量过滤去重 (filterNew - 爬虫去重首选)", "value": "filterNew" },
+            { "label": "检查键是否存在 (exists)", "value": "exists" },
+            { "label": "读取缓存值 (get)", "value": "get" },
+            { "label": "写入缓存并设过期时间 (set)", "value": "set" },
+            { "label": "批量写入缓存 (setBatch)", "value": "setBatch" },
+            { "label": "更新键过期时间 (expire)", "value": "expire" },
+            { "label": "删除或按命名空间清理 (delete)", "value": "delete" }
+          ]
+        },
+        { "key": "namespace", "label": "命名空间隔离 (如新闻域名或 {{ $workflow.id }})", "kind": "string", "default": "{{ $workflow.id }}" },
+        { "key": "items", "label": "待过滤/批量写入的记录数组", "kind": "any", "showWhen": { "operation": ["filterNew", "setBatch"] } },
+        { "key": "itemKeyExpr", "label": "单条记录去重键字段或模板 (如 url 或 {{ item.id }})", "kind": "string", "showWhen": { "operation": ["filterNew", "setBatch"] }, "default": "url" },
+        { "key": "itemValueExpr", "label": "写入值模板 (留空默认存整条记录)", "kind": "any", "showWhen": { "operation": ["filterNew", "setBatch"] } },
+        {
+          "key": "writeMode",
+          "label": "过滤时写入策略",
+          "kind": "select",
+          "showWhen": { "operation": ["filterNew"] },
+          "options": [
+            { "label": "仅探测不写入 (等详情采完再用 set 标记 - 推荐)", "value": "none" },
+            { "label": "立刻标记未命中项为已缓存 (markImmediately)", "value": "markImmediately" },
+            { "label": "原子抢占锁定未命中项 (claimNx - 防并发重复抓)", "value": "claimNx" }
+          ]
+        },
+        { "key": "key", "label": "缓存键 Key (如 {{ loop.item.url }})", "kind": "string", "showWhen": { "operation": ["exists", "get", "set", "expire", "delete"] } },
+        { "key": "hashKey", "label": "对原始 Key 自动 SHA-256 哈希 (推荐用于长 URL)", "kind": "boolean", "default": true },
+        { "key": "value", "label": "写入内容 (字符串 / JSON 对象 / 布尔)", "kind": "any", "showWhen": { "operation": ["set"] } },
+        {
+          "key": "condition",
+          "label": "写入条件",
+          "kind": "select",
+          "showWhen": { "operation": ["set"] },
+          "options": [
+            { "label": "总是覆盖写入 (always)", "value": "always" },
+            { "label": "仅不存在时写入 (ifAbsent / NX)", "value": "ifAbsent" },
+            { "label": "仅已存在时更新 (ifExists / XX)", "value": "ifExists" }
+          ]
+        },
+        { "key": "ttlSeconds", "label": "过期时间 TTL (秒，留空继承配置默认，0=永不过期)", "kind": "string", "showWhen": { "operation": ["filterNew", "set", "setBatch", "expire"] }, "placeholder": "例如 86400 (1天) 或 604800 (7天)" },
+        { "key": "slidingTtl", "label": "滑动过期 (get 命中时自动续期 TTL)", "kind": "boolean", "showWhen": { "operation": ["get"] }, "default": false },
+        { "key": "defaultValue", "label": "未命中时默认返回值", "kind": "any", "showWhen": { "operation": ["get"] } },
+        { "key": "deleteByPrefix", "label": "按前缀批量清理当前 Key/命名空间", "kind": "boolean", "showWhen": { "operation": ["delete"] }, "default": false }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "exists", "type": "boolean" },
+          { "name": "found", "type": "boolean" },
+          { "name": "value", "type": "any" },
+          { "name": "written", "type": "boolean" },
+          { "name": "updated", "type": "boolean" },
+          { "name": "ttlRemaining", "type": "number" },
+          { "name": "key", "type": "string" },
+          { "name": "freshItems", "type": "array", "items": { "type": "any" } },
+          { "name": "cachedItems", "type": "array", "items": { "type": "any" } },
+          { "name": "freshCount", "type": "number" },
+          { "name": "cachedCount", "type": "number" },
+          { "name": "writtenCount", "type": "number" },
+          { "name": "skippedCount", "type": "number" },
+          { "name": "deletedCount", "type": "number" },
+          { "name": "keysChecked", "type": "number" }
+        ]
+      }
+    },
+    {
+      "type": "doc.parse",
+      "category": "ai_doc",
+      "label": "文档与静态网页解析",
+      "defaultSlug": "parse_doc",
+      "description": "脱离浏览器高速解析静态 HTML、XML/RSS 订阅源、PDF 文档、Excel (.xlsx)、CSV 表格与 Word (.docx) 为结构化文本与记录。",
+      "keywords": ["pdf", "excel", "xlsx", "csv", "word", "docx", "html", "xml", "rss", "文档", "解析"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "解析完成" }],
+      "defaultConfig": {
+        "sourceType": "text",
+        "content": "",
+        "artifactId": "",
+        "filePath": "",
+        "format": "auto",
+        "itemSelector": "",
+        "selector": "",
+        "fields": [],
+        "sheetName": "",
+        "maxRows": 500
+      },
+      "params": [
+        {
+          "key": "sourceType",
+          "label": "输入来源",
+          "kind": "select",
+          "options": [
+            { "label": "文本 / HTML / XML 字符串 (来自上游 HTTP 节点)", "value": "text" },
+            { "label": "产物文件 ID (artifactId)", "value": "artifact" },
+            { "label": "本地文件路径", "value": "file" }
+          ]
+        },
+        { "key": "content", "label": "文本内容", "kind": "any", "showWhen": { "sourceType": ["text"] } },
+        { "key": "artifactId", "label": "产物 ID", "kind": "string", "showWhen": { "sourceType": ["artifact"] }, "placeholder": "{{ http_request.artifact.artifactId }}" },
+        { "key": "filePath", "label": "本地文件路径", "kind": "string", "showWhen": { "sourceType": ["file"] } },
+        {
+          "key": "format",
+          "label": "文档格式",
+          "kind": "select",
+          "options": [
+            { "label": "自动识别 (auto)", "value": "auto" },
+            { "label": "HTML 静态网页", "value": "html" },
+            { "label": "RSS / Atom / XML", "value": "rss" },
+            { "label": "PDF 文档", "value": "pdf" },
+            { "label": "Excel 表格 (.xlsx)", "value": "xlsx" },
+            { "label": "CSV 表格 (.csv)", "value": "csv" },
+            { "label": "Word 文档 (.docx)", "value": "docx" }
+          ]
+        },
+        { "key": "itemSelector", "label": "列表项 CSS 选择器 (HTML 提取列表时填写)", "kind": "string", "showWhen": { "format": ["auto", "html"] }, "placeholder": "article.post, ul.news > li" },
+        { "key": "selector", "label": "目标文本 CSS 选择器 (单文本提取，可选)", "kind": "string", "showWhen": { "format": ["auto", "html"] } },
+        { "key": "fields", "label": "结构化字段映射 (字段名 -> CSS 选择器，attr 可加 @href，如 a@href)", "kind": "kv", "showWhen": { "format": ["auto", "html"] } },
+        { "key": "sheetName", "label": "Excel 工作表名称 (留空取首个工作表)", "kind": "string", "showWhen": { "format": ["auto", "xlsx"] } },
+        { "key": "maxRows", "label": "最大读取行数/条数", "kind": "number", "default": 500 }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "format", "type": "string" },
+          { "name": "text", "type": "string" },
+          { "name": "items", "type": "array", "items": { "type": "any" } },
+          { "name": "tables", "type": "array", "items": { "type": "any" } },
+          { "name": "count", "type": "number" },
+          { "name": "metadata", "type": "object" }
+        ]
+      }
+    },
+    {
+      "type": "ai.llm",
+      "category": "ai_doc",
+      "label": "大模型文本 / 视觉推理",
+      "defaultSlug": "llm_infer",
+      "description": "调用 OpenAI 兼容大模型（可在节点管理器配置复用桌面模型或独立模型）：支持内容摘要、分类打标、多模态看图分析与严格 JSON 结构化抽取。",
+      "keywords": ["llm", "ai", "gpt", "大模型", "视觉", "提取", "摘要", "分类", "json"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "生成完成" }],
+      "defaultConfig": {
+        "profileId": "",
+        "systemPrompt": "你是一位严谨的数据结构化助手。",
+        "prompt": "",
+        "inputData": "",
+        "imageArtifactIds": [],
+        "outputMode": "text",
+        "jsonSchema": "{}",
+        "temperature": 0.2,
+        "maxTokens": 2048
+      },
+      "params": [
+        { "key": "profileId", "label": "模型服务配置 (在节点管理器管理)", "kind": "profileSelect" },
+        { "key": "systemPrompt", "label": "系统提示词 (System Prompt)", "kind": "code" },
+        { "key": "prompt", "label": "用户提示词 / 任务指令", "kind": "code", "required": true },
+        { "key": "inputData", "label": "上下文输入数据 (可选引用上游变量)", "kind": "any" },
+        { "key": "imageArtifactIds", "label": "多模态图片产物 ID 列表 (可选，逗号分隔)", "kind": "stringList" },
+        {
+          "key": "outputMode",
+          "label": "输出格式",
+          "kind": "select",
+          "options": [
+            { "label": "自由文本 (text)", "value": "text" },
+            { "label": "结构化 JSON 对象 (json)", "value": "json" }
+          ]
+        },
+        { "key": "jsonSchema", "label": "期望 JSON 结构示例或 JSON Schema (可选)", "kind": "json", "showWhen": { "outputMode": ["json"] } },
+        { "key": "temperature", "label": "Temperature (0-2)", "kind": "number", "default": 0.2 },
+        { "key": "maxTokens", "label": "最大输出 Token 数", "kind": "number", "default": 2048 }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "text", "type": "string" },
+          { "name": "data", "type": "any" },
+          { "name": "model", "type": "string" },
+          { "name": "usage", "type": "object" }
+        ]
+      }
+    },
+    {
+      "type": "doc.ocr",
+      "category": "ai_doc",
+      "label": "通用文档 OCR 文字识别",
+      "defaultSlug": "ocr_doc",
+      "description": "面向单据、发票、PDF 扫描件与图表截图的通用文字提取：将产物图片/文件发往节点管理器配置的 OCR HTTP 接口并返回纯文本、行明细与坐标。",
+      "keywords": ["ocr", "识别", "文字", "发票", "单据", "扫描", "图片"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "识别完成" }],
+      "defaultConfig": {
+        "profileId": "",
+        "sourceType": "artifact",
+        "artifactId": "",
+        "filePath": "",
+        "base64Data": "",
+        "language": "zh",
+        "extraParams": "{}"
+      },
+      "params": [
+        { "key": "profileId", "label": "OCR 服务接口配置 (在节点管理器管理)", "kind": "profileSelect" },
+        {
+          "key": "sourceType",
+          "label": "图像输入来源",
+          "kind": "select",
+          "options": [
+            { "label": "产物文件 ID (artifactId)", "value": "artifact" },
+            { "label": "本地图片路径", "value": "file" },
+            { "label": "Base64 图片字符串", "value": "base64" }
+          ]
+        },
+        { "key": "artifactId", "label": "产物 ID", "kind": "string", "showWhen": { "sourceType": ["artifact"] }, "placeholder": "{{ save_media.artifactId }}" },
+        { "key": "filePath", "label": "本地文件路径", "kind": "string", "showWhen": { "sourceType": ["file"] } },
+        { "key": "base64Data", "label": "Base64 数据", "kind": "any", "showWhen": { "sourceType": ["base64"] } },
+        { "key": "language", "label": "识别语言代码 (可选)", "kind": "string", "default": "zh" },
+        { "key": "extraParams", "label": "附加请求参数 (JSON 对象)", "kind": "json" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "text", "type": "string" },
+          { "name": "lines", "type": "array", "items": { "type": "any" } },
+          { "name": "lineCount", "type": "number" },
+          { "name": "raw", "type": "any" }
+        ]
+      }
+    },
+    {
+      "type": "io.file",
+      "category": "storage",
+      "label": "本地文件安全读写",
+      "defaultSlug": "local_file",
+      "description": "在节点管理器授权根目录作用域内读写 JSON、JSONL、CSV、Excel 与文本文件，列举目录，或与产物仓 (Artifact) 互相转换。",
+      "keywords": ["文件", "目录", "读取", "写入", "file", "json", "csv", "excel", "artifact"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "完成" }],
+      "defaultConfig": {
+        "profileId": "",
+        "operation": "readJson",
+        "path": "",
+        "content": "",
+        "data": "",
+        "artifactId": "",
+        "encoding": "utf-8",
+        "globPattern": "*"
+      },
+      "params": [
+        { "key": "profileId", "label": "授权目录配置 (在节点管理器管理)", "kind": "profileSelect" },
+        {
+          "key": "operation",
+          "label": "文件操作",
+          "kind": "select",
+          "options": [
+            { "label": "读取纯文本 (readText)", "value": "readText" },
+            { "label": "读取 JSON (readJson)", "value": "readJson" },
+            { "label": "读取 CSV 为数组 (readCsv)", "value": "readCsv" },
+            { "label": "读取 Excel 为数组 (readExcel)", "value": "readExcel" },
+            { "label": "写入纯文本 (writeText)", "value": "writeText" },
+            { "label": "追加文本 (appendText)", "value": "appendText" },
+            { "label": "写入 JSON (writeJson)", "value": "writeJson" },
+            { "label": "写入 CSV (writeCsv)", "value": "writeCsv" },
+            { "label": "列举目录文件 (listDir)", "value": "listDir" },
+            { "label": "导入到产物仓 (toArtifact)", "value": "toArtifact" },
+            { "label": "保存产物到该目录 (fromArtifact)", "value": "fromArtifact" }
+          ]
+        },
+        { "key": "path", "label": "相对授权根目录的路径", "kind": "string", "required": true, "placeholder": "inputs/tasks.csv 或 outputs/result.json" },
+        { "key": "content", "label": "写入文本内容", "kind": "code", "showWhen": { "operation": ["writeText", "appendText"] } },
+        { "key": "data", "label": "写入结构化数据", "kind": "any", "showWhen": { "operation": ["writeJson", "writeCsv"] } },
+        { "key": "artifactId", "label": "来源产物 ID", "kind": "string", "showWhen": { "operation": ["fromArtifact"] } },
+        { "key": "encoding", "label": "字符编码", "kind": "string", "default": "utf-8" },
+        { "key": "globPattern", "label": "通配符过滤 (listDir)", "kind": "string", "showWhen": { "operation": ["listDir"] }, "default": "*" }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "path", "type": "string" },
+          { "name": "content", "type": "string" },
+          { "name": "items", "type": "array", "items": { "type": "any" } },
+          { "name": "count", "type": "number" },
+          { "name": "files", "type": "array", "items": { "type": "any" } },
+          { "name": "artifact", "type": "object" },
+          { "name": "sizeBytes", "type": "number" }
+        ]
+      }
+    },
+    {
+      "type": "io.database",
+      "category": "storage",
+      "label": "数据库读写 (SQL)",
+      "defaultSlug": "sql_db",
+      "description": "连接节点管理器配置的 SQLite、PostgreSQL 或 MySQL 数据库，支持参数化查询、SQL 执行及批量 Upsert 增量入库。",
+      "keywords": ["数据库", "sql", "sqlite", "mysql", "postgres", "postgresql", "upsert", "入库"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "完成" }],
+      "defaultConfig": {
+        "profileId": "",
+        "operation": "query",
+        "sql": "SELECT 1 AS ok",
+        "params": "[]",
+        "table": "items",
+        "items": { "$kind": "ref", "path": "" },
+        "conflictKeys": ["url"]
+      },
+      "params": [
+        { "key": "profileId", "label": "数据库连接配置 (在节点管理器管理)", "kind": "profileSelect" },
+        {
+          "key": "operation",
+          "label": "数据库操作",
+          "kind": "select",
+          "options": [
+            { "label": "参数化查询 (query -> 返回 rows)", "value": "query" },
+            { "label": "执行写入/DDL 语句 (execute)", "value": "execute" },
+            { "label": "批量写入 / Upsert 增量入库 (upsertBatch)", "value": "upsertBatch" }
+          ]
+        },
+        { "key": "sql", "label": "SQL 语句 (参数统一使用 :name 或 ? 占位)", "kind": "code", "showWhen": { "operation": ["query", "execute"] } },
+        { "key": "params", "label": "SQL 参数 (JSON 数组或对象)", "kind": "json", "showWhen": { "operation": ["query", "execute"] } },
+        { "key": "table", "label": "目标数据表名", "kind": "string", "showWhen": { "operation": ["upsertBatch"] } },
+        { "key": "items", "label": "写入记录数组", "kind": "any", "showWhen": { "operation": ["upsertBatch"] } },
+        { "key": "conflictKeys", "label": "主键 / 唯一冲突列 (逗号分隔)", "kind": "stringList", "showWhen": { "operation": ["upsertBatch"] } }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "rows", "type": "array", "items": { "type": "object" } },
+          { "name": "rowCount", "type": "number" },
+          { "name": "affected", "type": "number" },
+          { "name": "columns", "type": "array", "items": { "type": "string" } }
+        ]
+      }
+    },
+    {
+      "type": "system.shell",
+      "category": "storage",
+      "label": "受控本地命令执行",
+      "defaultSlug": "run_shell",
+      "description": "高敏扩展（默认禁用）：仅在节点管理器显式确认风险并配置命令白名单后可执行本机 CLI（如 ffmpeg/python）并返回退出码与输出。",
+      "keywords": ["shell", "cli", "command", "ffmpeg", "命令", "命令行"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "完成" }],
+      "defaultConfig": {
+        "profileId": "",
+        "command": "",
+        "args": [],
+        "cwd": "",
+        "timeoutSeconds": 30
+      },
+      "params": [
+        { "key": "profileId", "label": "命令白名单授权配置 (在节点管理器管理)", "kind": "profileSelect" },
+        { "key": "command", "label": "可执行命令名 (须在白名单中)", "kind": "string", "required": true, "placeholder": "ffmpeg" },
+        { "key": "args", "label": "参数数组 (逗号分隔，按参数安全传递，防拼串注入)", "kind": "stringList" },
+        { "key": "cwd", "label": "工作目录 (可选)", "kind": "string" },
+        { "key": "timeoutSeconds", "label": "超时时间 (秒)", "kind": "number", "default": 30 }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "exitCode", "type": "number" },
+          { "name": "stdout", "type": "string" },
+          { "name": "stderr", "type": "string" },
+          { "name": "durationMs", "type": "number" },
+          { "name": "ok", "type": "boolean" }
         ]
       }
     }

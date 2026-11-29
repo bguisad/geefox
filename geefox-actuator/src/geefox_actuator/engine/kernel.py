@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import random
 import time
 import uuid
@@ -20,6 +21,8 @@ from geefox_actuator.engine.compiler import (
     compile_workflow,
 )
 from geefox_actuator.engine.debug import StepCheckpoint, StepReplayError, inspect_step_inputs
+from geefox_actuator.engine.nodes.ai_doc_nodes import exec_ai_llm, exec_doc_ocr, exec_doc_parse
+from geefox_actuator.engine.nodes.cache_nodes import exec_io_cache
 from geefox_actuator.engine.nodes.context_nodes import (
     exec_flow_start,
     exec_page_emulate,
@@ -32,6 +35,8 @@ from geefox_actuator.engine.nodes.control_nodes import canonical_loop_mode, eval
 from geefox_actuator.engine.nodes.data_nodes import (
     _unwrap_items_if_envelope,
     exec_code_script,
+    exec_data_batch,
+    exec_data_text_parse,
     exec_data_transform,
     exec_output_emit,
 )
@@ -53,13 +58,20 @@ from geefox_actuator.engine.nodes.interact_nodes import (
     exec_interact_pointer,
     exec_interact_scroll_mouse,
 )
+from geefox_actuator.engine.nodes.network_nodes import exec_net_http_request, exec_net_notify
+from geefox_actuator.engine.nodes.storage_system_nodes import exec_io_database, exec_io_file, exec_system_shell
 from geefox_actuator.engine.nodes.wait_nodes import exec_wait_assert, exec_wait_until
+from geefox_actuator.engine.custom_nodes import (
+    exec_http_template_node,
+    exec_python_handler_node,
+    resolve_custom_profile,
+)
 from geefox_actuator.engine.resolver import evaluate_safe_expression, resolve_value
 from geefox_actuator.engine.scope import ExecutionScope, StateStore
 from geefox_actuator.engine.step_context import StepBoundary, StepHistory, StepReached, parent_scopes, step_path, step_signature
 from geefox_actuator.models.events import ActuatorEvent, StepTrace, WorkflowRunResult
 from geefox_actuator.models.ir import GFlowNode, GFlowWorkflow
-from geefox_actuator.node_packages import NodePackage, NodeRegistry, TYPE, validate_output, validate_value
+from geefox_actuator.node_packages import InstalledCustomNode, NodePackage, NodeRegistry, TYPE, validate_output, validate_value
 
 EventCallback = Callable[[ActuatorEvent], Awaitable[None] | None]
 
@@ -86,11 +98,28 @@ _LINEAR_EXECUTORS = {
     "extract.element_info": exec_extract_element_info,
     "extract.table": exec_extract_table,
     "data.transform": exec_data_transform,
+    "data.text_parse": exec_data_text_parse,
+    "data.batch": exec_data_batch,
+    "doc.parse": exec_doc_parse,
     "code.script": exec_code_script,
 }
 
-_REPLAY_EXCLUDED = {"flow.start", "page.network_tap", "extract.media", "code.script"}
-_READ_ONLY_REPLAY = {"extract.scalar", "extract.element_info", "extract.structured", "extract.table", "data.transform"}
+_MANAGER_EXECUTORS = {
+    "net.http_request": exec_net_http_request,
+    "net.notify": exec_net_notify,
+    "io.cache": exec_io_cache,
+    "ai.llm": exec_ai_llm,
+    "doc.ocr": exec_doc_ocr,
+    "io.file": exec_io_file,
+    "io.database": exec_io_database,
+    "system.shell": exec_system_shell,
+}
+
+_REPLAY_EXCLUDED = {"flow.start", "page.network_tap", "extract.media", "code.script", "control.human_checkpoint", "system.shell", "net.notify"}
+_READ_ONLY_REPLAY = {
+    "extract.scalar", "extract.element_info", "extract.structured", "extract.table",
+    "data.transform", "data.text_parse", "data.batch", "doc.parse",
+}
 _BROWSER_MUTATIONS = {
     "flow.start", "page.navigate", "page.emulate", "page.network_tap", "page.storage",
     "code.script", "control.loop",
@@ -98,7 +127,10 @@ _BROWSER_MUTATIONS = {
 
 
 def _supports_replay(node_type: str) -> bool:
-    return node_type == "page.tab_scope" or node_type in _LINEAR_EXECUTORS and node_type not in _REPLAY_EXCLUDED
+    return node_type == "page.tab_scope" or (
+        (node_type in _LINEAR_EXECUTORS or node_type in _MANAGER_EXECUTORS)
+        and node_type not in _REPLAY_EXCLUDED
+    )
 
 
 class ActuatorRunner:
@@ -114,6 +146,9 @@ class ActuatorRunner:
         capture_step_inputs: bool = False,
         preview_limit: int | None = None,
         node_packages: dict[str, NodePackage] | None = None,
+        node_manager: Any = None,
+        human_checkpoints: dict[str, tuple[asyncio.Event, dict[str, Any]]] | None = None,
+        auto_skip_human_checkpoint: bool = False,
     ) -> None:
         self.headless = headless
         self.artifact_dir = artifact_dir
@@ -125,6 +160,9 @@ class ActuatorRunner:
         self.restricted_replay = False
         self.node_packages = (node_packages if node_packages is not None
                               else NodeRegistry(Path(artifact_dir) / "node-packages").packages)
+        self.node_manager = node_manager
+        self.human_checkpoints = human_checkpoints
+        self.auto_skip_human_checkpoint = auto_skip_human_checkpoint
         self.checkpoints: dict[str, StepCheckpoint] = {}
         self.step_history: StepHistory | None = None
         self._step_target: str | None = None
@@ -139,6 +177,27 @@ class ActuatorRunner:
                 if node.packageDigest and node.packageDigest != package.digest:
                     raise ValueError(f"节点「{node.label}」需要重新安装原始版本 {node.type}。")
         return compile_workflow(workflow, set(self.node_packages))
+
+    def _check_nodes_availability(self, compiled: CompiledWorkflow, target_ids: set[str] | None = None) -> None:
+        if self.node_manager is None:
+            return
+        custom_bundles = {
+            pkg.bundle.bundle_key: pkg.bundle
+            for pkg in self.node_packages.values()
+            if isinstance(pkg, InstalledCustomNode)
+        }
+        if custom_bundles and hasattr(self.node_manager, "sync_custom_packages"):
+            self.node_manager.sync_custom_packages(custom_bundles, self.node_packages)
+        for node in compiled.workflow.nodes:
+            if node.disabled:
+                continue
+            if target_ids is not None and node.id not in target_ids:
+                continue
+            pkg = self.node_packages.get(node.type)
+            custom_spec = pkg.spec(available=True, preferred=False) if pkg else None
+            avail = self.node_manager.node_availability(node.type, custom_spec=custom_spec)
+            if not avail.get("usable", True):
+                raise ValueError(f"节点「{node.label}」({node.type}) 当前不可用：{avail.get('reason') or '请在节点管理器中配置并启用。'}")
 
     def request_stop(self) -> None:
         self._stop_requested = True
@@ -171,6 +230,7 @@ class ActuatorRunner:
             inputs=inputs,
             input_schema=workflow.inputs,
             state_store=state_store,
+            local_bindings={"$workflow": {"id": workflow.id, "name": workflow.name}},
         )
         traces: list[StepTrace] = []
         datasets: dict[str, list[Any]] = {}
@@ -180,7 +240,9 @@ class ActuatorRunner:
             await active_session.start_preview(run_id)
 
         try:
+            active_session.set_browser_disabled(False)
             compiled = self._compile(workflow)
+            self._check_nodes_availability(compiled)
             await self._emit(ActuatorEvent(event="run.started", runId=run_id, sessionId=active_session.session_id))
             if not compiled.entry_node_id:
                 raise ValueError("Workflow has no executable entry node.")
@@ -256,6 +318,7 @@ class ActuatorRunner:
                 error=str(exc),
             )
         finally:
+            active_session.set_browser_disabled(False)
             active_session.clear_preview_source(run_id)
             if owns_session:
                 await active_session.close()
@@ -271,14 +334,22 @@ class ActuatorRunner:
         self._step_target = node_id
         self._step_path = step_path(compiled, node_id)
         self._step_containers = parent_scopes(compiled, node_id)
-        page = await session.ensure_started()
-        scope = ExecutionScope(inputs=history.inputs, input_schema=workflow.inputs, state_store=StateStore(workflow.stateSchema))
+        self._check_nodes_availability(compiled, self._step_path)
+        session.set_browser_disabled(False)
+        page = session.current_page if session.is_started else None
+        scope = ExecutionScope(
+            inputs=history.inputs,
+            input_schema=workflow.inputs,
+            state_store=StateStore(workflow.stateSchema),
+            local_bindings={"$workflow": {"id": workflow.id, "name": workflow.name}},
+        )
         entries: list[str] = []
         reused = False
         for boundary in reversed(history.boundaries.values()):
             saved = boundary.checkpoint
             previous = compiled.nodes_by_id.get(saved.node_id)
-            if (saved.expired or saved.page is not page or saved.page_url != page.url
+            current_url = page.url if page else None
+            if (saved.expired or saved.page is not page or saved.page_url != current_url
                 or boundary.browser_revision != session.browser_revision
                 or not previous or previous.id == node_id or previous.id not in self._step_path
                 or previous.parentId not in self._step_containers):
@@ -317,6 +388,7 @@ class ActuatorRunner:
             if not any(trace.status == "error" for trace in traces):
                 raise ValueError(str(exc)) from exc
         finally:
+            session.set_browser_disabled(False)
             session.clear_preview_source(run_id)
 
         target = next((trace for trace in reversed(traces) if trace.nodeId == node_id), None)
@@ -325,7 +397,8 @@ class ActuatorRunner:
             error = (f"前置节点「{blocked.label}」执行失败：{blocked.error}" if blocked
                      else "未执行到此节点。请检查连线、分支条件或循环输入。")
             target = StepTrace(nodeId=node.id, slug=node.slug, nodeType=node.type, label=node.label,
-                               status="error", durationMs=0, error=error, pageUrl=session.current_page.url)
+                               status="error", durationMs=0, error=error,
+                               pageUrl=session.current_page.url if session.is_started else None)
             traces.append(target)
         return target, traces, reused
 
@@ -335,11 +408,11 @@ class ActuatorRunner:
         if self.step_history is None or (node.parentId and self._step_target is None):
             return
         try:
-            page = session.current_page
+            page = session.current_page if session.is_started else None
             snapshot = scope.copy_for_replay()
         except (RuntimeError, TypeError, ValueError, RecursionError):
             return
-        saved = StepCheckpoint(node.id, node.parentId, snapshot, page, page.url, time.monotonic())
+        saved = StepCheckpoint(node.id, node.parentId, snapshot, page, page.url if page else None, time.monotonic())
         self.step_history.remember(
             StepBoundary(saved, step_signature(compiled, step_path(compiled, node.id)), handle, session.browser_revision)
         )
@@ -363,9 +436,15 @@ class ActuatorRunner:
         node = compiled.nodes_by_id.get(node_id)
         if node is None:
             raise ValueError(f"Node '{node_id}' not found in workflow.")
+        self._check_nodes_availability(compiled, {node_id})
 
         if replay_scope is None:
-            scope = ExecutionScope(inputs=inputs, input_schema=workflow.inputs, state_store=StateStore(workflow.stateSchema))
+            scope = ExecutionScope(
+                inputs=inputs,
+                input_schema=workflow.inputs,
+                state_store=StateStore(workflow.stateSchema),
+                local_bindings={"$workflow": {"id": workflow.id, "name": workflow.name}},
+            )
             for k, v in (prior_outputs or {}).items():
                 scope.set_output(k, k, v)
         else:
@@ -413,6 +492,11 @@ class ActuatorRunner:
         if not _supports_replay(node.type):
             raise StepReplayError(f"{node.type} 需要通过完整试跑验证。")
 
+        if checkpoint.page is None and (not session.is_started or node.type == "page.tab_scope"):
+            return await self.run_single_step(
+                workflow, node_id, session, replay_scope=checkpoint.scope
+            ), "live"
+
         live_page = await session.ensure_started()
         if checkpoint.page is live_page and not live_page.is_closed() and live_page.url == checkpoint.page_url:
             return await self.run_single_step(
@@ -420,7 +504,10 @@ class ActuatorRunner:
             ), "live"
         if checkpoint.scope.loop_element is not None:
             raise StepReplayError("原 DOM 循环元素已不可用，请重新试跑以定位该元素。")
-        if not node.type.startswith(("extract.", "wait.")) and node.type != "data.transform":
+        if (
+            not node.type.startswith(("extract.", "wait."))
+            and node.type not in ("data.transform", "data.text_parse", "data.batch", "doc.parse", "net.http_request", "io.cache", "ai.llm", "doc.ocr", "io.file", "io.database")
+        ):
             raise StepReplayError("原页面现场已失效，请重新建立页面后再试跑此步骤。")
         url = checkpoint.page_url
         if url and url != "about:blank" and not url.startswith(("http://", "https://", "file://")):
@@ -455,11 +542,18 @@ class ActuatorRunner:
                 raise StepReplayError(str(exc)) from exc
             workflow = package.graph
         try:
-            current = session.current_page
+            current = session.current_page if session.is_started else None
         except RuntimeError:
             current = None
-        if (not checkpoint.page or checkpoint.page.is_closed() or current is not checkpoint.page
-            or session.page_version != checkpoint.page_version or session.browser_revision != checkpoint.browser_revision):
+        if checkpoint.page is None:
+            if current is not None or session.browser_revision != checkpoint.browser_revision:
+                raise StepReplayError("内部步骤的浏览器现场已变化，请重新试跑封装节点。")
+        elif (
+            checkpoint.page.is_closed()
+            or current is not checkpoint.page
+            or session.page_version != checkpoint.page_version
+            or session.browser_revision != checkpoint.browser_revision
+        ):
             raise StepReplayError("内部步骤的浏览器现场已变化，请重新试跑封装节点。")
         target = next((entry for entry in workflow.nodes if entry.id == checkpoint.node_id), None)
         if not target or target.type not in _READ_ONLY_REPLAY:
@@ -552,7 +646,7 @@ class ActuatorRunner:
         checkpoint = None
         children: list[StepTrace] = []
         package = self.node_packages.get(node.type)
-        if package:
+        if package and getattr(package, "implementation", "composite") == "composite":
             attempts = 1
 
         for attempt in range(attempts):
@@ -573,6 +667,7 @@ class ActuatorRunner:
                             page_version=session.page_version if original_page else None, browser_revision=session.browser_revision,
                         )
             before_dispatch = len(traces)
+            step_logs: list[str] = []
             try:
                 output, next_handle = await self._dispatch_node(
                     node=node,
@@ -585,6 +680,7 @@ class ActuatorRunner:
                     node_outputs=node_outputs,
                     probe_tab_open=probe_tab_open,
                     child_traces=children,
+                    step_logs=step_logs,
                 )
                 duration_ms = round((time.perf_counter() - t0) * 1000, 1)
                 scope.set_output(node.slug, node.id, output)
@@ -607,6 +703,7 @@ class ActuatorRunner:
                     pageUrl=page_url,
                     iteration=input_preview["iteration"] if input_preview else None,
                     inputPreview=input_preview,
+                    diagnostics={"logs": step_logs} if step_logs else None,
                     children=children if children else None,
                 )
                 traces.append(trace)
@@ -755,9 +852,22 @@ class ActuatorRunner:
         node_outputs: dict[str, Any],
         probe_tab_open: bool = False,
         child_traces: list[StepTrace] | None = None,
+        step_logs: list[str] | None = None,
     ) -> tuple[Any, str | None]:
         nt = node.type
         if package := self.node_packages.get(nt):
+            impl = getattr(package, "implementation", "composite")
+            if impl == "http_template" and isinstance(package, InstalledCustomNode):
+                return await exec_http_template_node(
+                    node, package, session, scope, node_manager=self.node_manager
+                ), "out"
+            if impl == "python_handler" and isinstance(package, InstalledCustomNode):
+                out, logs = await exec_python_handler_node(
+                    node, package, session, scope, node_manager=self.node_manager
+                )
+                if step_logs is not None and logs:
+                    step_logs.extend(logs)
+                return out, "out"
             return await self._exec_composite(node, package, session, scope, run_id,
                                               child_traces if child_traces is not None else []), "out"
         if nt == "extract.structured" and self.preview_limit is not None:
@@ -765,6 +875,11 @@ class ActuatorRunner:
         executor = _LINEAR_EXECUTORS.get(nt)
         if executor:
             return await executor(node, session, scope), "out"
+        mgr_executor = _MANAGER_EXECUTORS.get(nt)
+        if mgr_executor:
+            return await mgr_executor(node, session, scope, node_manager=self.node_manager), "out"
+        if nt == "control.human_checkpoint":
+            return await self._exec_human_checkpoint(node, session, scope, run_id), "out"
         if nt == "page.tab_scope":
             return await self._exec_tab_scope(
                 node, compiled, session, scope, run_id, traces, datasets, node_outputs, probe_tab_open,
@@ -803,6 +918,97 @@ class ActuatorRunner:
 
         raise ValueError(f"Unsupported node type: '{nt}'")
 
+    async def _exec_human_checkpoint(
+        self,
+        node: GFlowNode,
+        session: BrowserSession,
+        scope: ExecutionScope,
+        run_id: str,
+    ) -> dict[str, Any]:
+        cfg = node.config
+        title = str(resolve_value(cfg.get("title", "等待人工完成操作"), scope) or "等待人工完成操作")
+        instructions = str(resolve_value(cfg.get("instructions", ""), scope) or "")
+        open_browser_view = bool(resolve_value(cfg.get("openBrowserView", True), scope))
+        timeout_seconds = max(5, int(resolve_value(cfg.get("timeoutSeconds", 300), scope) or 300))
+        raw_fields = resolve_value(cfg.get("inputFields", []), scope)
+        if isinstance(raw_fields, str) and raw_fields.strip():
+            raw_fields = json.loads(raw_fields)
+        fields_list = [f for f in (raw_fields if isinstance(raw_fields, list) else []) if isinstance(f, dict)]
+
+        if self.auto_skip_human_checkpoint or self.human_checkpoints is None:
+            defaults = {
+                str(f["key"]): f.get("default", "")
+                for f in fields_list
+                if f.get("key")
+            }
+            return {"resumed": True, "userInputs": defaults, "waitedMs": 0.0, "timedOut": False}
+
+        checkpoint_id = f"hcp_{uuid.uuid4().hex[:10]}"
+        wait_event = asyncio.Event()
+        result_box: dict[str, Any] = {}
+        session.awaiting_human = True
+        t0 = time.perf_counter()
+        try:
+            self.human_checkpoints[checkpoint_id] = (wait_event, result_box)
+            page_url = session.current_page.url if session.is_started else None
+            shot = await session.capture_viewport_base64() if self.capture_step_frames else None
+            await self._emit(
+                ActuatorEvent(
+                    event="node.waiting_human",
+                    runId=run_id,
+                    sessionId=session.session_id,
+                    nodeId=node.id,
+                    slug=node.slug,
+                    nodeType=node.type,
+                    label=node.label,
+                    pageUrl=page_url,
+                    screenshotBase64=shot,
+                    checkpointPrompt={
+                        "checkpointId": checkpoint_id,
+                        "nodeId": node.id,
+                        "nodeLabel": node.label,
+                        "pageUrl": page_url,
+                        "title": title,
+                        "instructions": instructions,
+                        "openBrowserView": open_browser_view,
+                        "inputFields": fields_list,
+                        "timeoutSeconds": timeout_seconds,
+                    },
+                )
+            )
+
+            try:
+                await asyncio.wait_for(wait_event.wait(), timeout=timeout_seconds)
+            except TimeoutError:
+                raise ValueError(f"人工介入等待超时（超过 {timeout_seconds} 秒未响应）。") from None
+        finally:
+            self.human_checkpoints.pop(checkpoint_id, None)
+            session.awaiting_human = False
+            async with session.preview_lock:
+                pass
+
+        if result_box.get("action") == "cancel":
+            raise ValueError("用户中止了当前人工介入节点，流程已停止。")
+
+        waited_ms = round((time.perf_counter() - t0) * 1000, 1)
+        await self._emit(
+            ActuatorEvent(
+                event="node.resumed",
+                runId=run_id,
+                sessionId=session.session_id,
+                nodeId=node.id,
+                slug=node.slug,
+                nodeType=node.type,
+                label=node.label,
+            )
+        )
+        return {
+            "resumed": True,
+            "userInputs": result_box.get("userInputs") or {},
+            "waitedMs": waited_ms,
+            "timedOut": False,
+        }
+
     async def _exec_composite(
         self, node: GFlowNode, package: NodePackage, session: BrowserSession,
         scope: ExecutionScope, run_id: str, traces: list[StepTrace],
@@ -821,11 +1027,17 @@ class ActuatorRunner:
                 raise ValueError(f"「{node.label}」需要先打开网页。")
         parent_values = scope.to_eval_dict()
         bindings = {key: parent_values[key] for key in ("$loop", "$tab") if key in parent_values}
+        if isinstance(package, InstalledCustomNode) and package.config_schema_obj():
+            cfg_vals = resolve_custom_profile(package, node.config, scope, self.node_manager)
+            bindings["$config"] = cfg_vals
+            bindings["config"] = cfg_vals
         local = ExecutionScope(inputs=values, state_store=StateStore(package.graph.stateSchema),
                                local_bindings=bindings, loop_element=scope.loop_element)
         child = ActuatorRunner(
             artifact_dir=self.artifact_dir, capture_step_inputs=True,
-            max_iterations_cap=self.max_iterations_cap, preview_limit=self.preview_limit, node_packages=self.node_packages,
+            max_iterations_cap=self.max_iterations_cap, preview_limit=self.preview_limit,
+            node_packages=self.node_packages, node_manager=self.node_manager,
+            human_checkpoints=self.human_checkpoints, auto_skip_human_checkpoint=self.auto_skip_human_checkpoint,
         )
         child.restricted_replay = True
         compiled = child._compile(package.graph)

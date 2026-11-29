@@ -42,12 +42,21 @@ async def exec_flow_start(
     scope: ExecutionScope,
 ) -> dict[str, Any]:
     cfg = node.config
+    browser_mode = str(resolve_value(cfg.get("browserMode", "lazy"), scope) or "lazy").strip()
     vw = int(resolve_value(cfg.get("viewportWidth", 1440), scope) or 1440)
     vh = int(resolve_value(cfg.get("viewportHeight", 900), scope) or 900)
     ua = str(resolve_value(cfg.get("userAgent", ""), scope) or "").strip()
     locale = str(resolve_value(cfg.get("locale", "zh-CN"), scope) or "zh-CN").strip()
     tz = str(resolve_value(cfg.get("timezoneId", "Asia/Shanghai"), scope) or "Asia/Shanghai").strip()
     proxy_url = str(resolve_value(cfg.get("proxyUrl", ""), scope) or "").strip()
+
+    if browser_mode == "none":
+        session.set_browser_disabled(True)
+        return {
+            "startedAt": utc_now_iso(),
+            "viewport": {"width": vw, "height": vh},
+            "browserMode": "none",
+        }
 
     ctx_opts: dict[str, Any] = {
         "viewport": {"width": vw, "height": vh},
@@ -59,36 +68,34 @@ async def exec_flow_start(
     if proxy_url:
         ctx_opts["proxy"] = {"server": proxy_url}
 
-    page = await session.ensure_started(**ctx_opts)
-    await page.set_viewport_size({"width": vw, "height": vh})
-
-    headers = resolve_kv_pairs(cfg.get("extraHeaders", []), scope)
+    headers = {k: str(v) for k, v in resolve_kv_pairs(cfg.get("extraHeaders", []), scope).items()}
     if ua and "User-Agent" not in headers:
         headers["User-Agent"] = ua
-    if headers:
-        await page.context.set_extra_http_headers({k: str(v) for k, v in headers.items()})
 
+    cookies_list: list[dict[str, Any]] = []
     cookies_raw = resolve_value(cfg.get("cookiesJson", ""), scope)
     if cookies_raw:
-        cookies = json.loads(cookies_raw) if isinstance(cookies_raw, str) else cookies_raw
-        if isinstance(cookies, list) and cookies:
-            await page.context.add_cookies(cookies)
+        parsed_cookies = json.loads(cookies_raw) if isinstance(cookies_raw, str) else cookies_raw
+        if isinstance(parsed_cookies, list) and parsed_cookies:
+            cookies_list = parsed_cookies
 
     blocked_types = resolve_value(cfg.get("blockResources", []), scope) or []
-    if isinstance(blocked_types, list) and blocked_types:
-        blocked_set = {str(t) for t in blocked_types}
+    blocked_set = {str(t) for t in blocked_types} if isinstance(blocked_types, list) else set()
 
-        async def _block_handler(route: Route) -> None:
-            if route.request.resource_type in blocked_set:
-                await route.abort()
-            else:
-                await route.continue_()
-
-        await page.context.route("**/*", _block_handler)
+    session.configure_browser_launch(
+        ctx_opts=ctx_opts,
+        headers=headers,
+        cookies=cookies_list,
+        blocked_types=blocked_set,
+        viewport={"width": vw, "height": vh},
+    )
+    if browser_mode == "eager" or session.is_started:
+        await session.ensure_started(**ctx_opts)
 
     return {
         "startedAt": utc_now_iso(),
         "viewport": {"width": vw, "height": vh},
+        "browserMode": browser_mode,
     }
 
 

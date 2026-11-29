@@ -40,6 +40,7 @@ class SessionHub:
         self.sessions: dict[str, BrowserSession] = {}
         self.runners: dict[str, tuple[ActuatorRunner, asyncio.Task]] = {}
         self.checkpoints: dict[str, dict[str, StepCheckpoint]] = {}
+        self.human_checkpoints: dict[str, tuple[asyncio.Event, dict[str, Any]]] = {}
         self.step_histories: dict[str, StepHistory] = {}
         self.ws_subscribers: dict[str, set[WebSocket]] = {}
         self.activity: dict[str, SessionActivity] = {}
@@ -47,6 +48,22 @@ class SessionHub:
         self.disconnect_seconds = float(os.getenv("GEEFOX_BROWSER_DISCONNECT_SECONDS", "90"))
         self.lock = asyncio.Lock()
         self.closing: set[asyncio.Task] = set()
+
+    def resolve_human_checkpoint(
+        self,
+        checkpoint_id: str,
+        *,
+        action: str = "resume",
+        user_inputs: dict[str, Any] | None = None,
+    ) -> bool:
+        entry = self.human_checkpoints.get(checkpoint_id)
+        if entry is None:
+            return False
+        event, payload = entry
+        payload["action"] = action
+        payload["userInputs"] = dict(user_inputs or {})
+        event.set()
+        return True
 
     @asynccontextmanager
     async def use(self, session_id: str | None, *, headless: bool = True, create: bool = True):
@@ -69,6 +86,31 @@ class SessionHub:
             # No suspension between the count and deadline updates.
             activity.pending -= 1
             activity.idle_until = time.monotonic() + self.idle_seconds
+
+    @asynccontextmanager
+    async def use_for_preview(self, session_id: str | None, *, headless: bool = True, create: bool = True):
+        """Allow live preview interactions while the active workflow pauses at a human checkpoint."""
+        awaiting = False
+        session: BrowserSession | None = None
+        activity: SessionActivity | None = None
+        async with self.lock:
+            session = self.sessions.get(session_id) if session_id else None
+            if session is not None and session.awaiting_human:
+                awaiting = True
+                activity = self.activity.setdefault(session.session_id, SessionActivity())
+                activity.pending += 1
+
+        if awaiting and session is not None and activity is not None:
+            try:
+                async with session.preview_lock:
+                    yield session
+            finally:
+                activity.pending -= 1
+                activity.idle_until = time.monotonic() + self.idle_seconds
+            return
+
+        async with self.use(session_id, headless=headless, create=create) as regular_session:
+            yield regular_session
 
     async def set_lease(self, session_id: str, lease: str, active: bool) -> None:
         async with self.lock:

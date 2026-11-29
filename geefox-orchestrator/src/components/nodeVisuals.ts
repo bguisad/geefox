@@ -1,7 +1,9 @@
 import {
-  AppWindow, Braces, Code2, Crosshair, Database, FileDown, FormInput,
-  GitBranch, Globe, Keyboard, Layers, ListFilter, Mouse, MousePointerClick, Radar,
-  ScanLine, ShieldCheck, Table2, Timer, Waypoints, type LucideIcon,
+  AppWindow, BellRing, Bot, Braces, Code2, Crosshair, Database, DatabaseZap,
+  FileDown, FileSpreadsheet, FileText, FolderOpen, FormInput, GitBranch, Globe,
+  HardDrive, Keyboard, Layers, ListFilter, Mouse, MousePointerClick, Radar,
+  Regex, ScanLine, ScanText, Send, ShieldAlert, ShieldCheck, Table2, Terminal,
+  Timer, Waypoints, type LucideIcon,
 } from "lucide-react";
 
 const categoryIcons: Record<string, LucideIcon> = {
@@ -11,6 +13,9 @@ const categoryIcons: Record<string, LucideIcon> = {
   extract: Database,
   control: GitBranch,
   data: Braces,
+  network: Send,
+  ai_doc: Bot,
+  storage: HardDrive,
 };
 
 const nodeIcons: Record<string, LucideIcon> = {
@@ -27,9 +32,21 @@ const nodeIcons: Record<string, LucideIcon> = {
   "extract.table": Table2,
   "extract.element_info": ScanLine,
   "control.try_catch": ShieldCheck,
+  "control.human_checkpoint": ShieldAlert,
   "data.transform": ListFilter,
+  "data.text_parse": Regex,
+  "data.batch": Layers,
   "code.script": Code2,
   "output.emit": FileDown,
+  "net.http_request": Send,
+  "net.notify": BellRing,
+  "io.cache": DatabaseZap,
+  "doc.parse": FileText,
+  "ai.llm": Bot,
+  "doc.ocr": ScanText,
+  "io.file": FolderOpen,
+  "io.database": FileSpreadsheet,
+  "system.shell": Terminal,
 };
 
 export function getNodeIcon(type: string, category?: string) {

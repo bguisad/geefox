@@ -1,0 +1,866 @@
+import { create } from "zustand";
+import { readSse } from "@/engine/sse";
+import { listDrafts, saveDraft } from "@/engine/workflowDrafts";
+import type { AgentChangesReport } from "@/components/agent/AgentChanges";
+import { summarizeAgentChanges } from "@/components/agent/AgentChanges";
+import { patchWorkflow, useWorkflowStore, workspaceSessionId } from "./useWorkflowStore";
+import type { GFlowWorkflow, GraphPatchOp, RunReceipt, WorkflowOperation, WorkflowOperationResult } from "@/protocol/types";
+
+export interface LLMFormConfig {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  temperature: number;
+}
+
+export interface ReconSummary {
+  dom?: {
+    title?: string;
+    repeatingCollections?: Array<{ containerSelector: string; itemCount: number }>;
+    paginationControls?: unknown[];
+  };
+  capturedJsonApis?: unknown[];
+}
+
+export interface DryRunReport {
+  status: string;
+  stage?: "preflight";
+  durationMs?: number;
+  error?: string | null;
+  datasets?: Record<string, { totalCount: number }>;
+  failedStep?: { slug: string; label: string; iteration?: number | null; hasReplayCheckpoint?: boolean } | null;
+}
+
+export interface OutputReviewReport {
+  status: "accepted" | "needs_repair";
+  reason: string;
+  issues: string[];
+  checkedSources: Array<{ source: "dataset" | "node"; name: string; totalCount: number }>;
+}
+
+export interface ToolArgs {
+  id?: string;
+  nodeId?: string;
+  selector?: string;
+  reason?: string;
+  name?: string;
+}
+
+export interface ToolResult {
+  ok?: boolean;
+  error?: string;
+  stepError?: string | null;
+  inputPreview?: Record<string, unknown> | null;
+  outputSample?: unknown;
+  textPreviews?: Array<{ path: Array<string | number>; originalLength: number; previewLength: number }>;
+  pageRecovery?: "live" | "reopened";
+  replayMode?: "tab_open";
+  target?: { name: string };
+}
+
+export interface NodeSetupItem {
+  nodeType: string;
+  label: string;
+  packageId: string;
+  packageName: string;
+  status: string;
+  usable: boolean;
+  missingFields: string[];
+  requiredAction: string;
+  reason: string;
+}
+
+export interface NodeSetupPayload {
+  summary: string;
+  nodes: NodeSetupItem[];
+  canProceedWithout?: boolean;
+}
+
+export interface UserQuestionOption {
+  value: string;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+export interface UserQuestionItem {
+  id: string;
+  question: string;
+  multiSelect?: boolean;
+  allowCustom?: boolean;
+  options: UserQuestionOption[];
+}
+
+export interface UserQuestionPayload {
+  title: string;
+  description?: string;
+  questions: UserQuestionItem[];
+}
+
+export type AgentEvent =
+  | { type: "status"; content?: string }
+  | { type: "thinking" | "done" }
+  | { type: "text_delta"; content: string; turnId?: string }
+  | { type: "text_discard"; turnId: string }
+  | { type: "error"; content: string }
+  | { type: "graph_patch"; patches: GraphPatchOp[] }
+  | { type: "workflow_operation"; requestId: string; operation: WorkflowOperation }
+  | { type: "recon_summary"; recon: ReconSummary }
+  | { type: "dry_run_report"; report: DryRunReport; run?: RunReceipt }
+  | { type: "output_review"; report: OutputReviewReport }
+  | { type: "node_setup_required"; payload: NodeSetupPayload }
+  | { type: "user_question"; payload: UserQuestionPayload }
+  | { type: "tool_call"; toolName: string; toolArgs: ToolArgs }
+  | { type: "tool_result"; toolName: string; toolResult: ToolResult | null };
+
+export type AgentFeedPart =
+  | { type: "changes"; report: AgentChangesReport }
+  | { type: "text"; content: string; turnId?: string }
+  | { type: "error"; content: string }
+  | { type: "tool_call"; toolName: string; toolArgs: ToolArgs; result?: ToolResult | null }
+  | Extract<AgentEvent, { type: "recon_summary" | "dry_run_report" | "output_review" | "node_setup_required" | "user_question" }>;
+
+export interface AgentFeedItem {
+  id: string;
+  role: "user" | "assistant";
+  parts: AgentFeedPart[];
+}
+
+export interface AgentThreadSummary {
+  id: string;
+  ruleId: string;
+  title: string;
+  messageCount: number;
+  lastStatus: "idle" | "running" | "done" | "error";
+  preview: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentThreadRecord extends AgentThreadSummary {
+  messages: AgentFeedItem[];
+}
+
+const LOCAL_PREFIX = "geefox_agent_threads_v1:";
+const BROWSER_TOOLS = new Set(["actuator_recon_page", "actuator_interact_and_recon", "actuator_test_locator"]);
+
+function threadKey(workflowId: string, threadId: string) {
+  return `${workflowId}::${threadId}`;
+}
+
+function summarizeThread(thread: AgentThreadRecord): AgentThreadSummary {
+  const { messages: _, ...summary } = thread;
+  return summary;
+}
+
+function deriveTitle(messages: AgentFeedItem[], fallback = "新对话"): string {
+  for (const item of messages) {
+    if (item.role !== "user") continue;
+    const text = item.parts.find((p): p is { type: "text"; content: string } => p.type === "text")?.content?.trim();
+    if (text) return text.length > 42 ? text.slice(0, 42) + "…" : text;
+  }
+  return fallback;
+}
+
+function derivePreview(messages: AgentFeedItem[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const item = messages[i];
+    for (let j = item.parts.length - 1; j >= 0; j--) {
+      const part = item.parts[j];
+      if (part.type === "text" && part.content.trim()) {
+        const clean = part.content.trim().replace(/\s+/g, " ");
+        return clean.length > 72 ? clean.slice(0, 72) + "…" : clean;
+      }
+      if (part.type === "error" && part.content.trim()) {
+        return part.content.trim().slice(0, 72);
+      }
+    }
+  }
+  return "";
+}
+
+function readLocalThreads(workflowId: string): AgentThreadRecord[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_PREFIX + workflowId);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalThreads(workflowId: string, threads: AgentThreadRecord[]) {
+  try {
+    if (!threads.length) localStorage.removeItem(LOCAL_PREFIX + workflowId);
+    else localStorage.setItem(LOCAL_PREFIX + workflowId, JSON.stringify(threads.slice(0, 30)));
+  } catch {
+    // Ignore storage quota / restricted context errors.
+  }
+}
+
+function removeLocalThreads(workflowId: string) {
+  try {
+    localStorage.removeItem(LOCAL_PREFIX + workflowId);
+  } catch {
+    // Ignore
+  }
+}
+
+export function applyAgentEvent(parts: AgentFeedPart[], event: AgentEvent): AgentFeedPart[] {
+  switch (event.type) {
+    case "text_delta": {
+      if (!event.content) return parts;
+      const last = parts.at(-1);
+      if (last?.type === "text" && last.turnId === event.turnId) {
+        return [...parts.slice(0, -1), { type: "text", content: last.content + event.content, turnId: event.turnId }];
+      }
+      return [...parts, { type: "text", content: event.content, turnId: event.turnId }];
+    }
+    case "text_discard": {
+      const next = parts.filter((part) => !(part.type === "text" && part.turnId === event.turnId));
+      return next.length === parts.length ? parts : next;
+    }
+    case "tool_call":
+    case "recon_summary":
+    case "output_review":
+    case "node_setup_required":
+    case "user_question":
+      return [...parts, event];
+    case "dry_run_report":
+      return [...parts, { type: event.type, report: event.report }];
+    case "tool_result": {
+      const index = parts.findIndex((part) =>
+        part.type === "tool_call" && part.toolName === event.toolName && part.result === undefined
+      );
+      return index < 0 ? parts : parts.map((part, i) =>
+        i === index && part.type === "tool_call" ? { ...part, result: event.toolResult } : part
+      );
+    }
+    case "error":
+      return [...parts, { type: "error", content: event.content }];
+    default:
+      return parts;
+  }
+}
+
+async function persistRemoteThread(thread: AgentThreadRecord): Promise<AgentThreadRecord> {
+  const payload = {
+    title: thread.title,
+    messages: thread.messages,
+    lastStatus: thread.lastStatus,
+    preview: thread.preview,
+  };
+  try {
+    const resp = await fetch(
+      `/api/actuator/desktop/rules/${encodeURIComponent(thread.ruleId)}/agent-threads/${encodeURIComponent(thread.id)}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+    if (resp.ok) return await resp.json();
+  } catch {
+    // Fall back to local persistence when running standalone Orchestrator without Desktop backend.
+  }
+  const existing = readLocalThreads(thread.ruleId);
+  const next = [thread, ...existing.filter((item) => item.id !== thread.id)];
+  writeLocalThreads(thread.ruleId, next);
+  return thread;
+}
+
+interface AgentChatState {
+  threadsByWorkflow: Record<string, AgentThreadSummary[]>;
+  threadCache: Record<string, AgentThreadRecord>;
+  activeThreadIdByWorkflow: Record<string, string | null | undefined>;
+  draftInputByWorkflow: Record<string, string>;
+  loadedWorkflows: Record<string, boolean>;
+  loadingWorkflowId: string | null;
+  streamingWorkflowId: string | null;
+  streamingThreadId: string | null;
+  thinking: boolean;
+
+  setDraftInput: (workflowId: string, value: string) => void;
+  ensureWorkflowLoaded: (workflowId: string, options?: { force?: boolean }) => Promise<void>;
+  selectThread: (workflowId: string, threadId: string) => Promise<void>;
+  startNewThread: (workflowId: string) => void;
+  deleteThread: (workflowId: string, threadId: string) => Promise<void>;
+  deleteWorkflowHistory: (workflowId: string) => Promise<void>;
+  abortStream: () => void;
+  sendPrompt: (params: {
+    promptText?: string;
+    workflow: GFlowWorkflow;
+    llmCfg?: LLMFormConfig;
+    onWorkflowOperation: (evt: { operation: WorkflowOperation }) => Promise<WorkflowOperationResult>;
+  }) => Promise<void>;
+}
+
+let activeAbortController: AbortController | null = null;
+const loadingWorkflowPromises = new Map<string, Promise<void>>();
+
+export const useAgentChatStore = create<AgentChatState>((set, get) => ({
+  threadsByWorkflow: {},
+  threadCache: {},
+  activeThreadIdByWorkflow: {},
+  draftInputByWorkflow: {},
+  loadedWorkflows: {},
+  loadingWorkflowId: null,
+  streamingWorkflowId: null,
+  streamingThreadId: null,
+  thinking: false,
+
+  setDraftInput: (workflowId, value) =>
+    set((s) => ({
+      draftInputByWorkflow: { ...s.draftInputByWorkflow, [workflowId]: value },
+    })),
+
+  ensureWorkflowLoaded: async (workflowId, options) => {
+    if (!workflowId) return;
+    const force = Boolean(options?.force);
+    if (!force && get().loadedWorkflows[workflowId]) return;
+    const inflight = loadingWorkflowPromises.get(workflowId);
+    if (inflight) return inflight;
+
+    const job = (async () => {
+      set({ loadingWorkflowId: workflowId });
+      let summaries: AgentThreadSummary[] | null = null;
+      try {
+        const resp = await fetch(`/api/actuator/desktop/rules/${encodeURIComponent(workflowId)}/agent-threads`, {
+          cache: "no-store",
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (Array.isArray(data?.threads)) summaries = data.threads;
+        }
+      } catch {
+        // Standalone fallback handled below.
+      }
+      if (summaries === null) {
+        const local = readLocalThreads(workflowId);
+        summaries = local.map(summarizeThread);
+        if (local.length) {
+          set((s) => {
+            const nextCache = { ...s.threadCache };
+            for (const t of local) nextCache[threadKey(workflowId, t.id)] = t;
+            return { threadCache: nextCache };
+          });
+        }
+      }
+
+      const activeNow = get().activeThreadIdByWorkflow[workflowId];
+      const hasActiveInList = typeof activeNow === "string" && summaries.some((t) => t.id === activeNow);
+      const chosenId = activeNow === null
+        ? null
+        : hasActiveInList
+          ? activeNow
+          : summaries[0]?.id ?? null;
+
+      set((s) => ({
+        threadsByWorkflow: { ...s.threadsByWorkflow, [workflowId]: summaries! },
+        loadedWorkflows: { ...s.loadedWorkflows, [workflowId]: true },
+        activeThreadIdByWorkflow: {
+          ...s.activeThreadIdByWorkflow,
+          ...(s.activeThreadIdByWorkflow[workflowId] === undefined || (activeNow && !hasActiveInList)
+            ? { [workflowId]: chosenId }
+            : {}),
+        },
+        loadingWorkflowId: s.loadingWorkflowId === workflowId ? null : s.loadingWorkflowId,
+      }));
+
+      if (chosenId) {
+        await get().selectThread(workflowId, chosenId);
+      }
+    })().finally(() => {
+      loadingWorkflowPromises.delete(workflowId);
+    });
+
+    loadingWorkflowPromises.set(workflowId, job);
+    return job;
+  },
+
+  selectThread: async (workflowId, threadId) => {
+    set((s) => ({
+      activeThreadIdByWorkflow: { ...s.activeThreadIdByWorkflow, [workflowId]: threadId },
+    }));
+    const key = threadKey(workflowId, threadId);
+    if (get().threadCache[key]) return;
+    try {
+      const resp = await fetch(
+        `/api/actuator/desktop/rules/${encodeURIComponent(workflowId)}/agent-threads/${encodeURIComponent(threadId)}`,
+        { cache: "no-store" },
+      );
+      if (resp.ok) {
+        const record: AgentThreadRecord = await resp.json();
+        set((s) => ({
+          threadCache: { ...s.threadCache, [key]: record },
+        }));
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+    const local = readLocalThreads(workflowId).find((item) => item.id === threadId);
+    if (local) {
+      set((s) => ({
+        threadCache: { ...s.threadCache, [key]: local },
+      }));
+    }
+  },
+
+  startNewThread: (workflowId) =>
+    set((s) => ({
+      activeThreadIdByWorkflow: { ...s.activeThreadIdByWorkflow, [workflowId]: null },
+    })),
+
+  deleteThread: async (workflowId, threadId) => {
+    if (get().streamingThreadId === threadId && get().streamingWorkflowId === workflowId) {
+      activeAbortController?.abort();
+    }
+    try {
+      await fetch(
+        `/api/actuator/desktop/rules/${encodeURIComponent(workflowId)}/agent-threads/${encodeURIComponent(threadId)}`,
+        { method: "DELETE" },
+      );
+    } catch {
+      // Also clean local cache below.
+    }
+    const remainingLocal = readLocalThreads(workflowId).filter((t) => t.id !== threadId);
+    writeLocalThreads(workflowId, remainingLocal);
+
+    set((s) => {
+      const nextList = (s.threadsByWorkflow[workflowId] ?? []).filter((t) => t.id !== threadId);
+      const nextCache = { ...s.threadCache };
+      delete nextCache[threadKey(workflowId, threadId)];
+      const curActive = s.activeThreadIdByWorkflow[workflowId];
+      const nextActive = curActive === threadId ? (nextList[0]?.id ?? null) : curActive;
+      return {
+        threadsByWorkflow: { ...s.threadsByWorkflow, [workflowId]: nextList },
+        threadCache: nextCache,
+        activeThreadIdByWorkflow: { ...s.activeThreadIdByWorkflow, [workflowId]: nextActive },
+      };
+    });
+    const nextId = get().activeThreadIdByWorkflow[workflowId];
+    if (nextId) await get().selectThread(workflowId, nextId);
+  },
+
+  deleteWorkflowHistory: async (workflowId) => {
+    if (get().streamingWorkflowId === workflowId) {
+      activeAbortController?.abort();
+    }
+    removeLocalThreads(workflowId);
+    set((s) => {
+      const nextThreads = { ...s.threadsByWorkflow };
+      delete nextThreads[workflowId];
+      const nextActive = { ...s.activeThreadIdByWorkflow };
+      delete nextActive[workflowId];
+      const nextDrafts = { ...s.draftInputByWorkflow };
+      delete nextDrafts[workflowId];
+      const nextLoaded = { ...s.loadedWorkflows };
+      delete nextLoaded[workflowId];
+      const nextCache: Record<string, AgentThreadRecord> = {};
+      const prefix = `${workflowId}::`;
+      for (const [k, v] of Object.entries(s.threadCache)) {
+        if (!k.startsWith(prefix)) nextCache[k] = v;
+      }
+      return {
+        threadsByWorkflow: nextThreads,
+        threadCache: nextCache,
+        activeThreadIdByWorkflow: nextActive,
+        draftInputByWorkflow: nextDrafts,
+        loadedWorkflows: nextLoaded,
+      };
+    });
+  },
+
+  abortStream: () => {
+    activeAbortController?.abort();
+  },
+
+  sendPrompt: async ({ promptText, workflow, llmCfg, onWorkflowOperation }) => {
+    const content = (promptText ?? get().draftInputByWorkflow[workflow.id] ?? "").trim();
+    const wfState = useWorkflowStore.getState();
+    if (!content || wfState.agentStreaming || wfState.isRunning) return;
+
+    let currentWorkflowId = workflow.id;
+    await get().ensureWorkflowLoaded(currentWorkflowId);
+
+    const controller = new AbortController();
+    activeAbortController = controller;
+    const nowIso = new Date().toISOString();
+
+    const existingId = get().activeThreadIdByWorkflow[currentWorkflowId] ?? null;
+    let threadId = existingId || `thr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const existingRecord = existingId ? get().threadCache[threadKey(currentWorkflowId, existingId)] : undefined;
+    const priorMessages = existingRecord?.messages ?? [];
+
+    const userItem: AgentFeedItem = {
+      id: `u_${Date.now()}`,
+      role: "user",
+      parts: [{ type: "text", content }],
+    };
+    const asstId = `a_${Date.now()}`;
+    const asstItem: AgentFeedItem = {
+      id: asstId,
+      role: "assistant",
+      parts: [],
+    };
+    const initialMessages = [...priorMessages, userItem, asstItem];
+    const baseThread: AgentThreadRecord = {
+      id: threadId,
+      ruleId: currentWorkflowId,
+      title: existingRecord?.title || deriveTitle(initialMessages),
+      messages: initialMessages,
+      messageCount: initialMessages.length,
+      lastStatus: "running",
+      preview: derivePreview(initialMessages),
+      createdAt: existingRecord?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    const upsertThreadInStore = (rec: AgentThreadRecord) => {
+      set((s) => {
+        const list = s.threadsByWorkflow[rec.ruleId] ?? [];
+        const summary = summarizeThread(rec);
+        const filtered = list.filter((item) => item.id !== rec.id);
+        return {
+          threadsByWorkflow: { ...s.threadsByWorkflow, [rec.ruleId]: [summary, ...filtered] },
+          threadCache: { ...s.threadCache, [threadKey(rec.ruleId, rec.id)]: rec },
+          activeThreadIdByWorkflow: { ...s.activeThreadIdByWorkflow, [rec.ruleId]: rec.id },
+          loadedWorkflows: { ...s.loadedWorkflows, [rec.ruleId]: true },
+        };
+      });
+    };
+
+    upsertThreadInStore(baseThread);
+    set((s) => ({
+      draftInputByWorkflow: { ...s.draftInputByWorkflow, [currentWorkflowId]: "" },
+      streamingWorkflowId: currentWorkflowId,
+      streamingThreadId: threadId,
+      thinking: true,
+    }));
+    wfState.setAgentStreaming(true, currentWorkflowId);
+    void persistRemoteThread(baseThread);
+
+    const historyMessages = [
+      ...priorMessages.flatMap((item) => {
+        if (item.parts.some((part) => part.type === "error")) return [];
+        const text = item.parts.flatMap((part) => part.type === "text" ? [part.content] : []).join("\n\n");
+        return text ? [{ role: item.role, content: text }] : [];
+      }),
+      { role: "user", content },
+    ];
+
+    const updateCurrentFeed = (updater: (items: AgentFeedItem[]) => AgentFeedItem[]) => {
+      const k = threadKey(currentWorkflowId, threadId);
+      set((s) => {
+        const rec = s.threadCache[k];
+        if (!rec) return s;
+        const nextMessages = updater(rec.messages);
+        if (nextMessages === rec.messages) return s;
+        const updated: AgentThreadRecord = {
+          ...rec,
+          messages: nextMessages,
+          messageCount: nextMessages.length,
+          preview: derivePreview(nextMessages) || rec.preview,
+          updatedAt: new Date().toISOString(),
+        };
+        const list = s.threadsByWorkflow[currentWorkflowId] ?? [];
+        const summary = summarizeThread(updated);
+        return {
+          threadsByWorkflow: {
+            ...s.threadsByWorkflow,
+            [currentWorkflowId]: [summary, ...list.filter((item) => item.id !== updated.id)],
+          },
+          threadCache: { ...s.threadCache, [k]: updated },
+        };
+      });
+    };
+
+    const receiveEvent = (event: AgentEvent) => {
+      if (event.type === "status") {
+        set({ thinking: event.content === "thinking" });
+        return;
+      }
+      if (event.type === "thinking") return;
+      if (event.type === "tool_result" || event.type === "text_discard") set({ thinking: true });
+      if (event.type === "tool_call" || event.type === "done" || event.type === "error"
+        || event.type === "node_setup_required" || event.type === "user_question"
+        || (event.type === "text_delta" && event.content.trim())) {
+        set({ thinking: false });
+      }
+      updateCurrentFeed((items) => {
+        const item = items.at(-1);
+        if (item?.id !== asstId) return items;
+        const parts = applyAgentEvent(item.parts, event);
+        return parts === item.parts ? items : [...items.slice(0, -1), { ...item, parts }];
+      });
+    };
+
+    const reducedMotion = typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    let pendingChars: string[] = [];
+    let pendingTurnId: string | undefined;
+    let frameHandle: { kind: "raf" | "timer"; id: number } | null = null;
+    let lastTick = 0;
+    let charBudget = 0;
+    let drainWaiters: Array<() => void> = [];
+    const resolveDrainWaiters = () => {
+      const waiters = drainWaiters;
+      drainWaiters = [];
+      for (const resolve of waiters) resolve();
+    };
+    const cancelPendingFrame = () => {
+      if (frameHandle === null) return;
+      if (frameHandle.kind === "raf") window.cancelAnimationFrame(frameHandle.id);
+      else window.clearTimeout(frameHandle.id);
+      frameHandle = null;
+    };
+    const dropPendingText = (turnId?: string) => {
+      if (turnId === undefined || pendingTurnId === turnId) {
+        cancelPendingFrame();
+        pendingChars = [];
+        pendingTurnId = undefined;
+        lastTick = 0;
+        charBudget = 0;
+        resolveDrainWaiters();
+      }
+    };
+    const schedulePendingStep = () => {
+      if (frameHandle !== null || !pendingChars.length || controller.signal.aborted) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        frameHandle = { kind: "timer", id: window.setTimeout(stepPendingText, 16) };
+      } else {
+        frameHandle = { kind: "raf", id: window.requestAnimationFrame(stepPendingText) };
+      }
+    };
+    const stepPendingText = () => {
+      frameHandle = null;
+      if (!pendingChars.length || controller.signal.aborted) {
+        lastTick = 0;
+        charBudget = 0;
+        resolveDrainWaiters();
+        return;
+      }
+      const now = performance.now();
+      if (lastTick === 0) {
+        lastTick = now;
+        charBudget = Math.max(charBudget, 1);
+      } else {
+        const dtSec = Math.min(0.05, Math.max(0.004, (now - lastTick) / 1000));
+        lastTick = now;
+        const charsPerSec = Math.min(420, Math.max(90, pendingChars.length * 0.65));
+        charBudget += dtSec * charsPerSec;
+      }
+      const take = Math.min(pendingChars.length, Math.floor(charBudget));
+      if (take >= 1) {
+        const chunk = pendingChars.splice(0, take).join("");
+        charBudget -= take;
+        const turnId = pendingTurnId;
+        if (!pendingChars.length) {
+          pendingTurnId = undefined;
+          lastTick = 0;
+          charBudget = 0;
+        }
+        receiveEvent({ type: "text_delta", content: chunk, turnId });
+      }
+      if (pendingChars.length > 0) schedulePendingStep();
+      else resolveDrainWaiters();
+    };
+    const drainPendingText = (): Promise<void> => {
+      if (!pendingChars.length || controller.signal.aborted) return Promise.resolve();
+      schedulePendingStep();
+      return new Promise((resolve) => {
+        drainWaiters.push(resolve);
+      });
+    };
+
+    let hasCheckpoint = false;
+    const reasons = new Map<string, string>();
+    let pendingReason: string | undefined;
+    let pendingNodeId: string | undefined;
+    let dryRunWorkflow: GFlowWorkflow | undefined;
+    let baseline = workflow;
+    let agentWorkflow = baseline;
+    const currentAgentWorkflow = () => {
+      const active = useWorkflowStore.getState().workflow;
+      return active.id === agentWorkflow.id ? active : agentWorkflow;
+    };
+    const reportChanges = (wf: GFlowWorkflow) => {
+      if (!hasCheckpoint || wf.id !== baseline.id) return;
+      const report = summarizeAgentChanges(baseline, wf, reasons);
+      updateCurrentFeed((items) => {
+        const item = items.at(-1);
+        return item?.id === asstId
+          ? [...items.slice(0, -1), { ...item, parts: [...item.parts, { type: "changes", report }] }]
+          : items;
+      });
+    };
+
+    let finalStatus: "done" | "error" = "done";
+    const onAbort = () => { dropPendingText(); };
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      const resp = await fetch("/api/agent/chat/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          messages: historyMessages,
+          workflow,
+          workflowManagement: true,
+          sessionId: wfState.sessionId,
+          workspaceSessionId,
+          llmConfig: llmCfg?.apiKey ? llmCfg : undefined,
+        }),
+      });
+
+      if (!resp.ok || !resp.body) {
+        throw new Error(`Agent HTTP ${resp.status} — 请确认 geefox-agent (:8766) 已启动`);
+      }
+
+      let receivedTerminal = false;
+      for await (const { data } of readSse(resp.body)) {
+        const evt = data as AgentEvent;
+        if (evt.type === "text_delta") {
+          if (!evt.content) continue;
+          if (reducedMotion) {
+            receiveEvent(evt);
+          } else {
+            if (pendingChars.length > 0 && pendingTurnId !== evt.turnId) {
+              await drainPendingText();
+              controller.signal.throwIfAborted();
+            }
+            pendingTurnId = evt.turnId;
+            pendingChars.push(...Array.from(evt.content));
+            schedulePendingStep();
+          }
+          continue;
+        }
+        if (evt.type === "text_discard") {
+          dropPendingText(evt.turnId);
+          receiveEvent(evt);
+          continue;
+        }
+        if (evt.type !== "thinking" && pendingChars.length > 0) {
+          await drainPendingText();
+          controller.signal.throwIfAborted();
+        }
+        if (evt.type === "workflow_operation") {
+          controller.signal.throwIfAborted();
+          const previous = currentAgentWorkflow();
+          const result = await onWorkflowOperation(evt);
+          if (result.ok) {
+            const active = result.workflow;
+            if (active && active.id !== previous.id) {
+              if (evt.operation.action !== "delete") reportChanges(previous);
+              // Move/clone newly started conversation onto the created/switched workflow cleanly when it has 1 turn.
+              if (evt.operation.action === "create") {
+                const oldRec = get().threadCache[threadKey(currentWorkflowId, threadId)];
+                if (oldRec && priorMessages.length === 0) {
+                  await get().deleteThread(currentWorkflowId, threadId);
+                  currentWorkflowId = active.id;
+                  const moved: AgentThreadRecord = { ...oldRec, ruleId: active.id };
+                  upsertThreadInStore(moved);
+                  set({ streamingWorkflowId: active.id });
+                  void persistRemoteThread(moved);
+                } else {
+                  currentWorkflowId = active.id;
+                  await get().ensureWorkflowLoaded(active.id);
+                }
+              } else if (evt.operation.action === "delete" && evt.operation.workflowId) {
+                void get().deleteWorkflowHistory(evt.operation.workflowId);
+              }
+              agentWorkflow = baseline = active;
+              useWorkflowStore.getState().setAgentStreaming(true, active.id);
+              hasCheckpoint = false;
+              reasons.clear();
+              dryRunWorkflow = undefined;
+            } else if (!hasCheckpoint) {
+              baseline = currentAgentWorkflow();
+            }
+          }
+          const ack = await fetch(`/api/agent/workflow-operations/${encodeURIComponent(evt.requestId)}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(result),
+            signal: controller.signal,
+          });
+          if (!ack.ok) throw new Error("Agent 未收到流程操作结果，已停止后续编排。");
+          continue;
+        }
+        if (evt.type === "tool_call") {
+          pendingReason = evt.toolArgs?.reason;
+          pendingNodeId = evt.toolArgs?.id ?? evt.toolArgs?.nodeId;
+          const liveStore = useWorkflowStore.getState();
+          if (BROWSER_TOOLS.has(evt.toolName) && liveStore.workflow.id === agentWorkflow.id) liveStore.followBrowser();
+          if (evt.toolName === "actuator_dry_run_workflow") dryRunWorkflow = currentAgentWorkflow();
+        }
+        if (evt.type === "dry_run_report" && evt.run) {
+          useWorkflowStore.getState().applyRunResult(evt.run, dryRunWorkflow, true);
+        }
+        if (evt.type === "graph_patch" && Array.isArray(evt.patches) && evt.patches.length) {
+          for (const patch of evt.patches) {
+            const nodeId = patch.node?.id ?? patch.nodeId;
+            if (nodeId && pendingReason && ["add_node", "update_node", "remove_node"].includes(patch.op)) reasons.set(nodeId, pendingReason);
+          }
+          const checkpoint = !hasCheckpoint && evt.patches.some((patch) => patch.op !== "pin_sample_output");
+          const added = evt.patches.filter((patch) => patch.op === "add_node").at(-1);
+          const updated = evt.patches.filter((patch) => patch.op === "update_node");
+          const focusId = (added ?? updated.find((patch) => patch.node?.id === pendingNodeId || patch.node?.slug === pendingNodeId)
+            ?? updated[0])?.node?.id;
+          const liveStore = useWorkflowStore.getState();
+          if (liveStore.workflow.id === agentWorkflow.id) {
+            liveStore.applyGraphPatches(evt.patches, { checkpoint, focusId });
+            agentWorkflow = useWorkflowStore.getState().workflow;
+          } else {
+            const saved = listDrafts().find(({ workflow: w }) => w.id === agentWorkflow.id)?.workflow ?? agentWorkflow;
+            agentWorkflow = patchWorkflow(saved, evt.patches).workflow;
+            if (agentWorkflow !== saved) saveDraft(agentWorkflow, false);
+          }
+          if (checkpoint) hasCheckpoint = true;
+        }
+        if (evt.type === "error") finalStatus = "error";
+        if (evt.type === "done" || evt.type === "error") receivedTerminal = true;
+        receiveEvent(evt);
+        if (receivedTerminal) break;
+      }
+      if (!receivedTerminal) throw new Error("Agent 连接提前结束，已收到的画布改动仍可撤销。");
+    } catch (error) {
+      finalStatus = "error";
+      if (controller.signal.aborted) {
+        dropPendingText();
+      } else if (pendingChars.length > 0) {
+        const remaining = pendingChars.join("");
+        const turnId = pendingTurnId;
+        dropPendingText();
+        receiveEvent({ type: "text_delta", content: remaining, turnId });
+      }
+      const message = controller.signal.aborted ? "已停止生成。"
+        : error instanceof Error ? error.message : "Agent 请求失败";
+      receiveEvent({ type: "error", content: message });
+    } finally {
+      controller.signal.removeEventListener("abort", onAbort);
+      dropPendingText();
+      reportChanges(currentAgentWorkflow());
+      if (activeAbortController === controller) activeAbortController = null;
+      const latestRec = get().threadCache[threadKey(currentWorkflowId, threadId)];
+      if (latestRec) {
+        const finalized: AgentThreadRecord = {
+          ...latestRec,
+          lastStatus: finalStatus,
+          preview: derivePreview(latestRec.messages) || latestRec.preview,
+          updatedAt: new Date().toISOString(),
+        };
+        upsertThreadInStore(finalized);
+        void persistRemoteThread(finalized);
+      }
+      set({
+        streamingWorkflowId: null,
+        streamingThreadId: null,
+        thinking: false,
+      });
+      useWorkflowStore.getState().setAgentStreaming(false);
+    }
+  },
+}));

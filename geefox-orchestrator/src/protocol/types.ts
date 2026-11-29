@@ -157,6 +157,256 @@ export interface GFlowWorkflow {
   edges: GFlowEdge[];
 }
 
+export interface NodeAvailability {
+  status: "available" | "needs_config" | "config_invalid" | "disabled" | "missing_dependency";
+  usable: boolean;
+  enabled: boolean;
+  configured: boolean;
+  missingFields: string[];
+  reason: string;
+  configTarget?: { packageId?: string; nodeType?: string; targetId?: string | null } | null;
+}
+
+export interface ConfigFieldSpec {
+  key: string;
+  label: string;
+  kind: "string" | "number" | "boolean" | "select" | "secret" | "kv" | "json";
+  required?: boolean;
+  default?: any;
+  placeholder?: string;
+  options?: Array<{ label: string; value: string }>;
+  showWhen?: Record<string, string[]>;
+}
+
+export interface ConfigSchemaSpec {
+  targetId: string;
+  title: string;
+  description: string;
+  supportsProfiles: boolean;
+  allowNodeOverride: boolean;
+  testable: boolean;
+  fields: ConfigFieldSpec[];
+}
+
+export interface ConfigProfileSummary {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  valid: boolean;
+  lastTestStatus?: "ok" | "error" | null;
+}
+
+export interface ConfigProfileDetail extends ConfigProfileSummary {
+  values: Record<string, any>;
+  configuredSecrets: string[];
+  maskedSecrets: Record<string, string>;
+  missingFields: string[];
+  lastTestedAt?: string | null;
+  lastTestError?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface PackageNodeConfigEntry {
+  nodeType: string;
+  label: string;
+  requiresConfig: boolean;
+  configScope: "package" | "node" | "none";
+  configTargetId?: string | null;
+  availability: NodeAvailability;
+  configSchema?: ConfigSchemaSpec | null;
+  profiles: ConfigProfileDetail[];
+}
+
+export interface NodePackageMeta {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  source: "builtin" | "builtin_extension" | "local_custom" | "registry";
+  author: string;
+  icon: string;
+  themeColor: string;
+  removable: boolean;
+  lockEnabled: boolean;
+  editable?: boolean;
+  exportable?: boolean;
+  formatVersion?: number;
+  permissions?: CustomPermission[];
+  registryMeta?: Record<string, any> | null;
+  requiresConfig: boolean;
+  configScope: "package" | "node" | "none";
+  configTargetId?: string | null;
+  enabled: boolean;
+  nodeCount: number;
+  nodeTypes: string[];
+  status: "available" | "partial" | "needs_config" | "config_invalid" | "disabled" | "missing_dependency";
+  configSchema?: ConfigSchemaSpec | null;
+  profiles: ConfigProfileDetail[];
+  nodeConfigs: Record<string, PackageNodeConfigEntry>;
+}
+
+export type CustomPermission = "network" | "filesystem" | "browser" | "subprocess";
+
+export interface HttpTestProbeV2 {
+  method: "GET" | "HEAD" | "OPTIONS" | "POST";
+  path: string;
+  headers: Array<{ key: string; value: string }>;
+  expectedStatusMax: number;
+}
+
+export interface ConfigSchemaDefV2 {
+  title: string;
+  description: string;
+  supportsProfiles: boolean;
+  allowNodeOverride: boolean;
+  testable: boolean;
+  fields: ConfigFieldSpec[];
+  testProbe?: HttpTestProbeV2 | null;
+}
+
+export interface ParameterV2 {
+  key: string;
+  label: string;
+  kind: "string" | "number" | "boolean" | "locator" | "json" | "any" | "select" | "kv";
+  required: boolean;
+  default?: any;
+  placeholder?: string;
+  options?: Array<{ label: string; value: string }>;
+}
+
+export interface HttpAuthSpecV2 {
+  type: "none" | "bearer" | "header" | "basic";
+  tokenExpr: string;
+  headerName: string;
+  usernameExpr: string;
+  passwordExpr: string;
+}
+
+export interface HttpKvItemV2 {
+  key: string;
+  value: string;
+}
+
+export interface HttpMultipartFieldV2 {
+  key: string;
+  value: string;
+  kind: "text" | "artifact";
+}
+
+export interface HttpOutputMappingV2 {
+  name: string;
+  type: PrimitiveType;
+  expression: string;
+  required: boolean;
+  description?: string;
+}
+
+export interface HttpTemplateSpecV2 {
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  url: string;
+  query: HttpKvItemV2[];
+  headers: HttpKvItemV2[];
+  auth: HttpAuthSpecV2;
+  bodyMode: "none" | "json" | "form" | "text" | "multipart";
+  bodyJson?: any;
+  bodyForm: HttpKvItemV2[];
+  bodyText: string;
+  multipartFields: HttpMultipartFieldV2[];
+  responseFormat: "json" | "text";
+  timeoutSeconds: number;
+  inheritBrowserSession: boolean;
+  outputMappings: HttpOutputMappingV2[];
+}
+
+export interface PythonHandlerSpecV2 {
+  code: string;
+  entryFunction: string;
+  testFunction: string;
+}
+
+export interface CompositeSpecV2 {
+  entryId: string;
+  exitId: string;
+  graph: GFlowWorkflow;
+  outputs: Array<FieldSchema & { path: string }>;
+}
+
+export interface CustomNodeDefV2 {
+  id: string;
+  slug: string;
+  label: string;
+  description: string;
+  category: string;
+  keywords: string[];
+  requiresPage: boolean;
+  implementation: "http_template" | "python_handler" | "composite";
+  params: ParameterV2[];
+  outputs: FieldSchema[];
+  configSchema?: ConfigSchemaDefV2 | null;
+  httpTemplate?: HttpTemplateSpecV2 | null;
+  pythonHandler?: PythonHandlerSpecV2 | null;
+  composite?: CompositeSpecV2 | null;
+}
+
+export interface ManifestV2 {
+  formatVersion: 2;
+  coreContract: "1.0";
+  kind: "single" | "package";
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  icon: string;
+  themeColor: string;
+  permissions: CustomPermission[];
+  packageConfigSchema?: ConfigSchemaDefV2 | null;
+  dependencies: string[];
+  dependencyDigests: Record<string, string>;
+  registryMeta?: Record<string, any> | null;
+}
+
+export interface NodeBundleV2 {
+  manifest: ManifestV2;
+  nodes: CustomNodeDefV2[];
+}
+
+export interface PackageInspectResult {
+  formatVersion: 1 | 2;
+  type: string;
+  packageId?: string;
+  label: string;
+  description: string;
+  version?: string;
+  author?: string;
+  permissions?: CustomPermission[];
+  requiresConfig?: boolean;
+  hasPythonHandler?: boolean;
+  handlerPreviews?: Record<string, string>;
+  dependencies?: string[];
+  nodes: NodeSpec[];
+}
+
+export interface BundleV2TestResult {
+  status: "success" | "error";
+  durationMs: number;
+  output: any;
+  error?: string | null;
+  logs?: string[];
+}
+
+export interface HumanCheckpointPrompt {
+  checkpointId: string;
+  nodeId?: string;
+  nodeLabel?: string;
+  pageUrl?: string | null;
+  title: string;
+  instructions: string;
+  openBrowserView: boolean;
+  inputFields: Array<{ key: string; label?: string; default?: string; placeholder?: string; required?: boolean }>;
+  timeoutSeconds: number;
+}
+
 export interface NodeParamSpec {
   key: string;
   label: string;
@@ -166,6 +416,7 @@ export interface NodeParamSpec {
     | "boolean"
     | "select"
     | "multiselect"
+    | "profileSelect"
     | "locator"
     | "kv"
     | "json"
@@ -196,11 +447,20 @@ export interface NodeSpec {
   outputSchema?: TypeDescriptor;
   outputSchemaRule?: string;
   packageId?: string;
+  managerPackageId?: string;
   packageVersion?: string;
   digest?: string;
   available?: boolean;
   preferred?: boolean;
+  implementation?: "http_template" | "python_handler" | "composite";
+  formatVersion?: number;
+  permissions?: CustomPermission[];
   requiresPage?: boolean;
+  requiresConfig?: boolean;
+  configScope?: "package" | "node" | "none";
+  configTargetId?: string | null;
+  profiles?: ConfigProfileSummary[];
+  availability?: NodeAvailability;
   dependencies?: string[];
 }
 
@@ -215,6 +475,7 @@ export interface CategorySpec {
 export interface NodeCatalog {
   version: string;
   categories: CategorySpec[];
+  packages?: NodePackageMeta[];
   nodes: NodeSpec[];
 }
 
@@ -253,8 +514,41 @@ export const NODE_LIBRARY: NodeLibraryEntry[] = NODE_CATALOG.nodes.flatMap((spec
 export const NODE_LIBRARY_MAP = Object.fromEntries(NODE_LIBRARY.map((node) => [node.libraryId, node]));
 
 export function loadExtensionSpecs(catalog: NodeCatalog) {
+  if (Array.isArray(catalog.categories)) {
+    NODE_CATALOG.categories = catalog.categories;
+    for (const cat of catalog.categories) CATEGORY_MAP[cat.key] = cat;
+  }
+  if (Array.isArray(catalog.packages)) {
+    NODE_CATALOG.packages = catalog.packages;
+  }
+  const incomingByType = new Map(catalog.nodes.map((spec) => [spec.type, spec]));
+
   for (const spec of Object.values(NODE_SPEC_MAP)) {
-    if (spec.packageId) delete NODE_SPEC_MAP[spec.type];
+    if (spec.packageId) {
+      delete NODE_SPEC_MAP[spec.type];
+      continue;
+    }
+    const fresh = incomingByType.get(spec.type);
+    if (fresh) {
+      spec.managerPackageId = fresh.managerPackageId;
+      spec.requiresConfig = fresh.requiresConfig;
+      spec.configScope = fresh.configScope;
+      spec.configTargetId = fresh.configTargetId;
+      spec.profiles = fresh.profiles;
+      spec.availability = fresh.availability;
+    }
+  }
+  for (const entry of NODE_LIBRARY) {
+    if (entry.packageId) continue;
+    const fresh = incomingByType.get(entry.type);
+    if (fresh) {
+      entry.managerPackageId = fresh.managerPackageId;
+      entry.requiresConfig = fresh.requiresConfig;
+      entry.configScope = fresh.configScope;
+      entry.configTargetId = fresh.configTargetId;
+      entry.profiles = fresh.profiles;
+      entry.availability = fresh.availability;
+    }
   }
   for (const key of Object.keys(NODE_LIBRARY_MAP)) {
     if (NODE_LIBRARY_MAP[key].packageId) delete NODE_LIBRARY_MAP[key];

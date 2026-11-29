@@ -239,6 +239,90 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "agent_request_node_setup",
+            "description": (
+                "Notify the user when the workflow MUST use one or more [UNAVAILABLE] nodes that require configuration "
+                "(e.g., Redis cache, OCR HTTP endpoint, LLM API key, notifications, SQL database, file root, shell whitelist) "
+                "or need to be enabled in the Node Manager. Never add [UNAVAILABLE] nodes to the canvas; call this tool instead."
+            ),
+            "parameters": {
+                "type": "object",
+                "required": ["summary", "nodes"],
+                "properties": {
+                    "summary": {"type": "string", "description": "Short explanation of why these nodes are needed and what must be configured."},
+                    "nodes": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "required": ["nodeType", "reason"],
+                            "properties": {
+                                "nodeType": {"type": "string", "description": "Exact node type such as 'io.cache' or 'doc.ocr'"},
+                                "packageId": {"type": "string", "description": "Optional packageId from node catalog"},
+                                "requiredAction": {
+                                    "type": "string",
+                                    "enum": ["configure_and_enable", "enable", "fix_config"],
+                                    "default": "configure_and_enable",
+                                },
+                                "reason": {"type": "string", "description": "Why this node is required for the user's goal"},
+                            },
+                        },
+                    },
+                    "canProceedWithout": {"type": "boolean", "default": False},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "agent_ask_user",
+            "description": (
+                "Ask the user to choose between multiple valid technical or workflow design options BEFORE building nodes "
+                "(e.g., Redis vs local SQLite cache, cache TTL expiry duration, which configured profile to use, deduplication write timing, "
+                "notification channel, or target extraction scope). Renders an interactive choice card in chat."
+            ),
+            "parameters": {
+                "type": "object",
+                "required": ["title", "questions"],
+                "properties": {
+                    "title": {"type": "string", "description": "Card title summarizing the decision"},
+                    "description": {"type": "string", "description": "Optional brief context explaining the tradeoff"},
+                    "questions": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "question", "options"],
+                            "properties": {
+                                "id": {"type": "string"},
+                                "question": {"type": "string"},
+                                "multiSelect": {"type": "boolean", "default": False},
+                                "allowCustom": {"type": "boolean", "default": True},
+                                "options": {
+                                    "type": "array",
+                                    "minItems": 2,
+                                    "items": {
+                                        "type": "object",
+                                        "required": ["value", "label"],
+                                        "properties": {
+                                            "value": {"type": "string"},
+                                            "label": {"type": "string"},
+                                            "description": {"type": "string"},
+                                            "recommended": {"type": "boolean", "default": False},
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    },
 ]
 
 
@@ -251,9 +335,11 @@ class ActuatorToolkit:
         actuator_url: str = "http://127.0.0.1:8765",
         session_id: str | None = None,
         workspace_session_id: str | None = None,
+        catalog: dict[str, Any] | None = None,
     ) -> None:
         self.graph = graph_builder
         self.actuator_url = actuator_url.rstrip("/")
+        self.catalog = catalog or {}
         self._session_id = session_id or f"agent_{uuid.uuid4().hex}"
         self._workspace_session_id = workspace_session_id
         self._lease_id = f"agent-{uuid.uuid4().hex}"
@@ -353,7 +439,20 @@ class ActuatorToolkit:
             return {"ok": True, "spec": spec}, [], None
         if name == "canvas_search_custom_nodes":
             return {"ok": True, "nodes": self.graph.search_custom_nodes(str(args.get("query", "")))}, [], None
+        if name == "agent_request_node_setup":
+            return self._tool_request_node_setup(args)
+        if name == "agent_ask_user":
+            return self._tool_ask_user(args)
         if name == "canvas_upsert_node":
+            node_type = str(args["type"])
+            avail = self.graph.get_node_availability(node_type)
+            if avail.get("usable") is False:
+                return {
+                    "ok": False,
+                    "errorCode": "NODE_UNAVAILABLE",
+                    "error": f"节点 {node_type} 当前不可用（{avail.get('reason') or '尚未配置或已停用'}）。禁止写入不可用节点，请调用 agent_request_node_setup 引导用户配置并开启该节点。",
+                    "availability": avail,
+                }, [], None
             checkpoint = self.graph.workflow.model_copy(deep=True)
             try:
                 node_dict, patches = self.graph.upsert_node(
@@ -609,6 +708,95 @@ class ActuatorToolkit:
         patches = [{"op": "pin_sample_output", "nodeId": node_id, "sampleOutput": raw["output"]}] if verified and step.get("checkpointId") else []
         return details, patches, None
 
+    def _tool_request_node_setup(
+        self,
+        args: dict[str, Any],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+        summary = str(args.get("summary") or "以下节点需要在节点管理器中完成配置并启用后才可继续。").strip()
+        pkg_map = {p["id"]: p for p in (self.catalog.get("packages") or []) if isinstance(p, dict) and p.get("id")}
+        raw_nodes = args.get("nodes") or []
+        seen: set[str] = set()
+        enriched: list[dict[str, Any]] = []
+        for item in raw_nodes:
+            if not isinstance(item, dict) or not item.get("nodeType"):
+                continue
+            nt = str(item["nodeType"]).strip()
+            if nt in seen:
+                continue
+            seen.add(nt)
+            spec = self.graph.describe_node(nt) or {}
+            avail = self.graph.get_node_availability(nt)
+            cfg_target = avail.get("configTarget") if isinstance(avail.get("configTarget"), dict) else {}
+            pkg_id = str(item.get("packageId") or spec.get("managerPackageId") or spec.get("packageId") or cfg_target.get("packageId") or "builtin.core")
+            pkg_meta = pkg_map.get(pkg_id, {})
+            enriched.append({
+                "nodeType": nt,
+                "label": spec.get("label") or nt,
+                "packageId": pkg_id,
+                "packageName": pkg_meta.get("name") or pkg_id,
+                "status": avail.get("status", "needs_config"),
+                "usable": bool(avail.get("usable", False)),
+                "missingFields": list(avail.get("missingFields") or []),
+                "requiredAction": str(item.get("requiredAction") or "configure_and_enable"),
+                "reason": str(item.get("reason") or avail.get("reason") or ""),
+            })
+        payload = {
+            "summary": summary,
+            "nodes": enriched,
+            "canProceedWithout": bool(args.get("canProceedWithout", False)),
+        }
+        return {
+            "ok": True,
+            "awaitingUser": True,
+            "summary": summary,
+            "nodes": enriched,
+            "instruction": "已向用户展示节点配置引导卡片。请简短说明需要在节点管理器完成哪些配置，然后结束本轮回复等待用户操作。",
+        }, [], {"type": "node_setup_required", "payload": payload}
+
+    def _tool_ask_user(
+        self,
+        args: dict[str, Any],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+        title = str(args.get("title") or "请确认以下流程方案选项").strip()
+        description = str(args.get("description") or "").strip()
+        questions: list[dict[str, Any]] = []
+        for idx, q in enumerate(args.get("questions") or []):
+            if not isinstance(q, dict) or not q.get("question"):
+                continue
+            opts = [
+                {
+                    "value": str(o.get("value") or o.get("label") or ""),
+                    "label": str(o.get("label") or o.get("value") or ""),
+                    "description": str(o.get("description") or ""),
+                    "recommended": bool(o.get("recommended", False)),
+                }
+                for o in (q.get("options") or [])
+                if isinstance(o, dict) and (o.get("value") or o.get("label"))
+            ]
+            if not opts:
+                continue
+            questions.append({
+                "id": str(q.get("id") or f"q_{idx + 1}"),
+                "question": str(q["question"]),
+                "multiSelect": bool(q.get("multiSelect", False)),
+                "allowCustom": bool(q.get("allowCustom", True)),
+                "options": opts,
+            })
+        if not questions:
+            raise ValueError("agent_ask_user 至少需要包含一个有效问题及选项。")
+        payload = {
+            "title": title,
+            "description": description,
+            "questions": questions,
+        }
+        return {
+            "ok": True,
+            "awaitingUser": True,
+            "title": title,
+            "questionCount": len(questions),
+            "instruction": "已向用户展示交互选择卡片。请简短提示用户点选后即可继续，然后结束本轮回复等待用户输入。",
+        }, [], {"type": "user_question", "payload": payload}
+
     def _tool_review_output(self, args: dict[str, Any]):
         review = OutputReview.model_validate(args)
         if self._last_run is None or review.runId != self._last_run["runId"] or self._last_graph != self._graph_state():
@@ -641,9 +829,19 @@ class ActuatorToolkit:
                 has_output = True
                 node["config"].update(exportFormat="none", webhookUrl="")
 
+        max_cp_timeout = max(
+            (
+                int((n.get("config") or {}).get("timeoutSeconds") or 300)
+                for n in wf_dict["nodes"]
+                if n.get("type") == "control.human_checkpoint" and not n.get("disabled")
+            ),
+            default=0,
+        )
+        run_timeout = max(90.0, float(max_cp_timeout) + 60.0) if max_cp_timeout else 90.0
+
         if await self._use_remote_actuator():
             self._debug_runner = None
-            async with httpx.AsyncClient(timeout=90.0) as client:
+            async with httpx.AsyncClient(timeout=run_timeout) as client:
                 resp = await client.post(
                     f"{self.actuator_url}/runs",
                     json={
@@ -653,13 +851,19 @@ class ActuatorToolkit:
                         "captureStepFrames": True,
                         "captureStepInputs": True,
                         "maxIterationsCap": cap,
+                        "autoSkipHumanCheckpoints": False,
                     },
                 )
                 resp.raise_for_status()
                 run_res = resp.json()
         else:
             sess = await self._get_local_session()
-            runner = ActuatorRunner(headless=True, max_iterations_cap=cap, capture_step_inputs=True)
+            runner = ActuatorRunner(
+                headless=True,
+                max_iterations_cap=cap,
+                capture_step_inputs=True,
+                auto_skip_human_checkpoint=False,
+            )
             run_res = (await runner.run(wf_dict, session=sess)).model_dump()
             self._debug_runner = runner
 

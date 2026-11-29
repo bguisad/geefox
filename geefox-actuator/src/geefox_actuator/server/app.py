@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, Literal
@@ -18,6 +19,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from geefox_actuator.browser.session import BrowserSession
 from geefox_actuator.engine.compiler import compile_workflow
+from geefox_actuator.engine.custom_nodes import exec_http_template_node, exec_python_handler_node
 from geefox_actuator.engine.debug import StepReplayError
 from geefox_actuator.engine.kernel import ActuatorRunner
 from geefox_actuator.engine.nodes.context_nodes import resolve_navigation_url
@@ -25,10 +27,43 @@ from geefox_actuator.engine.resolver import resolve_value
 from geefox_actuator.engine.scope import ExecutionScope, StateStore
 from geefox_actuator.engine.step_context import StepHistory, picker_navigation
 from geefox_actuator.models.events import ActuatorEvent, utc_now_iso
-from geefox_actuator.models.ir import GFlowWorkflow
-from geefox_actuator.node_packages import MAX_PACKAGE_BYTES, NodePackage, NodeRegistry, validate_package
+from geefox_actuator.models.ir import GFlowNode, GFlowWorkflow
+from geefox_actuator.node_manager import NodeManagerStore
+from geefox_actuator.node_packages import (
+    InstalledCustomNode,
+    MAX_PACKAGE_BYTES,
+    NodeBundleV2,
+    NodePackage,
+    NodeRegistry,
+    decode_any_gfn,
+    validate_bundle_v2,
+    validate_package,
+)
 from geefox_actuator.server.preview import PreviewStream, VIEWPORT_JS
 from geefox_actuator.server.sessions import LEASE_SECONDS, SessionHub
+
+
+class EnabledToggleRequest(BaseModel):
+    enabled: bool
+
+
+class ProfileSaveRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    values: dict[str, Any] = Field(default_factory=dict)
+    isDefault: bool = True
+    enableAfterSave: bool = False
+    clearSecrets: list[str] = Field(default_factory=list)
+    testResult: dict[str, Any] | None = None
+
+
+class ProfileTestRequest(BaseModel):
+    values: dict[str, Any] = Field(default_factory=dict)
+    profileId: str | None = None
+
+
+class HumanCheckpointResolveRequest(BaseModel):
+    action: Literal["resume", "cancel"] = "resume"
+    userInputs: dict[str, Any] = Field(default_factory=dict)
 
 
 class SessionCreateRequest(BaseModel):
@@ -40,6 +75,19 @@ class PackageTrialRequest(BaseModel):
     package: NodePackage
     inputs: dict[str, Any] = Field(default_factory=dict)
     sessionId: str
+
+
+class BundleV2InstallRequest(BaseModel):
+    bundle: NodeBundleV2
+    allowOverwrite: bool = False
+
+
+class BundleV2TestRequest(BaseModel):
+    bundle: NodeBundleV2
+    nodeId: str
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    configValues: dict[str, Any] | None = None
+    sessionId: str | None = None
 
 
 class ReconRequest(BaseModel):
@@ -125,6 +173,7 @@ class WorkflowRunRequest(BaseModel):
     maxIterationsCap: int | None = Field(default=None, ge=1)
     sampleLimit: int | None = Field(default=None, ge=1, le=50)
     requestId: str | None = Field(default=None, min_length=1, max_length=80)
+    autoSkipHumanCheckpoints: bool = False
 
 
 class ReplayStepRequest(BaseModel):
@@ -147,6 +196,7 @@ def page_version_check(session: BrowserSession, expected: str | None) -> None:
 def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
     hub = SessionHub(artifact_dir=artifact_dir)
     registry = NodeRegistry(Path(artifact_dir) / "node-packages")
+    node_manager = NodeManagerStore(Path(artifact_dir) / "node-manager")
     preview_streams: dict[str, PreviewStream] = {}
 
     async def verify_viewport(session: BrowserSession, expected: PreviewViewport | None) -> None:
@@ -184,6 +234,8 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
         lifespan=lifespan,
     )
     app.state.hub = hub
+    app.state.registry = registry
+    app.state.node_manager = node_manager
 
     app.add_middleware(
         CORSMiddleware,
@@ -203,7 +255,70 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
 
     @app.get("/protocol/node-specs")
     async def node_specs() -> dict[str, Any]:
-        return registry.catalog()
+        return registry.catalog(node_manager)
+
+    @app.get("/node-manager/packages")
+    async def list_managed_packages() -> dict[str, Any]:
+        cat = registry.catalog(node_manager)
+        return {
+            "categories": cat["categories"],
+            "packages": cat["packages"],
+            "nodes": cat["nodes"],
+            "catalog": cat,
+        }
+
+    @app.patch("/node-manager/packages/{package_id}/enabled")
+    async def toggle_managed_package(package_id: str, req: EnabledToggleRequest) -> dict[str, Any]:
+        try:
+            node_manager.set_package_enabled(package_id, req.enabled)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"catalog": registry.catalog(node_manager)}
+
+    @app.patch("/node-manager/nodes/{node_type}/enabled")
+    async def toggle_managed_node(node_type: str, req: EnabledToggleRequest) -> dict[str, Any]:
+        try:
+            node_manager.set_node_enabled(node_type, req.enabled)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"catalog": registry.catalog(node_manager)}
+
+    @app.put("/node-manager/configs/{target_id}/profiles/{profile_id}")
+    async def save_managed_profile(target_id: str, profile_id: str, req: ProfileSaveRequest) -> dict[str, Any]:
+        try:
+            pid = None if profile_id == "new" else profile_id
+            saved = node_manager.save_profile(
+                target_id,
+                pid,
+                name=req.name,
+                values=req.values,
+                is_default=req.isDefault,
+                enable_after_save=req.enableAfterSave,
+                clear_secrets=req.clearSecrets,
+                test_result=req.testResult,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"profile": saved, "catalog": registry.catalog(node_manager)}
+
+    @app.delete("/node-manager/configs/{target_id}/profiles/{profile_id}")
+    async def delete_managed_profile(target_id: str, profile_id: str) -> dict[str, Any]:
+        node_manager.delete_profile(target_id, profile_id)
+        return {"catalog": registry.catalog(node_manager)}
+
+    @app.post("/node-manager/configs/{target_id}/test")
+    async def test_managed_profile(target_id: str, req: ProfileTestRequest) -> dict[str, Any]:
+        try:
+            result = await node_manager.test_profile(target_id, req.values, profile_id=req.profileId)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {**result, "catalog": registry.catalog(node_manager)}
+
+    @app.post("/human-checkpoints/{checkpoint_id}/resolve")
+    async def resolve_human_checkpoint(checkpoint_id: str, req: HumanCheckpointResolveRequest) -> dict[str, Any]:
+        if not hub.resolve_human_checkpoint(checkpoint_id, action=req.action, user_inputs=req.userInputs):
+            raise HTTPException(status_code=404, detail="人工介入等待点已结束或不存在。")
+        return {"ok": True}
 
     @app.post("/node-packages/export")
     async def export_node_package(package: NodePackage) -> Response:
@@ -215,42 +330,246 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
             raise HTTPException(422, str(exc)) from exc
         return Response(data, media_type="application/zip")
 
-    async def read_node_package(request: Request) -> NodePackage:
+    @app.post("/node-packages/v2/export")
+    async def export_bundle_v2(bundle: NodeBundleV2) -> Response:
+        try:
+            validate_bundle_v2(bundle)
+            candidate_entries = {
+                f"{nd.id}@{bundle.manifest.version}": InstalledCustomNode(bundle, nd)
+                for nd in bundle.nodes
+            }
+            merged = {**registry.packages, **candidate_entries}
+            for nt in candidate_entries:
+                registry.resolve(nt, merged)
+            data = bundle.encode()
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        filename = f"{bundle.manifest.id}@{bundle.manifest.version}.gfn"
+        return Response(
+            data,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @app.get("/node-packages/bundle/{package_id}/export")
+    async def download_installed_bundle(package_id: str) -> Response:
+        try:
+            filename, data = registry.export_installed(package_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return Response(
+            data,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @app.get("/node-packages/v2/{package_id}")
+    async def get_bundle_v2(package_id: str) -> dict[str, Any]:
+        bundle = registry.get_latest_bundle(package_id)
+        if bundle is None:
+            raise HTTPException(404, "找不到此 .gfn v2 自定义节点包。")
+        return bundle.model_dump(mode="json")
+
+    @app.post("/node-packages/v2/install")
+    async def install_bundle_v2(req: BundleV2InstallRequest) -> dict[str, Any]:
+        try:
+            node_types = registry.install(req.bundle, allow_overwrite=req.allowOverwrite)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {
+            "packageId": req.bundle.manifest.id,
+            "version": req.bundle.manifest.version,
+            "nodeTypes": node_types,
+            "catalog": registry.catalog(node_manager),
+        }
+
+    @app.post("/node-packages/v2/test")
+    async def test_bundle_v2(req: BundleV2TestRequest) -> dict[str, Any]:
+        try:
+            validate_bundle_v2(req.bundle)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+        target_def = next(
+            (n for n in req.bundle.nodes if n.id == req.nodeId or n.slug == req.nodeId),
+            None,
+        )
+        if target_def is None:
+            raise HTTPException(404, f"找不到测试节点 {req.nodeId}。")
+
+        entry = InstalledCustomNode(req.bundle, target_def)
+        test_entries = {
+            f"{nd.id}@{req.bundle.manifest.version}": InstalledCustomNode(req.bundle, nd)
+            for nd in req.bundle.nodes
+        }
+        test_packages = {**registry.packages, **test_entries}
+        try:
+            registry.resolve(entry.type, test_packages)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+        synthetic_node = GFlowNode.model_validate({
+            "id": "sandbox_node",
+            "slug": target_def.slug,
+            "type": entry.type,
+            "label": target_def.label,
+            "config": {k: {"$kind": "literal", "value": v} for k, v in req.inputs.items()},
+        })
+
+        t0 = time.perf_counter()
+        logs: list[str] = []
+
+        async def _run_in_session(sess: BrowserSession) -> dict[str, Any]:
+            nonlocal logs
+            if target_def.implementation == "http_template":
+                output = await exec_http_template_node(
+                    synthetic_node,
+                    entry,
+                    sess,
+                    ExecutionScope(),
+                    node_manager=node_manager,
+                    config_override=req.configValues,
+                )
+                return {
+                    "status": "success",
+                    "durationMs": round((time.perf_counter() - t0) * 1000, 1),
+                    "output": output,
+                    "error": None,
+                    "logs": logs,
+                }
+            if target_def.implementation == "python_handler":
+                output, logs = await exec_python_handler_node(
+                    synthetic_node,
+                    entry,
+                    sess,
+                    ExecutionScope(),
+                    node_manager=node_manager,
+                    config_override=req.configValues,
+                )
+                return {
+                    "status": "success",
+                    "durationMs": round((time.perf_counter() - t0) * 1000, 1),
+                    "output": output,
+                    "error": None,
+                    "logs": logs,
+                }
+            workflow = GFlowWorkflow.model_validate({
+                "id": "bundle-v2-sandbox",
+                "nodes": [synthetic_node.model_dump(mode="json")],
+            })
+            runner = ActuatorRunner(
+                artifact_dir=artifact_dir,
+                capture_step_inputs=True,
+                max_iterations_cap=3,
+                preview_limit=5,
+                node_packages=test_packages,
+                node_manager=node_manager,
+            )
+            report = await runner.run(workflow, session=sess)
+            return {
+                "status": "success" if report.status == "completed" else "error",
+                "durationMs": round((time.perf_counter() - t0) * 1000, 1),
+                "output": report.nodeOutputs.get(target_def.slug),
+                "error": report.error,
+                "logs": logs,
+            }
+
+        try:
+            if target_def.requiresPage:
+                async with hub.use(req.sessionId or "sandbox") as sess:
+                    return await _run_in_session(sess)
+            lightweight_sess = BrowserSession(headless=True, artifact_dir=artifact_dir)
+            return await _run_in_session(lightweight_sess)
+        except Exception as exc:
+            return {
+                "status": "error",
+                "durationMs": round((time.perf_counter() - t0) * 1000, 1),
+                "output": None,
+                "error": str(exc),
+                "logs": logs,
+            }
+
+    @app.delete("/node-packages/bundle/{package_id}")
+    async def remove_bundle(package_id: str) -> dict[str, Any]:
+        if not registry.remove_bundle(package_id):
+            raise HTTPException(404, "找不到要卸载的自定义节点包。")
+        return {"deleted": package_id, "catalog": registry.catalog(node_manager)}
+
+    async def read_any_package(request: Request) -> NodePackage | NodeBundleV2:
         data = bytearray()
         async for chunk in request.stream():
             data.extend(chunk)
             if len(data) > MAX_PACKAGE_BYTES:
                 raise HTTPException(413, "节点包超过大小限制。")
         try:
-            return NodePackage.decode(bytes(data))
+            return decode_any_gfn(bytes(data))
         except (ValueError, RecursionError) as exc:
             raise HTTPException(422, str(exc)) from exc
 
     @app.post("/node-packages/inspect")
     async def inspect_node_package(request: Request) -> dict[str, Any]:
-        package = await read_node_package(request)
+        loaded = await read_any_package(request)
         try:
-            validate_package(package)
+            if isinstance(loaded, NodeBundleV2):
+                validate_bundle_v2(loaded)
+                specs = [InstalledCustomNode(loaded, nd).spec(available=False, preferred=True) for nd in loaded.nodes]
+                pkg_schema = loaded.manifest.packageConfigSchema
+                requires_cfg = bool(
+                    (pkg_schema and any(f.required for f in pkg_schema.fields))
+                    or any(nd.configSchema and any(f.required for f in nd.configSchema.fields) for nd in loaded.nodes)
+                )
+                handler_previews = {
+                    nd.slug: nd.pythonHandler.code
+                    for nd in loaded.nodes
+                    if nd.pythonHandler is not None
+                }
+                return {
+                    "formatVersion": 2,
+                    "type": loaded.bundle_key,
+                    "packageId": loaded.manifest.id,
+                    "label": loaded.manifest.name,
+                    "description": loaded.manifest.description,
+                    "version": loaded.manifest.version,
+                    "author": loaded.manifest.author,
+                    "permissions": list(loaded.manifest.permissions),
+                    "requiresConfig": requires_cfg,
+                    "hasPythonHandler": bool(handler_previews),
+                    "handlerPreviews": handler_previews,
+                    "dependencies": list(loaded.manifest.dependencies),
+                    "nodes": specs,
+                }
+            validate_package(loaded)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        return package.spec(available=False, preferred=False)
+        spec = loaded.spec(available=False, preferred=False)
+        return {
+            **spec,
+            "formatVersion": 1,
+            "permissions": [],
+            "hasPythonHandler": False,
+            "requiresConfig": False,
+            "nodes": [spec],
+        }
 
     @app.post("/node-packages")
     async def install_node_package(request: Request) -> dict[str, Any]:
-        package = await read_node_package(request)
+        loaded = await read_any_package(request)
         try:
-            registry.install(package)
+            node_types = registry.install(loaded)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        return {"type": package.type, "catalog": registry.catalog()}
+        key = loaded.bundle_key if isinstance(loaded, NodeBundleV2) else loaded.type
+        return {"type": key, "nodeTypes": node_types, "catalog": registry.catalog(node_manager)}
 
     @app.get("/node-packages/schema")
     async def node_package_schema() -> dict[str, Any]:
         return NodePackage.model_json_schema()
 
     @app.get("/node-packages/{node_type}")
-    async def get_node_package(node_type: str) -> NodePackage:
+    async def get_node_package(node_type: str) -> Any:
         if package := registry.packages.get(node_type):
+            if isinstance(package, InstalledCustomNode):
+                return package.composite_payload()
             return package
         raise HTTPException(404, "找不到此封装节点版本。")
 
@@ -260,7 +579,7 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
             registry.remove(node_type)
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from exc
-        return registry.catalog()
+        return registry.catalog(node_manager)
 
     @app.post("/node-packages/test")
     async def test_node_package(req: PackageTrialRequest) -> dict[str, Any]:
@@ -278,8 +597,10 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
                                              }}],
         })
         async with hub.use(req.sessionId) as sess:
-            runner = ActuatorRunner(artifact_dir=artifact_dir, capture_step_inputs=True, max_iterations_cap=3,
-                                    preview_limit=5, node_packages=packages)
+            runner = ActuatorRunner(
+                artifact_dir=artifact_dir, capture_step_inputs=True, max_iterations_cap=3,
+                preview_limit=5, node_packages=packages, node_manager=node_manager,
+            )
             return (await runner.run(workflow, session=sess)).model_dump()
 
     @app.post("/validate")
@@ -288,7 +609,8 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
         compiled = compile_workflow(wf, set(registry.packages))
         error = None
         try:
-            ActuatorRunner(node_packages=registry.packages)._compile(wf)
+            runner = ActuatorRunner(node_packages=registry.packages, node_manager=node_manager)
+            runner._check_nodes_availability(runner._compile(wf))
         except ValueError as exc:
             error = str(exc)
             compiled.warnings.append(error)
@@ -396,20 +718,23 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
         return res.model_dump()
 
     @app.post("/sessions/{session_id}/pick-element")
-    async def session_pick_element(session_id: str, req: PickElementRequest, sess: BrowserSession = Depends(existing_session)) -> dict[str, Any]:
-        page_version_check(sess, req.pageVersion)
-        await verify_viewport(sess, req.viewport)
-        picked = await sess.pick_element(
-            req.x, req.y, include_attributes=req.includeAttributes, collection=req.collection,
-            relative_to=req.relativeTo, relative_frame_chain=req.frameChain, relative_strategy=req.relativeStrategy,
-            navigation=req.navigation, discover=req.discover is not None,
-        )
-        page_version_check(sess, req.pageVersion)
-        await verify_viewport(sess, req.viewport)
-        if req.discover and (not picked or picked["cssSelector"] != req.discover.selector
-                             or picked["frameChain"] != req.discover.frameChain):
-            raise HTTPException(409, "选中的元素已变化，请重新点选后再查找。")
-        return {"element": picked}
+    async def session_pick_element(session_id: str, req: PickElementRequest) -> dict[str, Any]:
+        async with hub.use_for_preview(session_id, create=False) as sess:
+            if sess is None:
+                raise HTTPException(status_code=409, detail="浏览器现场已回收，请重新打开页面或试跑。")
+            page_version_check(sess, req.pageVersion)
+            await verify_viewport(sess, req.viewport)
+            picked = await sess.pick_element(
+                req.x, req.y, include_attributes=req.includeAttributes, collection=req.collection,
+                relative_to=req.relativeTo, relative_frame_chain=req.frameChain, relative_strategy=req.relativeStrategy,
+                navigation=req.navigation, discover=req.discover is not None,
+            )
+            page_version_check(sess, req.pageVersion)
+            await verify_viewport(sess, req.viewport)
+            if req.discover and (not picked or picked["cssSelector"] != req.discover.selector
+                                 or picked["frameChain"] != req.discover.frameChain):
+                raise HTTPException(409, "选中的元素已变化，请重新点选后再查找。")
+            return {"element": picked}
 
     @app.post("/sessions/{session_id}/picker-preview")
     async def prepare_picker_preview(session_id: str, req: PickerPreviewRequest, sess: BrowserSession = Depends(active_session)) -> dict[str, Any]:
@@ -438,23 +763,26 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
         return result
 
     @app.post("/sessions/{session_id}/preview-navigate")
-    async def preview_navigate(req: PreviewNavigateRequest, sess: BrowserSession = Depends(active_session)) -> dict[str, Any]:
+    async def preview_navigate(session_id: str, req: PreviewNavigateRequest) -> dict[str, Any]:
         target = req.url.strip()
         if not target.startswith(("http://", "https://", "file://")):
             raise HTTPException(422, "请输入完整的网页地址。")
-        await sess.cancel_preview_pointer()
-        page = await sess.ensure_started()
-        try:
-            await page.goto(target, wait_until="commit", timeout=15000)
-        except PlaywrightError as exc:
-            raise HTTPException(422, f"无法打开网页：{str(exc).splitlines()[0]}") from exc
-        return {"url": page.url, "pageVersion": sess.page_version}
+        async with hub.use_for_preview(session_id) as sess:
+            if sess is None:
+                raise HTTPException(409, "浏览器现场已回收，请重新打开页面或试跑。")
+            await sess.cancel_preview_pointer()
+            page = await sess.ensure_started()
+            try:
+                await page.goto(target, wait_until="commit", timeout=15000)
+            except PlaywrightError as exc:
+                raise HTTPException(422, f"无法打开网页：{str(exc).splitlines()[0]}") from exc
+            return {"url": page.url, "pageVersion": sess.page_version}
 
     @app.post("/sessions/{session_id}/preview-action")
     async def preview_action(session_id: str, req: PreviewActionRequest) -> dict[str, Any]:
         if req.action in ("down", "up", "cancel") and not req.gestureId:
             raise HTTPException(422, "鼠标操作缺少手势标识。")
-        async with hub.use(session_id, create=req.action == "home") as sess:
+        async with hub.use_for_preview(session_id, create=req.action == "home") as sess:
             if sess is None:
                 raise HTTPException(409, "浏览器现场已回收，请重新打开页面或试跑。")
             if req.action not in ("up", "cancel"):
@@ -503,6 +831,8 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
             capture_step_inputs=True,
             preview_limit=req.sampleLimit,
             node_packages=registry.packages,
+            node_manager=node_manager,
+            human_checkpoints=hub.human_checkpoints,
         )
         try:
             if req.sampleLimit is not None or req.priorOutputs:
@@ -553,6 +883,9 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
             capture_step_inputs=req.captureStepInputs,
             preview_limit=req.sampleLimit,
             node_packages=registry.packages,
+            node_manager=node_manager,
+            human_checkpoints=hub.human_checkpoints,
+            auto_skip_human_checkpoint=req.autoSkipHumanCheckpoints,
         )
         request_id = req.requestId
         if request_id:
@@ -603,8 +936,11 @@ def create_actuator_app(artifact_dir: str = "artifacts") -> FastAPI:
         async def forward(evt: ActuatorEvent) -> None:
             await hub.broadcast(session_id, evt.model_dump())
 
-        runner = ActuatorRunner(on_event=forward, capture_step_frames=True, capture_step_inputs=True,
-                                artifact_dir=artifact_dir, node_packages=registry.packages)
+        runner = ActuatorRunner(
+            on_event=forward, capture_step_frames=True, capture_step_inputs=True,
+            artifact_dir=artifact_dir, node_packages=registry.packages,
+            node_manager=node_manager, human_checkpoints=hub.human_checkpoints,
+        )
         try:
             trace, recovery = await runner.replay_single_step(req.workflow, req.nodeId, sess, checkpoint)
         except StepReplayError as exc:

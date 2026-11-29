@@ -5,139 +5,59 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertCircle,
+  AlertTriangle,
   Bot,
   BrainCircuit,
   CheckCircle2,
   Compass,
+  HelpCircle,
+  History,
   Loader2,
+  MessageSquarePlus,
   PanelRightClose,
   Send,
   Settings2,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
+  Trash2,
   Wrench,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { patchWorkflow, useWorkflowStore, workspaceSessionId } from "@/store/useWorkflowStore";
-import { listDrafts, saveDraft } from "@/engine/workflowDrafts";
-import { AgentChanges, summarizeAgentChanges, type AgentChangesReport } from "./AgentChanges";
-import { readSse } from "@/engine/sse";
-import type { GFlowWorkflow, GraphPatchOp, RunReceipt, WorkflowOperation, WorkflowOperationResult } from "@/protocol/types";
+import { useWorkflowStore } from "@/store/useWorkflowStore";
+import {
+  useAgentChatStore,
+  type AgentFeedItem,
+  type AgentFeedPart,
+  type AgentThreadSummary,
+  type LLMFormConfig,
+  type NodeSetupPayload,
+  type ToolArgs,
+  type ToolResult,
+  type UserQuestionItem,
+  type UserQuestionPayload,
+} from "@/store/useAgentChatStore";
+import { AgentChanges } from "./AgentChanges";
+import { useNodeCatalog } from "@/engine/nodePackages";
+import { openNodeManager } from "@/store/useNodeManagerStore";
+import { NODE_SPEC_MAP, type WorkflowOperation, type WorkflowOperationResult } from "@/protocol/types";
 
-interface LLMFormConfig {
-  baseUrl: string;
-  apiKey: string;
-  model: string;
-  temperature: number;
-}
+const EMPTY_THREADS: AgentThreadSummary[] = [];
+const EMPTY_FEED: AgentFeedItem[] = [];
 
-interface AgentFeedItem {
-  id: string;
-  role: "user" | "assistant";
-  parts: AgentFeedPart[];
-}
-
-interface ReconSummary {
-  dom?: {
-    title?: string;
-    repeatingCollections?: Array<{ containerSelector: string; itemCount: number }>;
-    paginationControls?: unknown[];
-  };
-  capturedJsonApis?: unknown[];
-}
-
-interface DryRunReport {
-  status: string;
-  stage?: "preflight";
-  durationMs?: number;
-  error?: string | null;
-  datasets?: Record<string, { totalCount: number }>;
-  failedStep?: { slug: string; label: string; iteration?: number | null; hasReplayCheckpoint?: boolean } | null;
-}
-
-interface OutputReviewReport {
-  status: "accepted" | "needs_repair";
-  reason: string;
-  issues: string[];
-  checkedSources: Array<{ source: "dataset" | "node"; name: string; totalCount: number }>;
-}
-
-interface ToolArgs {
-  id?: string;
-  nodeId?: string;
-  selector?: string;
-  reason?: string;
-  name?: string;
-}
-
-interface ToolResult {
-  ok?: boolean;
-  error?: string;
-  stepError?: string | null;
-  inputPreview?: Record<string, unknown> | null;
-  outputSample?: unknown;
-  textPreviews?: Array<{ path: Array<string | number>; originalLength: number; previewLength: number }>;
-  pageRecovery?: "live" | "reopened";
-  replayMode?: "tab_open";
-  target?: { name: string };
-}
-
-type AgentEvent =
-  | { type: "status"; content?: string }
-  | { type: "thinking" | "done" }
-  | { type: "text_delta"; content: string; turnId?: string }
-  | { type: "text_discard"; turnId: string }
-  | { type: "error"; content: string }
-  | { type: "graph_patch"; patches: GraphPatchOp[] }
-  | { type: "workflow_operation"; requestId: string; operation: WorkflowOperation }
-  | { type: "recon_summary"; recon: ReconSummary }
-  | { type: "dry_run_report"; report: DryRunReport; run?: RunReceipt }
-  | { type: "output_review"; report: OutputReviewReport }
-  | { type: "tool_call"; toolName: string; toolArgs: ToolArgs }
-  | { type: "tool_result"; toolName: string; toolResult: ToolResult | null };
-
-type AgentFeedPart =
-  | { type: "changes"; report: AgentChangesReport }
-  | { type: "text"; content: string; turnId?: string }
-  | { type: "error"; content: string }
-  | { type: "tool_call"; toolName: string; toolArgs: ToolArgs; result?: ToolResult | null }
-  | Extract<AgentEvent, { type: "recon_summary" | "dry_run_report" | "output_review" }>;
-
-function applyAgentEvent(parts: AgentFeedPart[], event: AgentEvent): AgentFeedPart[] {
-  switch (event.type) {
-    case "text_delta": {
-      if (!event.content) return parts;
-      const last = parts.at(-1);
-      if (last?.type === "text" && last.turnId === event.turnId) {
-        return [...parts.slice(0, -1), { type: "text", content: last.content + event.content, turnId: event.turnId }];
-      }
-      return [...parts, { type: "text", content: event.content, turnId: event.turnId }];
-    }
-    case "text_discard": {
-      const next = parts.filter((part) => !(part.type === "text" && part.turnId === event.turnId));
-      return next.length === parts.length ? parts : next;
-    }
-    case "tool_call":
-    case "recon_summary":
-    case "output_review":
-      return [...parts, event];
-    case "dry_run_report":
-      return [...parts, { type: event.type, report: event.report }];
-    case "tool_result": {
-      const index = parts.findIndex((part) =>
-        part.type === "tool_call" && part.toolName === event.toolName && part.result === undefined
-      );
-      return index < 0 ? parts : parts.map((part, i) =>
-        i === index && part.type === "tool_call" ? { ...part, result: event.toolResult } : part
-      );
-    }
-    case "error":
-      return [...parts, { type: "error", content: event.content }];
-    default:
-      return parts;
-  }
+function formatThreadTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
 }
 
 const STORAGE_KEY = "geefox_llm_config_v1";
@@ -147,7 +67,6 @@ const QUICK_PROMPTS = [
   "帮我爬取 https://www.baidu.com 上的最新热搜的标题和url",
   "帮我爬取 https://blog.netlab.360.com 的最新的十条文章的详情",
 ];
-const BROWSER_TOOLS = new Set(["actuator_recon_page", "actuator_interact_and_recon", "actuator_test_locator"]);
 const TOOL_LABELS: Record<string, string> = {
   actuator_recon_page: "勘探页面",
   actuator_interact_and_recon: "操作并检查页面",
@@ -166,6 +85,8 @@ const TOOL_LABELS: Record<string, string> = {
   actuator_inspect_step: "检查步骤",
   actuator_replay_step: "单步复验",
   actuator_review_output: "验收采集结果",
+  agent_request_node_setup: "检查节点配置",
+  agent_ask_user: "确认方案选项",
 };
 
 function AgentThinking() {
@@ -187,8 +108,210 @@ function AgentReport({ icon: Icon, heading, note, status, children }: {
   </section>;
 }
 
-function AgentFeedEntry({ part, streaming, activeText, markdown }: {
+function NodeSetupCard({
+  payload,
+  disabled,
+  previouslyAnswered = false,
+  onContinue,
+}: {
+  payload: NodeSetupPayload;
+  disabled: boolean;
+  previouslyAnswered?: boolean;
+  onContinue: (reply: string) => void;
+}) {
+  useNodeCatalog();
+  const [continued, setContinued] = useState(previouslyAnswered);
+  useEffect(() => {
+    if (previouslyAnswered) setContinued(true);
+  }, [previouslyAnswered]);
+  const items = payload.nodes ?? [];
+  const allReady = items.length > 0 && items.every((item) => NODE_SPEC_MAP[item.nodeType]?.availability?.usable ?? item.usable);
+
+  return (
+    <section className="agent-setup-card" aria-label="所需节点配置引导">
+      <header className="agent-setup-head">
+        <AlertTriangle size={15} aria-hidden="true" />
+        <div>
+          <h3>需要先配置并启用节点</h3>
+          {payload.summary && <p>{payload.summary}</p>}
+        </div>
+      </header>
+      <div className="agent-setup-list">
+        {items.map((item) => {
+          const live = NODE_SPEC_MAP[item.nodeType]?.availability;
+          const status = live?.status ?? item.status;
+          const usable = live ? live.usable : item.usable;
+          const reason = live?.reason || item.reason;
+          const statusText = usable
+            ? "已就绪"
+            : status === "needs_config"
+              ? "待配置"
+              : status === "config_invalid"
+                ? "配置异常"
+                : status === "disabled"
+                  ? "已停用"
+                  : "不可用";
+          return (
+            <div key={item.nodeType} className="agent-setup-row" data-usable={usable ? "true" : "false"}>
+              <div className="agent-setup-row-info">
+                <div className="agent-setup-row-title">
+                  <strong>{item.label || item.nodeType}</strong>
+                  <code>{item.nodeType}</code>
+                  <span className="nm-status-pill" data-status={usable ? "available" : status}>{statusText}</span>
+                </div>
+                {reason && <p>{reason}</p>}
+              </div>
+              <StudioButton
+                type="button"
+                className="studio-button"
+                onClick={() => openNodeManager({
+                  packageId: item.packageId,
+                  nodeType: item.nodeType,
+                  openConfig: true,
+                  guideMessage: reason || payload.summary,
+                  workflowContext: useWorkflowStore.getState().workflow,
+                })}
+              >
+                <SlidersHorizontal size={13} /><span>去配置</span>
+              </StudioButton>
+            </div>
+          );
+        })}
+      </div>
+      <div className="agent-setup-actions">
+        <StudioButton
+          type="button"
+          className={`studio-button ${allReady ? "primary-button" : ""}`}
+          disabled={disabled || continued}
+          onClick={() => {
+            setContinued(true);
+            onContinue("我已在节点管理器完成所需节点的配置并启用，请继续为我编排流程。");
+          }}
+        >
+          <CheckCircle2 size={14} /><span>{continued ? "已通知 Agent 继续" : allReady ? "配置已就绪，继续编排" : "我已配置完成，继续编排"}</span>
+        </StudioButton>
+      </div>
+    </section>
+  );
+}
+
+function AgentQuestionCard({
+  payload,
+  disabled,
+  previouslyAnswered = false,
+  onSubmit,
+}: {
+  payload: UserQuestionPayload;
+  disabled: boolean;
+  previouslyAnswered?: boolean;
+  onSubmit: (reply: string) => void;
+}) {
+  const [selections, setSelections] = useState<Record<string, string[]>>({});
+  const [customInputs, setCustomInputs] = useState<Record<string, string>>({});
+  const [submitted, setSubmitted] = useState(previouslyAnswered);
+  useEffect(() => {
+    if (previouslyAnswered) setSubmitted(true);
+  }, [previouslyAnswered]);
+  const questions = payload.questions ?? [];
+  const canSubmit = questions.length > 0 && questions.every((q) =>
+    (selections[q.id]?.length ?? 0) > 0 || Boolean(customInputs[q.id]?.trim()),
+  );
+
+  const toggleOption = (q: UserQuestionItem, optValue: string) => {
+    if (submitted || disabled) return;
+    setSelections((prev) => {
+      const cur = prev[q.id] ?? [];
+      if (!q.multiSelect) return { ...prev, [q.id]: [optValue] };
+      return {
+        ...prev,
+        [q.id]: cur.includes(optValue) ? cur.filter((v) => v !== optValue) : [...cur, optValue],
+      };
+    });
+  };
+
+  const handleSubmit = () => {
+    if (!canSubmit || submitted || disabled) return;
+    const lines = questions.map((q) => {
+      const chosen = (selections[q.id] ?? []).map((val) => q.options.find((o) => o.value === val)?.label ?? val);
+      const custom = customInputs[q.id]?.trim();
+      if (custom) chosen.push(custom);
+      return `- ${q.question}：${chosen.join("、")}`;
+    });
+    setSubmitted(true);
+    onSubmit(`我的选择如下：\n${lines.join("\n")}\n请按以上选择继续为我编排流程。`);
+  };
+
+  return (
+    <section className="agent-question-card" aria-label={payload.title || "方案选项确认"}>
+      <header className="agent-question-head">
+        <HelpCircle size={15} aria-hidden="true" />
+        <div>
+          <h3>{payload.title || "请确认实现方案"}</h3>
+          {payload.description && <p>{payload.description}</p>}
+        </div>
+      </header>
+      <div className="agent-question-list">
+        {questions.map((q) => {
+          const picked = selections[q.id] ?? [];
+          return (
+            <div key={q.id} className="agent-question-block">
+              <div className="agent-question-title">
+                <span>{q.question}</span>
+                {q.multiSelect && <small>可多选</small>}
+              </div>
+              <div className="agent-question-options">
+                {q.options.map((opt) => {
+                  const selected = picked.includes(opt.value);
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={disabled || submitted}
+                      data-selected={selected ? "true" : undefined}
+                      className="agent-question-option"
+                      onClick={() => toggleOption(q, opt.value)}
+                    >
+                      <div className="agent-question-option-top">
+                        <strong>{opt.label}</strong>
+                        {opt.recommended && <span className="agent-question-rec">推荐</span>}
+                      </div>
+                      {opt.description && <p>{opt.description}</p>}
+                    </button>
+                  );
+                })}
+              </div>
+              {q.allowCustom !== false && (
+                <div className="agent-question-custom">
+                  <Input
+                    size="small"
+                    disabled={disabled || submitted}
+                    value={customInputs[q.id] ?? ""}
+                    onChange={(val) => setCustomInputs((prev) => ({ ...prev, [q.id]: val }))}
+                    placeholder="或输入自定义要求（可选）"
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className="agent-question-footer">
+        <StudioButton
+          type="button"
+          className="studio-button primary-button"
+          disabled={disabled || submitted || !canSubmit}
+          onClick={handleSubmit}
+        >
+          <Send size={13} /><span>{submitted ? "已提交选择" : "提交选择并继续"}</span>
+        </StudioButton>
+      </div>
+    </section>
+  );
+}
+
+function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisabled, previouslyAnswered, onSendReply }: {
   part: AgentFeedPart; streaming: boolean; activeText?: boolean; markdown: boolean;
+  interactionDisabled: boolean; previouslyAnswered?: boolean; onSendReply: (text: string) => void;
 }) {
   switch (part.type) {
     case "changes":
@@ -320,6 +443,24 @@ function AgentFeedEntry({ part, streaming, activeText, markdown }: {
         </AgentReport>
       );
     }
+    case "node_setup_required":
+      return (
+        <NodeSetupCard
+          payload={part.payload}
+          disabled={interactionDisabled}
+          previouslyAnswered={previouslyAnswered}
+          onContinue={onSendReply}
+        />
+      );
+    case "user_question":
+      return (
+        <AgentQuestionCard
+          payload={part.payload}
+          disabled={interactionDisabled}
+          previouslyAnswered={previouslyAnswered}
+          onSubmit={onSendReply}
+        />
+      );
   }
 }
 
@@ -327,9 +468,25 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
   onCollapse: () => void; onFailure: (failed: boolean) => void;
   onWorkflowOperation: (operation: WorkflowOperation) => WorkflowOperationResult;
 }) {
+  const workflowId = useWorkflowStore((s) => s.workflow.id);
   const isRunning = useWorkflowStore((s) => s.isRunning);
   const streaming = useWorkflowStore((s) => s.agentStreaming);
   const agentOnline = useWorkflowStore((s) => s.agentOnline);
+  const ensureWorkflowLoaded = useAgentChatStore((s) => s.ensureWorkflowLoaded);
+  const threads = useAgentChatStore((s) => s.threadsByWorkflow[workflowId] ?? EMPTY_THREADS);
+  const activeThreadId = useAgentChatStore((s) => s.activeThreadIdByWorkflow[workflowId] ?? null);
+  const activeRecord = useAgentChatStore((s) => (activeThreadId ? s.threadCache[`${workflowId}::${activeThreadId}`] : undefined));
+  const feed = activeRecord?.messages ?? EMPTY_FEED;
+  const input = useAgentChatStore((s) => s.draftInputByWorkflow[workflowId] ?? "");
+  const streamingWorkflowId = useAgentChatStore((s) => s.streamingWorkflowId);
+  const streamingThreadId = useAgentChatStore((s) => s.streamingThreadId);
+  const thinkingState = useAgentChatStore((s) => s.thinking);
+  const loadingThreads = useAgentChatStore((s) => s.loadingWorkflowId === workflowId);
+  const isThisThreadStreaming = Boolean(streaming && streamingWorkflowId === workflowId && activeThreadId === streamingThreadId);
+  const thinking = isThisThreadStreaming && thinkingState;
+  const setInput = (value: string) => useAgentChatStore.getState().setDraftInput(workflowId, value);
+
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsDraft, setSettingsDraft] = useState<LLMFormConfig | null>(null);
   const [settingsError, setSettingsError] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
@@ -349,16 +506,15 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
     };
   });
 
-  const [input, setInput] = useState("");
-  const [feed, setFeed] = useState<AgentFeedItem[]>([]);
-  const [thinking, setThinking] = useState(false);
-  const failed = !streaming && Boolean(feed.at(-1)?.parts.some((part) => part.type === "error"));
+  const failed = !isThisThreadStreaming && Boolean(feed.at(-1)?.parts.some((part) => part.type === "error"));
   useEffect(() => onFailure(failed), [failed, onFailure]);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const requestRef = useRef<AbortController | null>(null);
 
-  useEffect(() => () => requestRef.current?.abort(), []);
+  useEffect(() => {
+    setHistoryOpen(false);
+    void ensureWorkflowLoaded(workflowId);
+  }, [workflowId, ensureWorkflowLoaded]);
 
   useEffect(() => {
     if (!agentOnline) return;
@@ -385,7 +541,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [feed, streaming, thinking]);
+  }, [feed, isThisThreadStreaming, thinking, activeThreadId]);
 
   const saveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -417,277 +573,15 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
   };
 
   const sendPrompt = async (promptText?: string) => {
-    const content = (promptText ?? input).trim();
-    const state = useWorkflowStore.getState();
-    if (!content || state.agentStreaming || state.isRunning) return;
-    const controller = new AbortController();
-    requestRef.current = controller;
-    state.setAgentStreaming(true);
-    setThinking(true);
-    setInput("");
-
-    const userItem: AgentFeedItem = {
-      id: `u_${Date.now()}`,
-      role: "user",
-      parts: [{ type: "text", content }],
-    };
-    const asstId = `a_${Date.now()}`;
-    const asstItem: AgentFeedItem = {
-      id: asstId,
-      role: "assistant",
-      parts: [],
-    };
-
-    setFeed((prev) => [...prev, userItem, asstItem]);
-    const historyMessages = [
-      ...feed.flatMap((item) => {
-        if (item.parts.some((part) => part.type === "error")) return [];
-        const text = item.parts.flatMap((part) => part.type === "text" ? [part.content] : []).join("\n\n");
-        return text ? [{ role: item.role, content: text }] : [];
-      }),
-      { role: "user", content },
-    ];
-
-    const receiveEvent = (event: AgentEvent) => {
-      if (event.type === "status") {
-        setThinking(event.content === "thinking");
-        return;
-      }
-      if (event.type === "thinking") return;
-      if (event.type === "tool_result" || event.type === "text_discard") setThinking(true);
-      if (event.type === "tool_call" || event.type === "done" || event.type === "error"
-        || (event.type === "text_delta" && event.content.trim())) setThinking(false);
-      setFeed((items) => {
-        const item = items.at(-1);
-        if (item?.id !== asstId) return items;
-        const parts = applyAgentEvent(item.parts, event);
-        return parts === item.parts ? items : [...items.slice(0, -1), { ...item, parts }];
-      });
-    };
-    const reducedMotion = typeof window !== "undefined"
-      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    let pendingChars: string[] = [];
-    let pendingTurnId: string | undefined;
-    let frameHandle: { kind: "raf" | "timer"; id: number } | null = null;
-    let lastTick = 0;
-    let charBudget = 0;
-    let drainWaiters: Array<() => void> = [];
-    const resolveDrainWaiters = () => {
-      const waiters = drainWaiters;
-      drainWaiters = [];
-      for (const resolve of waiters) resolve();
-    };
-    const cancelPendingFrame = () => {
-      if (frameHandle === null) return;
-      if (frameHandle.kind === "raf") window.cancelAnimationFrame(frameHandle.id);
-      else window.clearTimeout(frameHandle.id);
-      frameHandle = null;
-    };
-    const dropPendingText = (turnId?: string) => {
-      if (turnId === undefined || pendingTurnId === turnId) {
-        cancelPendingFrame();
-        pendingChars = [];
-        pendingTurnId = undefined;
-        lastTick = 0;
-        charBudget = 0;
-        resolveDrainWaiters();
-      }
-    };
-    const schedulePendingStep = () => {
-      if (frameHandle !== null || !pendingChars.length || controller.signal.aborted) return;
-      if (typeof document !== "undefined" && document.hidden) {
-        frameHandle = { kind: "timer", id: window.setTimeout(stepPendingText, 16) };
-      } else {
-        frameHandle = { kind: "raf", id: window.requestAnimationFrame(stepPendingText) };
-      }
-    };
-    const stepPendingText = () => {
-      frameHandle = null;
-      if (!pendingChars.length || controller.signal.aborted) {
-        lastTick = 0;
-        charBudget = 0;
-        resolveDrainWaiters();
-        return;
-      }
-      const now = performance.now();
-      if (lastTick === 0) {
-        lastTick = now;
-        charBudget = Math.max(charBudget, 1);
-      } else {
-        const dtSec = Math.min(0.05, Math.max(0.004, (now - lastTick) / 1000));
-        lastTick = now;
-        const charsPerSec = Math.min(420, Math.max(90, pendingChars.length * 0.65));
-        charBudget += dtSec * charsPerSec;
-      }
-      const take = Math.min(pendingChars.length, Math.floor(charBudget));
-      if (take >= 1) {
-        const chunk = pendingChars.splice(0, take).join("");
-        charBudget -= take;
-        const turnId = pendingTurnId;
-        if (!pendingChars.length) {
-          pendingTurnId = undefined;
-          lastTick = 0;
-          charBudget = 0;
-        }
-        receiveEvent({ type: "text_delta", content: chunk, turnId });
-      }
-      if (pendingChars.length > 0) schedulePendingStep();
-      else resolveDrainWaiters();
-    };
-    const drainPendingText = (): Promise<void> => {
-      if (!pendingChars.length || controller.signal.aborted) return Promise.resolve();
-      schedulePendingStep();
-      return new Promise((resolve) => {
-        drainWaiters.push(resolve);
-      });
-    };
-    let hasCheckpoint = false;
-    const reasons = new Map<string, string>();
-    let pendingReason: string | undefined;
-    let pendingNodeId: string | undefined;
-    let dryRunWorkflow: GFlowWorkflow | undefined;
-    let baseline = state.workflow;
-    let agentWorkflow = baseline;
-    const currentAgentWorkflow = () => {
-      const active = useWorkflowStore.getState().workflow;
-      return active.id === agentWorkflow.id ? active : agentWorkflow;
-    };
-    const reportChanges = (workflow: GFlowWorkflow) => {
-      if (!hasCheckpoint || workflow.id !== baseline.id) return;
-      const report = summarizeAgentChanges(baseline, workflow, reasons);
-      setFeed((items) => {
-        const item = items.at(-1);
-        return item?.id === asstId ? [...items.slice(0, -1), { ...item, parts: [...item.parts, { type: "changes", report }] }] : items;
-      });
-    };
-
-    const onAbort = () => { dropPendingText(); };
-    controller.signal.addEventListener("abort", onAbort, { once: true });
-    try {
-      const resp = await fetch("/api/agent/chat/stream", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          messages: historyMessages,
-          workflow: state.workflow,
-          workflowManagement: true,
-          sessionId: state.sessionId,
-          workspaceSessionId,
-          llmConfig: llmCfg.apiKey ? llmCfg : undefined,
-        }),
-      });
-
-      if (!resp.ok || !resp.body) {
-        throw new Error(`Agent HTTP ${resp.status} — 请确认 geefox-agent (:8766) 已启动`);
-      }
-
-      let receivedTerminal = false;
-      for await (const { data } of readSse(resp.body)) {
-        const evt = data as AgentEvent;
-        if (evt.type === "text_delta") {
-          if (!evt.content) continue;
-          if (reducedMotion) {
-            receiveEvent(evt);
-          } else {
-            if (pendingChars.length > 0 && pendingTurnId !== evt.turnId) {
-              await drainPendingText();
-              controller.signal.throwIfAborted();
-            }
-            pendingTurnId = evt.turnId;
-            pendingChars.push(...Array.from(evt.content));
-            schedulePendingStep();
-          }
-          continue;
-        }
-        if (evt.type === "text_discard") {
-          dropPendingText(evt.turnId);
-          receiveEvent(evt);
-          continue;
-        }
-        if (evt.type !== "thinking" && pendingChars.length > 0) {
-          await drainPendingText();
-          controller.signal.throwIfAborted();
-        }
-        if (evt.type === "workflow_operation") {
-          controller.signal.throwIfAborted();
-          const previous = currentAgentWorkflow();
-          const result = onWorkflowOperation(evt.operation);
-          if (result.ok) {
-            const active = result.workflow;
-            if (active && active.id !== previous.id) {
-              if (evt.operation.action !== "delete") reportChanges(previous);
-              agentWorkflow = baseline = active;
-              state.setAgentStreaming(true, active.id);
-              hasCheckpoint = false;
-              reasons.clear();
-              dryRunWorkflow = undefined;
-            } else if (!hasCheckpoint) {
-              baseline = currentAgentWorkflow();
-            }
-          }
-          const ack = await fetch(`/api/agent/workflow-operations/${encodeURIComponent(evt.requestId)}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(result),
-            signal: controller.signal,
-          });
-          if (!ack.ok) throw new Error("Agent 未收到流程操作结果，已停止后续编排。");
-          continue;
-        }
-        if (evt.type === "tool_call") {
-          pendingReason = evt.toolArgs?.reason;
-          pendingNodeId = evt.toolArgs?.id ?? evt.toolArgs?.nodeId;
-          if (BROWSER_TOOLS.has(evt.toolName) && useWorkflowStore.getState().workflow.id === agentWorkflow.id) state.followBrowser();
-          if (evt.toolName === "actuator_dry_run_workflow") dryRunWorkflow = currentAgentWorkflow();
-        }
-        if (evt.type === "dry_run_report" && evt.run) state.applyRunResult(evt.run, dryRunWorkflow, true);
-        if (evt.type === "graph_patch" && Array.isArray(evt.patches) && evt.patches.length) {
-          for (const patch of evt.patches) {
-            const nodeId = patch.node?.id ?? patch.nodeId;
-            if (nodeId && pendingReason && ["add_node", "update_node", "remove_node"].includes(patch.op)) reasons.set(nodeId, pendingReason);
-          }
-          const checkpoint = !hasCheckpoint && evt.patches.some((patch) => patch.op !== "pin_sample_output");
-          const added = evt.patches.filter((patch) => patch.op === "add_node").at(-1);
-          const updated = evt.patches.filter((patch) => patch.op === "update_node");
-          const focusId = (added ?? updated.find((patch) => patch.node?.id === pendingNodeId || patch.node?.slug === pendingNodeId)
-            ?? updated[0])?.node?.id;
-          const active = useWorkflowStore.getState().workflow;
-          if (active.id === agentWorkflow.id) {
-            state.applyGraphPatches(evt.patches, { checkpoint, focusId });
-            agentWorkflow = useWorkflowStore.getState().workflow;
-          } else {
-            const saved = listDrafts().find(({ workflow }) => workflow.id === agentWorkflow.id)?.workflow ?? agentWorkflow;
-            agentWorkflow = patchWorkflow(saved, evt.patches).workflow;
-            if (agentWorkflow !== saved) saveDraft(agentWorkflow, false);
-          }
-          if (checkpoint) hasCheckpoint = true;
-        }
-        if (evt.type === "done" || evt.type === "error") receivedTerminal = true;
-        receiveEvent(evt);
-        if (receivedTerminal) break;
-      }
-      if (!receivedTerminal) throw new Error("Agent 连接提前结束，已收到的画布改动仍可撤销。");
-    } catch (error) {
-      if (controller.signal.aborted) {
-        dropPendingText();
-      } else if (pendingChars.length > 0) {
-        const remaining = pendingChars.join("");
-        const turnId = pendingTurnId;
-        dropPendingText();
-        receiveEvent({ type: "text_delta", content: remaining, turnId });
-      }
-      const message = controller.signal.aborted ? "已停止生成。"
-        : error instanceof Error ? error.message : "Agent 请求失败";
-      receiveEvent({ type: "error", content: message });
-    } finally {
-      controller.signal.removeEventListener("abort", onAbort);
-      dropPendingText();
-      reportChanges(currentAgentWorkflow());
-      requestRef.current = null;
-      setThinking(false);
-      state.setAgentStreaming(false);
-    }
+    await useAgentChatStore.getState().sendPrompt({
+      promptText,
+      workflow: useWorkflowStore.getState().workflow,
+      llmCfg,
+      onWorkflowOperation: async (evt) => {
+        const result = onWorkflowOperation(evt.operation);
+        return result;
+      },
+    });
   };
 
   const keyReady = Boolean(llmCfg.apiKey.trim()) || hasServerKey;
@@ -705,20 +599,106 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
             </div>
           </div>
         </div>
-        <StudioButton
-          type="button"
-          onClick={() => {
-            setSettingsError("");
-            setSettingsDraft({ ...llmCfg });
-          }}
-          className={`studio-icon-button ${keyReady ? "" : "text-amber-300"}`}
-          aria-label="模型设置" title="模型设置"
-        >
-          <Settings2 size={17} />
-        </StudioButton>
-        <StudioButton className="studio-icon-button" aria-label="收起 GeeFox Agent" title="收起 GeeFox Agent"
-          aria-controls="workflow-agent" aria-expanded={true} onClick={onCollapse}><PanelRightClose size={17} /></StudioButton>
+        <div className="flex items-center gap-1 shrink-0">
+          <StudioButton
+            type="button"
+            className="studio-icon-button"
+            aria-label="新建对话"
+            title="新建对话"
+            disabled={streaming || isRunning}
+            onClick={() => {
+              useAgentChatStore.getState().startNewThread(workflowId);
+              setHistoryOpen(false);
+            }}
+          >
+            <MessageSquarePlus size={16} />
+          </StudioButton>
+          <StudioButton
+            type="button"
+            className="studio-icon-button copilot-history-btn"
+            aria-label="历史对话"
+            aria-expanded={historyOpen}
+            title={`当前流程历史对话 (${threads.length})`}
+            data-active={historyOpen ? "true" : undefined}
+            onClick={() => setHistoryOpen((open) => !open)}
+          >
+            <History size={16} />
+            {threads.length > 0 && <span className="copilot-history-badge">{threads.length}</span>}
+          </StudioButton>
+          <StudioButton
+            type="button"
+            onClick={() => {
+              setSettingsError("");
+              setSettingsDraft({ ...llmCfg });
+            }}
+            className={`studio-icon-button ${keyReady ? "" : "text-amber-300"}`}
+            aria-label="模型设置" title="模型设置"
+          >
+            <Settings2 size={17} />
+          </StudioButton>
+          <StudioButton className="studio-icon-button" aria-label="收起 GeeFox Agent" title="收起 GeeFox Agent"
+            aria-controls="workflow-agent" aria-expanded={true} onClick={onCollapse}><PanelRightClose size={17} /></StudioButton>
+        </div>
       </div>
+
+      {historyOpen && (
+        <section className="copilot-history-panel" aria-label="当前流程历史对话">
+          <div className="copilot-history-head">
+            <span>当前流程历史对话（{threads.length}）</span>
+            <StudioButton
+              type="button"
+              className="studio-icon-button"
+              aria-label="关闭历史对话"
+              onClick={() => setHistoryOpen(false)}
+            >
+              <X size={14} />
+            </StudioButton>
+          </div>
+          {!threads.length ? (
+            <div className="copilot-history-empty">
+              {loadingThreads ? "正在加载历史对话…" : "当前流程暂无历史对话，发送需求后会自动保存。"}
+            </div>
+          ) : (
+            <div className="copilot-history-list">
+              {threads.map((thread) => {
+                const selected = thread.id === activeThreadId;
+                return (
+                  <div
+                    key={thread.id}
+                    className="copilot-history-row"
+                    data-active={selected ? "true" : undefined}
+                  >
+                    <button
+                      type="button"
+                      className="copilot-history-pick"
+                      onClick={() => {
+                        void useAgentChatStore.getState().selectThread(workflowId, thread.id);
+                        setHistoryOpen(false);
+                      }}
+                    >
+                      <strong className="copilot-history-title">{thread.title || "新对话"}</strong>
+                      {thread.preview && <span className="copilot-history-preview">{thread.preview}</span>}
+                      <span className="copilot-history-meta">
+                        {Math.max(1, Math.ceil(thread.messageCount / 2))} 轮 · {formatThreadTime(thread.updatedAt)}
+                      </span>
+                    </button>
+                    <StudioButton
+                      type="button"
+                      className="studio-icon-button copilot-history-delete"
+                      aria-label={`删除对话 ${thread.title}`}
+                      title="删除这条对话"
+                      disabled={streaming && streamingWorkflowId === workflowId && streamingThreadId === thread.id}
+                      onClick={() => void useAgentChatStore.getState().deleteThread(workflowId, thread.id)}
+                    >
+                      <Trash2 size={13} />
+                    </StudioButton>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Chat & Recon Stream */}
       <div ref={scrollRef} className="copilot-feed">
@@ -729,15 +709,19 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
         </section>}
         {feed.map((msg) => (
             <div
-              key={msg.id}
+              key={`${activeThreadId ?? "new"}-${msg.id}`}
               className="copilot-message" data-role={msg.role}
             >
               {msg.parts.map((part, index) => (
-                <AgentFeedEntry key={index} part={part} streaming={streaming && msg === feed.at(-1)}
-                  activeText={streaming && msg === feed.at(-1) && index === msg.parts.length - 1 && !thinking}
-                  markdown={msg.role === "assistant"} />
+                <AgentFeedEntry key={`${activeThreadId ?? "new"}-${msg.id}-${index}`} part={part}
+                  streaming={isThisThreadStreaming && msg === feed.at(-1)}
+                  activeText={isThisThreadStreaming && msg === feed.at(-1) && index === msg.parts.length - 1 && !thinking}
+                  markdown={msg.role === "assistant"}
+                  interactionDisabled={streaming || isRunning || msg !== feed.at(-1)}
+                  previouslyAnswered={msg !== feed.at(-1)}
+                  onSendReply={(text) => void sendPrompt(text)} />
               ))}
-              {msg.role === "assistant" && msg === feed.at(-1) && streaming && thinking && <AgentThinking />}
+              {msg.role === "assistant" && msg === feed.at(-1) && isThisThreadStreaming && thinking && <AgentThinking />}
             </div>
         ))}
 
@@ -746,7 +730,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
       {!feed.length && <div className="copilot-examples">
         <p>快速试一试</p>
         {QUICK_PROMPTS.map((prompt) => (
-          <StudioButton key={prompt} className="copilot-example" disabled={isRunning} onClick={() => sendPrompt(prompt)}>
+          <StudioButton key={prompt} className="copilot-example" disabled={streaming || isRunning} onClick={() => sendPrompt(prompt)}>
             <Sparkles size={14} aria-hidden="true" /><span>{prompt}</span>
           </StudioButton>
         ))}
@@ -775,14 +759,14 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
         />
         <div className="copilot-send-row">
           {streaming ? (
-            <StudioButton type="button" onClick={() => requestRef.current?.abort()}
+            <StudioButton type="button" onClick={() => useAgentChatStore.getState().abortStream()}
               className="studio-button">
-              停止生成
+              {isThisThreadStreaming ? "停止生成" : "停止当前任务"}
             </StudioButton>
           ) : (
           <StudioButton
             type="submit"
-            disabled={isRunning || !input.trim()}
+            disabled={streaming || isRunning || !input.trim()}
             className="studio-button primary-button"
             title="Enter 发送 · Shift+Enter 换行"
           >

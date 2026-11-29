@@ -1,0 +1,1567 @@
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Input, InputNumber, Modal, Switch } from "@arco-design/web-react";
+import {
+  AlertCircle,
+  Blocks,
+  BrainCircuit,
+  Check,
+  CheckCircle2,
+  Code2,
+  DatabaseZap,
+  Download,
+  Eye,
+  EyeOff,
+  Globe,
+  HardDrive,
+  Loader2,
+  Package,
+  PackagePlus,
+  PanelRight,
+  Pencil,
+  Plus,
+  Search,
+  Send,
+  Settings2,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+  Wrench,
+  X,
+  XCircle,
+} from "lucide-react";
+import { Disclosure } from "@/components/ui/Disclosure";
+import { StudioButton } from "@/components/ui/StudioButton";
+import { StudioSelect as Select } from "@/components/ui/StudioSelect";
+import { getNodeIcon } from "@/components/nodeVisuals";
+import { CustomNodeWizardModal } from "@/components/nodes/CustomNodeWizardModal";
+import {
+  deleteConfigProfile,
+  downloadInstalledPackageGfn,
+  fetchCustomBundleV2,
+  fetchNodeManagerPackages,
+  inspectNodePackage,
+  installNodePackage,
+  removeCustomBundle,
+  removeNodePackage,
+  saveConfigProfile,
+  setNodeEnabled,
+  setPackageEnabled,
+  testConfigProfile,
+  useNodeCatalog,
+} from "@/engine/nodePackages";
+import {
+  NODE_SPEC_MAP,
+  type ConfigFieldSpec,
+  type ConfigProfileDetail,
+  type ConfigSchemaSpec,
+  type GFlowWorkflow,
+  type NodeBundleV2,
+  type NodePackageMeta,
+  type NodeSpec,
+  type PackageInspectResult,
+} from "@/protocol/types";
+import { useNodeManagerStore, type NodeManagerFilter } from "@/store/useNodeManagerStore";
+
+const PACKAGE_ICONS: Record<string, typeof Blocks> = {
+  Blocks,
+  Send,
+  DatabaseZap,
+  BrainCircuit,
+  HardDrive,
+  Code2,
+  Package,
+};
+
+function statusLabel(status: string) {
+  switch (status) {
+    case "available": return "可用";
+    case "partial": return "部分待配置";
+    case "needs_config": return "待配置";
+    case "config_invalid": return "配置异常";
+    case "disabled": return "已停用";
+    case "missing_dependency": return "缺少依赖";
+    default: return status;
+  }
+}
+
+function sourceLabel(source: NodePackageMeta["source"]) {
+  switch (source) {
+    case "builtin": return "GeeFox 基础包";
+    case "builtin_extension": return "官方扩展包";
+    case "local_custom": return "本地自定义 (.gfn)";
+    case "registry": return "节点社区";
+  }
+}
+
+function isFieldVisible(field: ConfigFieldSpec, values: Record<string, any>) {
+  if (!field.showWhen) return true;
+  return Object.entries(field.showWhen).every(([k, allowed]) =>
+    allowed.map(String).includes(String(values[k] ?? "")),
+  );
+}
+
+function defaultFormValues(schema: ConfigSchemaSpec) {
+  const out: Record<string, any> = {};
+  for (const field of schema.fields) {
+    if (field.default !== undefined) out[field.key] = JSON.parse(JSON.stringify(field.default));
+    else if (field.kind === "boolean") out[field.key] = false;
+    else if (field.kind === "kv") out[field.key] = [];
+    else out[field.key] = "";
+  }
+  return out;
+}
+
+function KvConfigEditor({
+  value,
+  onChange,
+}: {
+  value: Array<{ key: string; value: string }>;
+  onChange: (next: Array<{ key: string; value: string }>) => void;
+}) {
+  const rows = Array.isArray(value) ? value : [];
+  return (
+    <div className="nm-kv-list">
+      {rows.map((row, idx) => (
+        <div key={idx} className="nm-kv-row">
+          <Input
+            size="small"
+            value={row.key ?? ""}
+            placeholder="Header / 参数名"
+            onChange={(val) => onChange(rows.map((r, i) => (i === idx ? { ...r, key: val } : r)))}
+          />
+          <Input
+            size="small"
+            value={row.value ?? ""}
+            placeholder="参数值"
+            onChange={(val) => onChange(rows.map((r, i) => (i === idx ? { ...r, value: val } : r)))}
+          />
+          <StudioButton
+            type="button"
+            className="studio-icon-button"
+            aria-label="删除行"
+            onClick={() => onChange(rows.filter((_, i) => i !== idx))}
+          >
+            <Trash2 size={13} />
+          </StudioButton>
+        </div>
+      ))}
+      <StudioButton
+        type="button"
+        className="studio-button nm-kv-add"
+        onClick={() => onChange([...rows, { key: "", value: "" }])}
+      >
+        <Plus size={12} /><span>添加键值对</span>
+      </StudioButton>
+    </div>
+  );
+}
+
+export function NodeManagerModal({
+  workflowContext,
+  actuatorOnline = true,
+}: {
+  workflowContext?: GFlowWorkflow | null;
+  actuatorOnline?: boolean;
+}) {
+  const open = useNodeManagerStore((s) => s.open);
+  const viewMode = useNodeManagerStore((s) => s.viewMode);
+  const filter = useNodeManagerStore((s) => s.filter);
+  const selectedPackageId = useNodeManagerStore((s) => s.selectedPackageId);
+  const selectedNodeType = useNodeManagerStore((s) => s.selectedNodeType);
+  const drawerOpen = useNodeManagerStore((s) => s.drawerOpen);
+  const drawerTab = useNodeManagerStore((s) => s.drawerTab);
+  const guideMessage = useNodeManagerStore((s) => s.guideMessage);
+  const storedWorkflow = useNodeManagerStore((s) => s.workflowContext);
+
+  const closeNodeManager = useNodeManagerStore((s) => s.closeNodeManager);
+  const setViewMode = useNodeManagerStore((s) => s.setViewMode);
+  const setFilter = useNodeManagerStore((s) => s.setFilter);
+  const selectPackage = useNodeManagerStore((s) => s.selectPackage);
+  const setDrawerOpen = useNodeManagerStore((s) => s.setDrawerOpen);
+  const setDrawerTab = useNodeManagerStore((s) => s.setDrawerTab);
+  const setGuideMessage = useNodeManagerStore((s) => s.setGuideMessage);
+
+  const catalog = useNodeCatalog();
+  const activeWorkflow = workflowContext !== undefined ? workflowContext : storedWorkflow;
+
+  const [search, setSearch] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [noticeMsg, setNoticeMsg] = useState("");
+  const packageFileRef = useRef<HTMLInputElement>(null);
+  const [pendingInstall, setPendingInstall] = useState<{ file: File; inspect: PackageInspectResult } | null>(null);
+  const [pendingRemove, setPendingRemove] = useState<NodePackageMeta | null>(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [editingBundle, setEditingBundle] = useState<NodeBundleV2 | null>(null);
+
+  // Config drawer local editing state
+  const [configTargetNode, setConfigTargetNode] = useState<string | null>(null);
+  const [activeProfileId, setActiveProfileId] = useState<string>("new");
+  const [profileName, setProfileName] = useState("默认配置");
+  const [profileDefault, setProfileDefault] = useState(true);
+  const [formValues, setFormValues] = useState<Record<string, any>>({});
+  const [clearSecrets, setClearSecrets] = useState<string[]>([]);
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
+  const [testOutcome, setTestOutcome] = useState<{
+    ok: boolean;
+    status: "ok" | "error";
+    detail: string;
+    error?: string | null;
+    latencyMs?: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!open || !actuatorOnline) return;
+    const ctrl = new AbortController();
+    void fetchNodeManagerPackages(ctrl.signal).catch((err) => {
+      if (!ctrl.signal.aborted) setErrorMsg(err instanceof Error ? err.message : "无法获取节点包列表。");
+    });
+    return () => ctrl.abort();
+  }, [open, actuatorOnline]);
+
+  const packages: NodePackageMeta[] = useMemo(() => catalog?.packages ?? [], [catalog]);
+  const allNodes: NodeSpec[] = useMemo(() => catalog?.nodes ?? [], [catalog]);
+
+  // Resolve selected package smoothly even if opened via nodeType only
+  const activePackage = useMemo(() => {
+    if (selectedPackageId) {
+      const byId = packages.find((p) => p.id === selectedPackageId);
+      if (byId) return byId;
+    }
+    if (selectedNodeType) {
+      return packages.find((p) => p.nodeTypes.includes(selectedNodeType)) ?? null;
+    }
+    return packages[0] ?? null;
+  }, [packages, selectedPackageId, selectedNodeType]);
+
+  // Determine configurable entries for the active package
+  const configurableTargets = useMemo(() => {
+    if (!activePackage) return [] as Array<{ targetId: string; label: string; schema: ConfigSchemaSpec; profiles: ConfigProfileDetail[]; nodeType?: string }>;
+    if (activePackage.configTargetId && activePackage.configSchema) {
+      return [{
+        targetId: activePackage.configTargetId,
+        label: activePackage.name,
+        schema: activePackage.configSchema,
+        profiles: activePackage.profiles ?? [],
+        nodeType: activePackage.nodeTypes[0],
+      }];
+    }
+    const entries: Array<{ targetId: string; label: string; schema: ConfigSchemaSpec; profiles: ConfigProfileDetail[]; nodeType?: string }> = [];
+    const seenTarget = new Set<string>();
+    for (const nt of activePackage.nodeTypes) {
+      const nc = activePackage.nodeConfigs?.[nt];
+      if (!nc?.configTargetId || !nc.configSchema || seenTarget.has(nc.configTargetId)) continue;
+      seenTarget.add(nc.configTargetId);
+      entries.push({
+        targetId: nc.configTargetId,
+        label: nc.label,
+        schema: nc.configSchema,
+        profiles: nc.profiles ?? [],
+        nodeType: nt,
+      });
+    }
+    return entries;
+  }, [activePackage]);
+
+  const activeSingleNode = useMemo(
+    () => (viewMode === "nodes" && selectedNodeType ? allNodes.find((n) => n.type === selectedNodeType) ?? null : null),
+    [viewMode, selectedNodeType, allNodes],
+  );
+
+  const singleNodeEntry = useMemo(
+    () => (activeSingleNode && activePackage ? activePackage.nodeConfigs?.[activeSingleNode.type] ?? null : null),
+    [activeSingleNode, activePackage],
+  );
+
+  const singleNodeTarget = useMemo(() => {
+    if (!activeSingleNode) return null;
+    const desiredTargetId = singleNodeEntry?.configTargetId || activeSingleNode.configTargetId || (activePackage?.configScope === "package" ? activePackage.configTargetId : null);
+    if (!desiredTargetId) return null;
+    return configurableTargets.find((t) => t.targetId === desiredTargetId || t.nodeType === activeSingleNode.type) ?? null;
+  }, [activeSingleNode, singleNodeEntry, activePackage, configurableTargets]);
+
+  const effectiveConfigTargets = useMemo(
+    () => (activeSingleNode ? (singleNodeTarget ? [singleNodeTarget] : []) : configurableTargets),
+    [activeSingleNode, singleNodeTarget, configurableTargets],
+  );
+
+  // Sync config target selection when selectedNodeType / activePackage changes
+  useEffect(() => {
+    if (!effectiveConfigTargets.length) {
+      setConfigTargetNode(null);
+      return;
+    }
+    const matchedByNode = selectedNodeType
+      ? effectiveConfigTargets.find((t) => t.nodeType === selectedNodeType || t.targetId === selectedNodeType)
+      : undefined;
+    const firstRequired = effectiveConfigTargets.find((t) =>
+      activePackage?.nodeConfigs?.[t.nodeType || ""]?.requiresConfig,
+    );
+    const chosen = matchedByNode ?? firstRequired ?? effectiveConfigTargets[0];
+    setConfigTargetNode(chosen.targetId);
+  }, [activePackage?.id, selectedNodeType, effectiveConfigTargets]);
+
+  const activeConfigTarget = useMemo(
+    () => effectiveConfigTargets.find((t) => t.targetId === configTargetNode) ?? effectiveConfigTargets[0] ?? null,
+    [effectiveConfigTargets, configTargetNode],
+  );
+
+  // Sync profile form when switching target or profile list changes
+  useEffect(() => {
+    if (!activeConfigTarget) return;
+    const profiles = activeConfigTarget.profiles;
+    const existing = profiles.find((p) => p.id === activeProfileId)
+      ?? profiles.find((p) => p.isDefault)
+      ?? profiles[0];
+    if (existing && activeProfileId !== "__creating__") {
+      setActiveProfileId(existing.id);
+      setProfileName(existing.name);
+      setProfileDefault(existing.isDefault);
+      setFormValues({ ...defaultFormValues(activeConfigTarget.schema), ...existing.values });
+      setClearSecrets([]);
+      setTestOutcome(existing.lastTestStatus ? {
+        ok: existing.lastTestStatus === "ok",
+        status: existing.lastTestStatus,
+        detail: existing.lastTestStatus === "ok" ? "上次测试连通正常" : "",
+        error: existing.lastTestError,
+      } : null);
+    } else if (!existing) {
+      setActiveProfileId("new");
+      setProfileName("默认配置");
+      setProfileDefault(true);
+      setFormValues(defaultFormValues(activeConfigTarget.schema));
+      setClearSecrets([]);
+      setTestOutcome(null);
+    }
+  }, [activeConfigTarget?.targetId, activeConfigTarget?.profiles]);
+
+  const loadProfileIntoForm = (prof: ConfigProfileDetail) => {
+    if (!activeConfigTarget) return;
+    setActiveProfileId(prof.id);
+    setProfileName(prof.name);
+    setProfileDefault(prof.isDefault);
+    setFormValues({ ...defaultFormValues(activeConfigTarget.schema), ...prof.values });
+    setClearSecrets([]);
+    setTestOutcome(prof.lastTestStatus ? {
+      ok: prof.lastTestStatus === "ok",
+      status: prof.lastTestStatus,
+      detail: prof.lastTestStatus === "ok" ? "上次测试连通正常" : "",
+      error: prof.lastTestError,
+    } : null);
+  };
+
+  const startNewProfile = () => {
+    if (!activeConfigTarget) return;
+    const idx = activeConfigTarget.profiles.length + 1;
+    setActiveProfileId("__creating__");
+    setProfileName(`配置方案 ${idx}`);
+    setProfileDefault(activeConfigTarget.profiles.length === 0);
+    setFormValues(defaultFormValues(activeConfigTarget.schema));
+    setClearSecrets([]);
+    setTestOutcome(null);
+  };
+
+  const workflowUsedTypes = useMemo(
+    () => new Set((activeWorkflow?.nodes ?? []).map((n) => n.type)),
+    [activeWorkflow],
+  );
+  const workflowIssueTypes = useMemo(() => {
+    const out = new Set<string>();
+    for (const node of activeWorkflow?.nodes ?? []) {
+      if (node.disabled) continue;
+      const spec = NODE_SPEC_MAP[node.type];
+      if (!spec || spec.available === false || spec.availability?.usable === false) {
+        out.add(node.type);
+      }
+    }
+    return out;
+  }, [activeWorkflow]);
+
+  const counts = useMemo(() => ({
+    all: packages.length,
+    needsConfigPkg: packages.filter((p) => p.status === "needs_config" || p.status === "partial").length,
+    invalidPkg: packages.filter((p) => p.status === "config_invalid" || p.status === "missing_dependency").length,
+    workflowIssues: workflowIssueTypes.size,
+  }), [packages, workflowIssueTypes]);
+
+  const filteredPackages = useMemo(() => {
+    const terms = search.toLowerCase().split(/\s+/).filter(Boolean);
+    return packages.filter((pkg) => {
+      if (filter === "builtin" && pkg.source !== "builtin") return false;
+      if (filter === "extension" && pkg.source !== "builtin_extension") return false;
+      if (filter === "custom" && pkg.source !== "local_custom") return false;
+      if (filter === "enabled" && !pkg.enabled) return false;
+      if (filter === "needs_config" && pkg.status !== "needs_config" && pkg.status !== "partial") return false;
+      if (filter === "disabled" && pkg.status !== "disabled") return false;
+      if (filter === "config_invalid" && pkg.status !== "config_invalid" && pkg.status !== "missing_dependency") return false;
+      if (filter === "workflow_used" && !pkg.nodeTypes.some((nt) => workflowUsedTypes.has(nt))) return false;
+      if (filter === "workflow_issues" && !pkg.nodeTypes.some((nt) => workflowIssueTypes.has(nt))) return false;
+      if (!terms.length) return true;
+      const nodeKeywords = pkg.nodeTypes.flatMap((nt) => {
+        const spec = allNodes.find((n) => n.type === nt);
+        return spec ? [spec.label, spec.type, spec.description, ...(spec.keywords ?? [])] : [nt];
+      });
+      const text = [pkg.name, pkg.description, pkg.id, ...nodeKeywords].join(" ").toLowerCase();
+      return terms.every((t) => text.includes(t));
+    });
+  }, [packages, allNodes, filter, search, workflowUsedTypes, workflowIssueTypes]);
+
+  const filteredSingleNodes = useMemo(() => {
+    const terms = search.toLowerCase().split(/\s+/).filter(Boolean);
+    return allNodes.filter((node) => {
+      const pkg = packages.find((p) => p.id === (node.managerPackageId || node.packageId));
+      const st = node.availability?.status ?? "available";
+      if (filter === "builtin" && pkg?.source !== "builtin") return false;
+      if (filter === "extension" && pkg?.source !== "builtin_extension") return false;
+      if (filter === "custom" && pkg?.source !== "local_custom" && !node.packageId) return false;
+      if (filter === "enabled" && st !== "available") return false;
+      if (filter === "needs_config" && st !== "needs_config") return false;
+      if (filter === "disabled" && st !== "disabled") return false;
+      if (filter === "config_invalid" && st !== "config_invalid" && st !== "missing_dependency") return false;
+      if (filter === "workflow_used" && !workflowUsedTypes.has(node.type)) return false;
+      if (filter === "workflow_issues" && !workflowIssueTypes.has(node.type)) return false;
+      if (!terms.length) return true;
+      const text = [node.label, node.type, node.description, ...(node.keywords ?? []), pkg?.name ?? ""].join(" ").toLowerCase();
+      return terms.every((t) => text.includes(t));
+    });
+  }, [allNodes, packages, filter, search, workflowUsedTypes, workflowIssueTypes]);
+
+  if (!open) return null;
+
+  const handleTogglePackage = async (pkg: NodePackageMeta, nextEnabled: boolean) => {
+    setErrorMsg("");
+    setNoticeMsg("");
+    if (pkg.lockEnabled) return;
+    setBusy(true);
+    try {
+      await setPackageEnabled(pkg.id, nextEnabled);
+      setNoticeMsg(`${pkg.name} 已${nextEnabled ? "启用" : "停用"}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "操作失败";
+      selectPackage(pkg.id, { drawerOpen: true, drawerTab: "config", guideMessage: msg });
+      setErrorMsg(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleNode = async (nodeType: string, pkgId: string, nextEnabled: boolean) => {
+    setErrorMsg("");
+    setNoticeMsg("");
+    setBusy(true);
+    try {
+      await setNodeEnabled(nodeType, nextEnabled);
+      const spec = allNodes.find((n) => n.type === nodeType);
+      setNoticeMsg(`${spec?.label ?? nodeType} 已${nextEnabled ? "启用" : "停用"}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "操作失败";
+      selectPackage(pkgId, { nodeType, drawerOpen: true, drawerTab: "config", guideMessage: msg });
+      setErrorMsg(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestConfig = async () => {
+    if (!activeConfigTarget) return;
+    setBusy(true);
+    setErrorMsg("");
+    setNoticeMsg("");
+    try {
+      const pid = activeProfileId === "__creating__" || activeProfileId === "new" ? null : activeProfileId;
+      const res = await testConfigProfile(activeConfigTarget.targetId, formValues, pid);
+      setTestOutcome(res);
+    } catch (err) {
+      setTestOutcome({ ok: false, status: "error", detail: "", error: err instanceof Error ? err.message : "测试失败" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveProfile = async (enableAfterSave: boolean) => {
+    if (!activeConfigTarget) return;
+    setBusy(true);
+    setErrorMsg("");
+    setNoticeMsg("");
+    try {
+      const pid = activeProfileId === "__creating__" ? "new" : (activeProfileId || "new");
+      const res = await saveConfigProfile(activeConfigTarget.targetId, pid, {
+        name: profileName.trim() || "默认配置",
+        values: formValues,
+        isDefault: profileDefault,
+        enableAfterSave,
+        clearSecrets,
+        testResult: testOutcome ? { status: testOutcome.status, error: testOutcome.error } : null,
+      });
+      setActiveProfileId(res.profile.id);
+      setGuideMessage(null);
+      setNoticeMsg(enableAfterSave ? `已保存「${res.profile.name}」并立即启用！` : `已保存「${res.profile.name}」`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "保存失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteProfile = async () => {
+    if (!activeConfigTarget || !activeProfileId || activeProfileId === "new" || activeProfileId === "__creating__") return;
+    setBusy(true);
+    setErrorMsg("");
+    setNoticeMsg("");
+    try {
+      await deleteConfigProfile(activeConfigTarget.targetId, activeProfileId);
+      setActiveProfileId("new");
+      setNoticeMsg("已删除配置方案");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "删除失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePickPackageFile = async (file: File) => {
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      setPendingInstall({ file, inspect: await inspectNodePackage(file) });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "无法读取 .gfn 节点包");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleInstallConfirmed = async () => {
+    if (!pendingInstall) return;
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      const { inspect, file } = pendingInstall;
+      const installedKey = await installNodePackage(file);
+      await fetchNodeManagerPackages();
+      setNoticeMsg(`已安装自定义节点${inspect.nodes.length > 1 ? "包" : ""}「${inspect.label}」`);
+      const targetPkgId = inspect.packageId || installedKey.split("@")[0];
+      const firstNodeType = inspect.nodes[0]?.type;
+      if (targetPkgId) {
+        selectPackage(targetPkgId, {
+          nodeType: firstNodeType,
+          drawerOpen: true,
+          drawerTab: inspect.requiresConfig ? "config" : "nodes",
+        });
+      }
+      setPendingInstall(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "安装失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmRemove = async () => {
+    if (!pendingRemove) return;
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      if (pendingRemove.formatVersion === 2) {
+        await removeCustomBundle(pendingRemove.id);
+      } else {
+        for (const nt of pendingRemove.nodeTypes) {
+          await removeNodePackage(nt);
+        }
+      }
+      await fetchNodeManagerPackages();
+      setPendingRemove(null);
+      setNoticeMsg(`已卸载 ${pendingRemove.name}`);
+      if (activePackage?.id === pendingRemove.id) selectPackage(null, { drawerOpen: false });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "卸载失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOpenEditBundle = async (packageId: string) => {
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      const bundle = await fetchCustomBundleV2(packageId);
+      setEditingBundle(bundle);
+      setWizardOpen(true);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "无法加载自定义节点包源码");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportInstalled = async (pkg: NodePackageMeta) => {
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      await downloadInstalledPackageGfn(pkg.id, `${pkg.id}@${pkg.version}.gfn`);
+      setNoticeMsg(`已导出「${pkg.name}」为 .gfn 节点包`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "导出失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const activeEditedProfile = activeConfigTarget?.profiles.find((p) => p.id === activeProfileId) ?? null;
+
+  return (
+    <Modal
+      visible
+      alignCenter
+      footer={null}
+      closable={false}
+      maskClosable
+      unmountOnExit
+      className="workbench-modal node-manager-modal"
+      onCancel={closeNodeManager}
+    >
+      <div className="nm-shell">
+        {/* Top Toolbar */}
+        <header className="nm-header">
+          <div className="nm-brand">
+            <span className="node-symbol"><Blocks size={17} /></span>
+            <h2>节点管理器</h2>
+          </div>
+
+          <div className="nm-controls">
+            <Select
+              size="small"
+              className="nm-view-select"
+              aria-label="管理视角"
+              value={viewMode}
+              onChange={(v) => {
+                setViewMode(v as "packages" | "nodes");
+                if (filter === "community") setFilter("all");
+              }}
+            >
+              <Select.Option value="packages">节点包视图</Select.Option>
+              <Select.Option value="nodes">全部单节点</Select.Option>
+            </Select>
+
+            <div className="nm-search">
+              <Search size={14} aria-hidden="true" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="搜索节点包、Redis / OCR / HTTP 或关键字..."
+                aria-label="搜索节点包或节点"
+              />
+              {search && (
+                <StudioButton type="button" className="studio-icon-button" aria-label="清空搜索" onClick={() => setSearch("")}>
+                  <X size={13} />
+                </StudioButton>
+              )}
+            </div>
+          </div>
+
+          <div className="nm-actions">
+            <input
+              ref={packageFileRef}
+              type="file"
+              accept=".gfn"
+              hidden
+              onChange={(e) => {
+                const file = e.currentTarget.files?.[0];
+                e.currentTarget.value = "";
+                if (file) void handlePickPackageFile(file);
+              }}
+            />
+            <StudioButton
+              type="button"
+              className="studio-button primary-button"
+              disabled={!actuatorOnline || busy}
+              onClick={() => {
+                setEditingBundle(null);
+                setWizardOpen(true);
+              }}
+            >
+              <Plus size={14} /><span>创建节点 / 包</span>
+            </StudioButton>
+            <StudioButton
+              type="button"
+              className="studio-button"
+              disabled={!actuatorOnline || busy}
+              onClick={() => packageFileRef.current?.click()}
+            >
+              <PackagePlus size={14} /><span>安装节点</span>
+            </StudioButton>
+            <StudioButton
+              type="button"
+              className="studio-icon-button"
+              aria-label="切换详情与配置面板"
+              title="切换详情与配置面板"
+              data-active={drawerOpen}
+              onClick={() => setDrawerOpen(!drawerOpen)}
+            >
+              <PanelRight size={16} />
+            </StudioButton>
+            <StudioButton type="button" className="studio-icon-button" aria-label="关闭节点管理器" onClick={closeNodeManager}>
+              <X size={16} />
+            </StudioButton>
+          </div>
+        </header>
+
+        {/* Body Layout */}
+        <div className="nm-body">
+          {/* Left Navigation */}
+          <aside className="nm-sidebar" aria-label="节点筛选导航">
+            <div className="nm-nav-group">
+              <h3>本地管理</h3>
+              <StudioButton type="button" className="nm-nav-item" data-active={filter === "all"} onClick={() => setFilter("all")}>
+                <span>全部节点包</span><small>{counts.all}</small>
+              </StudioButton>
+              <StudioButton type="button" className="nm-nav-item" data-active={filter === "builtin"} onClick={() => setFilter("builtin")}>
+                <span>基础节点包</span>
+              </StudioButton>
+              <StudioButton type="button" className="nm-nav-item" data-active={filter === "extension"} onClick={() => setFilter("extension")}>
+                <span>官方扩展包</span>
+              </StudioButton>
+              <StudioButton type="button" className="nm-nav-item" data-active={filter === "custom"} onClick={() => setFilter("custom")}>
+                <span>自定义节点 / 包</span>
+              </StudioButton>
+            </div>
+
+            <div className="nm-nav-group">
+              <h3>按状态筛选</h3>
+              <StudioButton type="button" className="nm-nav-item" data-active={filter === "enabled"} onClick={() => setFilter("enabled")}>
+                <span>已启用</span>
+              </StudioButton>
+              <StudioButton type="button" className="nm-nav-item" data-active={filter === "needs_config"} onClick={() => setFilter("needs_config")}>
+                <span>待配置</span>
+                {counts.needsConfigPkg > 0 && <small className="nm-count-warn">{counts.needsConfigPkg}</small>}
+              </StudioButton>
+              <StudioButton type="button" className="nm-nav-item" data-active={filter === "disabled"} onClick={() => setFilter("disabled")}>
+                <span>已停用</span>
+              </StudioButton>
+              <StudioButton type="button" className="nm-nav-item" data-active={filter === "config_invalid"} onClick={() => setFilter("config_invalid")}>
+                <span>配置异常</span>
+                {counts.invalidPkg > 0 && <small className="nm-count-danger">{counts.invalidPkg}</small>}
+              </StudioButton>
+            </div>
+
+            {activeWorkflow && (
+              <div className="nm-nav-group">
+                <h3>当前流程</h3>
+                <StudioButton type="button" className="nm-nav-item" data-active={filter === "workflow_used"} onClick={() => setFilter("workflow_used")}>
+                  <span>本流程已使用</span>
+                </StudioButton>
+                <StudioButton type="button" className="nm-nav-item" data-active={filter === "workflow_issues"} onClick={() => setFilter("workflow_issues")}>
+                  <span>缺失 / 不可用节点</span>
+                  {counts.workflowIssues > 0 && <small className="nm-count-danger">{counts.workflowIssues}</small>}
+                </StudioButton>
+              </div>
+            )}
+
+            <div className="nm-nav-group">
+              <h3>在线生态</h3>
+              <StudioButton type="button" className="nm-nav-item" data-active={filter === "community"} onClick={() => setFilter("community")}>
+                <span className="inline-flex items-center gap-1.5"><Globe size={13} /><span>节点社区</span></span>
+                <small className="nm-count-soon">未上线</small>
+              </StudioButton>
+            </div>
+          </aside>
+
+          {/* Center Grid */}
+          <main className="nm-main">
+            {(errorMsg || noticeMsg) && (
+              <div className={`nm-banner ${errorMsg ? "is-error" : "is-success"}`} role="status">
+                {errorMsg ? <AlertCircle size={14} /> : <CheckCircle2 size={14} />}
+                <span>{errorMsg || noticeMsg}</span>
+              </div>
+            )}
+
+            {filter === "community" ? (
+              <section className="nm-community-placeholder" aria-label="节点社区占位">
+                <div className="nm-community-card">
+                  <div className="nm-community-icon">
+                    <Globe size={28} strokeWidth={1.6} />
+                  </div>
+                  <div className="nm-community-badge">在线扩展中心</div>
+                  <h3>节点社区 · 功能暂未上线</h3>
+                  <p>
+                    官方正在建设 GeeFox 在线节点社区，未来将支持在线浏览社区/官方节点包、一键安装更新与版本兼容检查。
+                    当前您可通过向导创建本地自定义节点，或导入本地 <code>.gfn</code> 节点包文件使用。
+                  </p>
+                  <div className="nm-community-actions">
+                    <StudioButton
+                      type="button"
+                      className="studio-button primary-button"
+                      disabled={!actuatorOnline || busy}
+                      onClick={() => {
+                        setEditingBundle(null);
+                        setWizardOpen(true);
+                      }}
+                    >
+                      <Sparkles size={14} /><span>创建自定义节点 / 包</span>
+                    </StudioButton>
+                    <StudioButton
+                      type="button"
+                      className="studio-button"
+                      disabled={!actuatorOnline || busy}
+                      onClick={() => packageFileRef.current?.click()}
+                    >
+                      <PackagePlus size={14} /><span>安装本地节点 (.gfn)</span>
+                    </StudioButton>
+                  </div>
+                </div>
+              </section>
+            ) : viewMode === "packages" ? (
+              filteredPackages.length === 0 ? (
+                <div className="nm-empty">
+                  <Package size={26} />
+                  <strong>没有匹配的节点包</strong>
+                  <p>可切换左侧筛选条件，或在右上角安装本地 `.gfn` 自定义节点包。</p>
+                </div>
+              ) : (
+                <div className="nm-grid">
+                  {filteredPackages.map((pkg) => {
+                    const PkgIcon = PACKAGE_ICONS[pkg.icon] ?? Package;
+                    const hasAnyConfig = Boolean(pkg.configSchema || Object.values(pkg.nodeConfigs || {}).some((c) => Boolean(c.configSchema)));
+                    const needsAttention = pkg.status === "needs_config" || pkg.status === "partial" || pkg.status === "config_invalid";
+                    const selected = activePackage?.id === pkg.id && drawerOpen;
+                    return (
+                      <article
+                        key={pkg.id}
+                        className="nm-card"
+                        data-selected={selected}
+                        data-status={pkg.status}
+                        style={{ "--pkg-accent": pkg.themeColor || "#4f7cff" } as CSSProperties}
+                        onClick={() => selectPackage(pkg.id, { drawerOpen: true, drawerTab: needsAttention && hasAnyConfig ? "config" : "nodes" })}
+                      >
+                        <div className="nm-card-banner">
+                          <span className="nm-card-icon"><PkgIcon size={20} strokeWidth={1.8} /></span>
+                          <span className="nm-status-pill" data-status={pkg.status}>{statusLabel(pkg.status)}</span>
+                        </div>
+
+                        <div className="nm-card-body">
+                          <div className="nm-card-title-row">
+                            <h3>{pkg.name}</h3>
+                            <code>v{pkg.version}</code>
+                          </div>
+                          <p className="nm-card-desc">{pkg.description}</p>
+                          <div className="nm-card-meta">
+                            <span>{pkg.nodeCount} 个节点</span>
+                            <span>{sourceLabel(pkg.source)}</span>
+                            {pkg.formatVersion === 2 && <span className="nm-card-format-badge">v2</span>}
+                            {!!pkg.permissions?.length && (
+                              <span className="nm-card-perm-badge" title={`声明权限：${pkg.permissions.join(", ")}`}>
+                                {pkg.permissions.length} 项权限
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <footer className="nm-card-footer" onClick={(e) => e.stopPropagation()}>
+                          <div className="nm-card-btns">
+                            {hasAnyConfig ? (
+                              <StudioButton
+                                type="button"
+                                className={`studio-button nm-btn ${needsAttention ? "primary-button" : ""}`}
+                                onClick={() => selectPackage(pkg.id, { drawerOpen: true, drawerTab: "config" })}
+                              >
+                                <Settings2 size={13} />
+                                <span>{needsAttention ? "去配置" : "配置"}</span>
+                              </StudioButton>
+                            ) : (
+                              <StudioButton
+                                type="button"
+                                className="studio-button nm-btn"
+                                onClick={() => selectPackage(pkg.id, { drawerOpen: true, drawerTab: "nodes" })}
+                              >
+                                <Wrench size={13} />
+                                <span>查看节点</span>
+                              </StudioButton>
+                            )}
+                            {pkg.editable && (
+                              <StudioButton
+                                type="button"
+                                className="studio-icon-button"
+                                title={`编辑 ${pkg.name}`}
+                                aria-label={`编辑 ${pkg.name}`}
+                                disabled={busy || !actuatorOnline}
+                                onClick={() => void handleOpenEditBundle(pkg.id)}
+                              >
+                                <Pencil size={13} />
+                              </StudioButton>
+                            )}
+                            {pkg.exportable && (
+                              <StudioButton
+                                type="button"
+                                className="studio-icon-button"
+                                title={`导出 ${pkg.name}.gfn`}
+                                aria-label={`导出 ${pkg.name}`}
+                                disabled={busy || !actuatorOnline}
+                                onClick={() => void handleExportInstalled(pkg)}
+                              >
+                                <Download size={13} />
+                              </StudioButton>
+                            )}
+                            {pkg.removable && (
+                              <StudioButton
+                                type="button"
+                                className="studio-icon-button"
+                                title={`卸载 ${pkg.name}`}
+                                aria-label={`卸载 ${pkg.name}`}
+                                onClick={() => setPendingRemove(pkg)}
+                              >
+                                <Trash2 size={13} />
+                              </StudioButton>
+                            )}
+                          </div>
+
+                          <div
+                            title={pkg.lockEnabled ? "基础节点包不可停用" : pkg.status === "needs_config" ? "请先完成配置" : undefined}
+                          >
+                            <Switch
+                              size="small"
+                              aria-label={`${pkg.name} 启用开关`}
+                              disabled={pkg.lockEnabled || busy || !actuatorOnline}
+                              checked={pkg.enabled}
+                              onChange={(val) => void handleTogglePackage(pkg, val)}
+                            />
+                          </div>
+                        </footer>
+                      </article>
+                    );
+                  })}
+                </div>
+              )
+            ) : (
+              filteredSingleNodes.length === 0 ? (
+                <div className="nm-empty">
+                  <Search size={24} />
+                  <strong>没有匹配的节点</strong>
+                  <p>试试更换关键词或重置左侧状态筛选。</p>
+                </div>
+              ) : (
+                <div className="nm-grid">
+                  {filteredSingleNodes.map((node) => {
+                    const Icon = getNodeIcon(node.type, node.category);
+                    const pkgId = node.managerPackageId || node.packageId || "builtin.core";
+                    const pkg = packages.find((p) => p.id === pkgId);
+                    const st = node.availability?.status ?? "available";
+                    const hasConfig = Boolean(node.configTargetId || (pkg?.nodeConfigs?.[node.type]?.configSchema));
+                    return (
+                      <article
+                        key={node.type}
+                        className="nm-card is-single-node"
+                        data-selected={selectedNodeType === node.type && drawerOpen}
+                        data-status={st}
+                        style={{ "--pkg-accent": pkg?.themeColor || "#4f7cff" } as CSSProperties}
+                        onClick={() => selectPackage(pkgId, { nodeType: node.type, drawerOpen: true, drawerTab: hasConfig ? "config" : "nodes" })}
+                      >
+                        <div className="nm-card-body">
+                          <div className="nm-node-head">
+                            <span className="node-symbol"><Icon size={16} /></span>
+                            <div className="min-w-0 flex-1">
+                              <h3>{node.label}</h3>
+                              <code>{node.type}</code>
+                            </div>
+                            <span className="nm-status-pill" data-status={st}>{statusLabel(st)}</span>
+                          </div>
+                          <p className="nm-card-desc">{node.description}</p>
+                          <div className="nm-card-meta">
+                            <span>所属：{pkg?.name ?? pkgId}</span>
+                            {(node.profiles?.length ?? 0) > 0 && <span>{node.profiles!.length} 套配置</span>}
+                          </div>
+                        </div>
+
+                        <footer className="nm-card-footer" onClick={(e) => e.stopPropagation()}>
+                          <StudioButton
+                            type="button"
+                            className={`studio-button nm-btn ${st === "needs_config" ? "primary-button" : ""}`}
+                            onClick={() => selectPackage(pkgId, { nodeType: node.type, drawerOpen: true, drawerTab: hasConfig ? "config" : "nodes" })}
+                          >
+                            <Settings2 size={13} />
+                            <span>{hasConfig ? (st === "needs_config" ? "去配置" : "配置") : "详情"}</span>
+                          </StudioButton>
+                          <Switch
+                            size="small"
+                            aria-label={`${node.label} 启用开关`}
+                            disabled={pkgId === "builtin.core" || busy || !actuatorOnline}
+                            checked={Boolean(node.availability?.enabled ?? true)}
+                            onChange={(val) => void handleToggleNode(node.type, pkgId, val)}
+                          />
+                        </footer>
+                      </article>
+                    );
+                  })}
+                </div>
+              )
+            )}
+          </main>
+
+          {/* Right Slide-out Detail / Config Drawer */}
+          {drawerOpen && filter !== "community" && activePackage && (() => {
+            const singleNodeStatus = activeSingleNode
+              ? (singleNodeEntry?.availability?.status ?? activeSingleNode.availability?.status ?? "available")
+              : undefined;
+            const singleNodeReason = singleNodeEntry?.availability?.reason ?? activeSingleNode?.availability?.reason;
+            const showSingleDetail = Boolean(activeSingleNode && (drawerTab === "nodes" || !activeConfigTarget));
+            const SingleIcon = activeSingleNode ? getNodeIcon(activeSingleNode.type, activeSingleNode.category) : null;
+            return (
+            <aside className="nm-drawer" aria-label={activeSingleNode ? "单节点详情与配置" : "节点包详情与配置"}>
+              <header className="nm-drawer-header">
+                <div className="min-w-0 flex items-center gap-2.5">
+                  {SingleIcon && <span className="node-symbol"><SingleIcon size={17} /></span>}
+                  <div className="min-w-0">
+                    <h3>{activeSingleNode ? activeSingleNode.label : activePackage.name}</h3>
+                    <code>{activeSingleNode ? `${activeSingleNode.type} · ${activePackage.name}` : `${activePackage.id} · v${activePackage.version}`}</code>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {activePackage.editable && (
+                    <StudioButton
+                      type="button"
+                      className="studio-icon-button"
+                      title="在向导中编辑"
+                      aria-label="在向导中编辑"
+                      disabled={busy || !actuatorOnline}
+                      onClick={() => void handleOpenEditBundle(activePackage.id)}
+                    >
+                      <Pencil size={14} />
+                    </StudioButton>
+                  )}
+                  {activePackage.exportable && (
+                    <StudioButton
+                      type="button"
+                      className="studio-icon-button"
+                      title="导出为 .gfn"
+                      aria-label="导出为 .gfn"
+                      disabled={busy || !actuatorOnline}
+                      onClick={() => void handleExportInstalled(activePackage)}
+                    >
+                      <Download size={14} />
+                    </StudioButton>
+                  )}
+                  <StudioButton type="button" className="studio-icon-button" aria-label="收起详情面板" onClick={() => setDrawerOpen(false)}>
+                    <X size={15} />
+                  </StudioButton>
+                </div>
+              </header>
+
+              <div className="nm-drawer-tabs" role="tablist">
+                <StudioButton
+                  type="button"
+                  role="tab"
+                  aria-selected={drawerTab === "nodes" || !activeConfigTarget}
+                  className="nm-drawer-tab"
+                  data-active={drawerTab === "nodes" || !activeConfigTarget}
+                  onClick={() => setDrawerTab("nodes")}
+                >
+                  <span>{activeSingleNode ? "节点详情" : `节点清单 (${activePackage.nodeCount})`}</span>
+                </StudioButton>
+                {effectiveConfigTargets.length > 0 && (
+                  <StudioButton
+                    type="button"
+                    role="tab"
+                    aria-selected={drawerTab === "config" && Boolean(activeConfigTarget)}
+                    className="nm-drawer-tab"
+                    data-active={drawerTab === "config" && Boolean(activeConfigTarget)}
+                    onClick={() => setDrawerTab("config")}
+                  >
+                    <span>配置管理</span>
+                    {(activeSingleNode
+                      ? Boolean(singleNodeStatus && singleNodeStatus !== "available")
+                      : (activePackage.status === "needs_config" || activePackage.status === "partial" || activePackage.status === "config_invalid")) && (
+                      <span className="nm-tab-dot" />
+                    )}
+                  </StudioButton>
+                )}
+              </div>
+
+              <div className="nm-drawer-content">
+                {showSingleDetail && activeSingleNode && (
+                  <div className="nm-node-detail">
+                    <div className="nm-detail-bar">
+                      <span className="nm-status-pill" data-status={singleNodeStatus || "available"}>
+                        {statusLabel(singleNodeStatus || "available")}
+                      </span>
+                      <div className="nm-detail-bar-right">
+                        <Switch
+                          size="small"
+                          aria-label={`启用 ${activeSingleNode.label}`}
+                          disabled={activePackage.id === "builtin.core" || busy || !actuatorOnline}
+                          checked={Boolean(singleNodeEntry?.availability?.enabled ?? activeSingleNode.availability?.enabled ?? true)}
+                          onChange={(val) => void handleToggleNode(activeSingleNode.type, activePackage.id, val)}
+                        />
+                      </div>
+                    </div>
+
+                    {singleNodeReason && singleNodeStatus !== "available" && (
+                      <div className="nm-guide-box" role="status">
+                        <AlertCircle size={14} />
+                        <span>{singleNodeReason}</span>
+                      </div>
+                    )}
+
+                    <p className="nm-detail-desc">{activeSingleNode.description}</p>
+
+                    <div className="nm-detail-actions">
+                      {singleNodeTarget ? (
+                        <StudioButton
+                          type="button"
+                          className={`studio-button nm-btn ${singleNodeStatus === "needs_config" ? "primary-button" : ""}`}
+                          onClick={() => setDrawerTab("config")}
+                        >
+                          <Settings2 size={12} /><span>{singleNodeStatus === "needs_config" ? "去配置" : "编辑配置"}</span>
+                        </StudioButton>
+                      ) : (
+                        <span className="text-[11px] text-[var(--muted)]">免配置即用</span>
+                      )}
+                      <StudioButton
+                        type="button"
+                        className="studio-button nm-btn"
+                        onClick={() => {
+                          setViewMode("packages");
+                          selectPackage(activePackage.id, { drawerOpen: true, drawerTab: "nodes" });
+                        }}
+                      >
+                        <Package size={12} /><span>查看所属节点包</span>
+                      </StudioButton>
+                    </div>
+
+                    <dl className="nm-detail-meta">
+                      <div><dt>节点标识</dt><dd><code>{activeSingleNode.type}</code></dd></div>
+                      <div><dt>所属节点包</dt><dd>{activePackage.name}</dd></div>
+                      <div><dt>节点分类</dt><dd>{activeSingleNode.category}</dd></div>
+                      <div><dt>配置方式</dt><dd>{singleNodeTarget ? "需配置连接/鉴权" : "无需单独配置"}</dd></div>
+                    </dl>
+
+                    <section className="nm-detail-section">
+                      <h4>输入参数 ({activeSingleNode.params?.length ?? 0})</h4>
+                      {activeSingleNode.params?.length ? (
+                        <div className="nm-detail-params">
+                          {activeSingleNode.params.map((p) => (
+                            <div key={p.key} className="nm-detail-param-row">
+                              <div>
+                                <strong>{p.label}{p.required ? " *" : ""}</strong>
+                                <code>{p.key}</code>
+                              </div>
+                              <span className="nm-detail-kind">{p.kind}</span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : <p className="text-[12px] text-[var(--muted)]">该节点无额外配置参数。</p>}
+                    </section>
+
+                    {(activeSingleNode.outputSchema?.properties?.length ?? 0) > 0 && (
+                      <section className="nm-detail-section">
+                        <h4>输出结构 ({activeSingleNode.outputSchema!.properties!.length})</h4>
+                        <div className="nm-detail-params">
+                          {activeSingleNode.outputSchema!.properties!.map((prop) => (
+                            <div key={prop.name} className="nm-detail-param-row">
+                              <code>{prop.name}</code>
+                              <span className="nm-detail-kind">{prop.type}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+                  </div>
+                )}
+
+                {drawerTab === "nodes" && !activeSingleNode && (
+                  <div className="nm-node-list">
+                    {activePackage.nodeTypes.map((nt) => {
+                      const spec = allNodes.find((n) => n.type === nt);
+                      const nc = activePackage.nodeConfigs?.[nt];
+                      const st = nc?.availability?.status ?? spec?.availability?.status ?? "available";
+                      const Icon = getNodeIcon(nt, spec?.category);
+                      return (
+                        <div key={nt} className="nm-node-row" data-selected={selectedNodeType === nt}>
+                          <div className="nm-node-row-top">
+                            <span className="node-symbol"><Icon size={14} /></span>
+                            <div className="min-w-0 flex-1">
+                              <strong>{spec?.label ?? nc?.label ?? nt}</strong>
+                              <code>{nt}</code>
+                            </div>
+                            <span className="nm-status-pill" data-status={st}>{statusLabel(st)}</span>
+                          </div>
+                          {spec?.description && <p className="nm-node-row-desc">{spec.description}</p>}
+                          <div className="nm-node-row-actions">
+                            {nc?.configSchema ? (
+                              <StudioButton
+                                type="button"
+                                className="studio-button nm-btn"
+                                onClick={() => {
+                                  setConfigTargetNode(nc.configTargetId || nt);
+                                  setDrawerTab("config");
+                                }}
+                              >
+                                <Settings2 size={12} /><span>{st === "needs_config" ? "去配置" : "配置"}</span>
+                              </StudioButton>
+                            ) : <span className="text-[11px] text-[var(--muted)]">免配置即用</span>}
+                            <Switch
+                              size="small"
+                              aria-label={`启用 ${spec?.label ?? nt}`}
+                              disabled={activePackage.lockEnabled || busy || !actuatorOnline}
+                              checked={Boolean(nc?.availability?.enabled ?? true)}
+                              onChange={(val) => void handleToggleNode(nt, activePackage.id, val)}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {drawerTab === "config" && activeConfigTarget && (
+                  <div className="nm-config-pane">
+                    {guideMessage && (
+                      <div className="nm-guide-box" role="status">
+                        <Sparkles size={14} />
+                        <span>{guideMessage}</span>
+                      </div>
+                    )}
+
+                    {effectiveConfigTargets.length > 1 && (
+                      <div className="nm-target-pills" role="group" aria-label="选择配置项">
+                        {effectiveConfigTargets.map((target) => {
+                          const st = target.nodeType ? activePackage.nodeConfigs?.[target.nodeType]?.availability?.status : undefined;
+                          return (
+                            <StudioButton
+                              key={target.targetId}
+                              type="button"
+                              className="studio-button nm-target-pill"
+                              data-active={activeConfigTarget.targetId === target.targetId}
+                              onClick={() => {
+                                setConfigTargetNode(target.targetId);
+                                setActiveProfileId("");
+                              }}
+                            >
+                              <span>{target.label}</span>
+                              {st && st !== "available" && <span className="nm-tab-dot" />}
+                            </StudioButton>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="nm-config-desc">
+                      <h4>{activeConfigTarget.schema.title}</h4>
+                      <p>{activeConfigTarget.schema.description}</p>
+                    </div>
+
+                    {/* Profile Switcher */}
+                    <div className="nm-profile-bar">
+                      <div className="nm-profile-chips">
+                        {activeConfigTarget.profiles.map((prof) => (
+                          <StudioButton
+                            key={prof.id}
+                            type="button"
+                            className="studio-button nm-profile-chip"
+                            data-active={activeProfileId === prof.id}
+                            onClick={() => loadProfileIntoForm(prof)}
+                          >
+                            {prof.isDefault && <Check size={11} />}
+                            <span>{prof.name}</span>
+                          </StudioButton>
+                        ))}
+                        <StudioButton type="button" className="studio-button nm-profile-chip" data-active={activeProfileId === "__creating__" || activeProfileId === "new"} onClick={startNewProfile}>
+                          <Plus size={12} /><span>新建配置</span>
+                        </StudioButton>
+                      </div>
+                    </div>
+
+                    <div className="nm-form">
+                      <div className="nm-field-row-2">
+                        <div className="nm-field">
+                          <label>配置方案名称 *</label>
+                          <Input
+                            size="small"
+                            value={profileName}
+                            onChange={setProfileName}
+                            placeholder="例如：本地 SQLite 缓存 / 生产 Redis"
+                          />
+                        </div>
+                        <div className="nm-field nm-field-inline">
+                          <label>设为默认</label>
+                          <Switch size="small" checked={profileDefault} onChange={setProfileDefault} />
+                        </div>
+                      </div>
+
+                      {activeConfigTarget.schema.fields.map((field) => {
+                        if (!isFieldVisible(field, formValues)) return null;
+                        const val = formValues[field.key];
+                        const isSecret = field.kind === "secret";
+                        const hasSavedSecret = activeEditedProfile?.configuredSecrets?.includes(field.key) && !clearSecrets.includes(field.key);
+                        const maskedSecret = activeEditedProfile?.maskedSecrets?.[field.key];
+                        return (
+                          <div key={field.key} className="nm-field">
+                            <div className="nm-field-label">
+                              <label>
+                                {field.label}
+                                {field.required && <span className="text-rose-400"> *</span>}
+                              </label>
+                              {isSecret && hasSavedSecret && (
+                                <button
+                                  type="button"
+                                  className="nm-clear-secret"
+                                  onClick={() => {
+                                    setClearSecrets((prev) => [...prev, field.key]);
+                                    setFormValues((prev) => ({ ...prev, [field.key]: "" }));
+                                  }}
+                                >
+                                  清除已存密钥
+                                </button>
+                              )}
+                            </div>
+
+                            {field.kind === "select" && (
+                              <Select
+                                size="small"
+                                className="w-full"
+                                value={String(val ?? field.default ?? "")}
+                                options={field.options ?? []}
+                                onChange={(nextVal) => setFormValues((prev) => ({ ...prev, [field.key]: nextVal }))}
+                              />
+                            )}
+
+                            {field.kind === "boolean" && (
+                              <div className="nm-bool-box">
+                                <Switch
+                                  size="small"
+                                  checked={Boolean(val)}
+                                  onChange={(checked) => setFormValues((prev) => ({ ...prev, [field.key]: checked }))}
+                                />
+                                <span>{val ? "已开启" : "未开启"}</span>
+                              </div>
+                            )}
+
+                            {field.kind === "number" && (
+                              <InputNumber
+                                size="small"
+                                className="w-full"
+                                value={val === "" || val == null ? undefined : Number(val)}
+                                onChange={(nextNum) => setFormValues((prev) => ({ ...prev, [field.key]: nextNum ?? 0 }))}
+                              />
+                            )}
+
+                            {(field.kind === "string" || field.kind === "json") && (
+                              field.kind === "json" ? (
+                                <textarea
+                                  rows={3}
+                                  className="nm-textarea font-mono"
+                                  value={typeof val === "string" ? val : JSON.stringify(val ?? {}, null, 2)}
+                                  placeholder={field.placeholder}
+                                  onChange={(e) => setFormValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                                />
+                              ) : (
+                                <Input
+                                  size="small"
+                                  value={String(val ?? "")}
+                                  placeholder={field.placeholder}
+                                  onChange={(nextStr) => setFormValues((prev) => ({ ...prev, [field.key]: nextStr }))}
+                                />
+                              )
+                            )}
+
+                            {field.kind === "secret" && (
+                              <div className="nm-secret-input">
+                                <input
+                                  type={revealedSecrets[field.key] ? "text" : "password"}
+                                  value={String(val ?? "")}
+                                  placeholder={hasSavedSecret ? `已加密保存 (${maskedSecret || "••••"})，留空保持不变` : (field.placeholder || "输入密钥并加密保存")}
+                                  onChange={(e) => {
+                                    const nextSecret = e.target.value;
+                                    setFormValues((prev) => ({ ...prev, [field.key]: nextSecret }));
+                                    setClearSecrets((prev) => prev.filter((k) => k !== field.key));
+                                  }}
+                                />
+                                <StudioButton
+                                  type="button"
+                                  className="studio-icon-button"
+                                  aria-label="显示/隐藏密钥"
+                                  onClick={() => setRevealedSecrets((p) => ({ ...p, [field.key]: !p[field.key] }))}
+                                >
+                                  {revealedSecrets[field.key] ? <EyeOff size={13} /> : <Eye size={13} />}
+                                </StudioButton>
+                              </div>
+                            )}
+
+                            {field.kind === "kv" && (
+                              <KvConfigEditor
+                                value={Array.isArray(val) ? val : []}
+                                onChange={(nextKv) => setFormValues((prev) => ({ ...prev, [field.key]: nextKv }))}
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {testOutcome && (
+                      <div className={`nm-test-result ${testOutcome.ok ? "is-ok" : "is-fail"}`} role="status">
+                        {testOutcome.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+                        <span>
+                          {testOutcome.ok
+                            ? `连通成功${testOutcome.latencyMs != null ? ` (${testOutcome.latencyMs} ms)` : ""} · ${testOutcome.detail}`
+                            : testOutcome.error || "连接测试失败"}
+                        </span>
+                      </div>
+                    )}
+
+                    <footer className="nm-drawer-footer">
+                      {activeEditedProfile && (
+                        <StudioButton
+                          type="button"
+                          className="studio-button"
+                          disabled={busy}
+                          onClick={() => void handleDeleteProfile()}
+                        >
+                          <Trash2 size={13} /><span>删除</span>
+                        </StudioButton>
+                      )}
+                      <div className="nm-drawer-footer-right">
+                        {activeConfigTarget.schema.testable && (
+                          <StudioButton type="button" className="studio-button" disabled={busy} onClick={() => void handleTestConfig()}>
+                            {busy ? <Loader2 size={13} className="animate-spin" /> : null}
+                            <span>测试连接</span>
+                          </StudioButton>
+                        )}
+                        <StudioButton type="button" className="studio-button" disabled={busy} onClick={() => void handleSaveProfile(false)}>
+                          <span>保存</span>
+                        </StudioButton>
+                        <StudioButton type="button" className="studio-button primary-button" disabled={busy} onClick={() => void handleSaveProfile(true)}>
+                          <span>保存并立即启用</span>
+                        </StudioButton>
+                      </div>
+                    </footer>
+                  </div>
+                )}
+              </div>
+            </aside>
+            );
+          })()}
+        </div>
+      </div>
+
+      {pendingInstall && (() => {
+        const { inspect } = pendingInstall;
+        const pythonEntries = Object.entries(inspect.handlerPreviews ?? {});
+        return (
+        <Modal
+          visible
+          alignCenter
+          title={`安装本地节点包「${inspect.label}」`}
+          className="workbench-modal"
+          okText="确认安装"
+          confirmLoading={busy}
+          onOk={() => void handleInstallConfirmed()}
+          onCancel={() => { if (!busy) setPendingInstall(null); }}
+        >
+          <div className="composite-form">
+            <div className="nm-inspect-meta">
+              <code>{inspect.packageId ? `${inspect.packageId}@${inspect.version || "1.0.0"}` : inspect.type}</code>
+              <span>格式 v{inspect.formatVersion}</span>
+              {inspect.author && <span>作者：{inspect.author}</span>}
+            </div>
+            {inspect.description && <p>{inspect.description}</p>}
+            {!!inspect.nodes.length && (
+              <section>
+                <h3>包含节点 ({inspect.nodes.length})</h3>
+                {inspect.nodes.map((nd) => (
+                  <div key={nd.type} className="nm-inspect-node-row">
+                    <strong>{nd.label}</strong>
+                    <code>{nd.type}</code>
+                  </div>
+                ))}
+              </section>
+            )}
+            {!!inspect.permissions?.length && (
+              <section>
+                <h3>声明权限</h3>
+                <div className="nm-inspect-perms">
+                  {inspect.permissions.map((perm) => (
+                    <span key={perm} className="nm-card-perm-badge">{perm}</span>
+                  ))}
+                </div>
+              </section>
+            )}
+            {inspect.requiresConfig && (
+              <p className="nm-inspect-hint">安装后需要前往「配置管理」填写必填连接参数并启用方可在流程中运行。</p>
+            )}
+            {inspect.hasPythonHandler && (
+              <div className="nm-inspect-warning" role="alert">
+                <div className="nm-inspect-warning-head">
+                  <ShieldAlert size={15} />
+                  <strong>包含本地 Python 脚本代码 — 请确认来源可信后再安装</strong>
+                </div>
+                {pythonEntries.length > 0 && (
+                  <Disclosure label={`查看 Python 处理器源码 (${pythonEntries.length})`}>
+                    <div className="nm-inspect-code-list">
+                      {pythonEntries.map(([slug, src]) => (
+                        <div key={slug}>
+                          <code>handlers/{slug}.py</code>
+                          <pre className="nm-inspect-code">{src}</pre>
+                        </div>
+                      ))}
+                    </div>
+                  </Disclosure>
+                )}
+              </div>
+            )}
+            {!!inspect.dependencies?.length && (
+              <section>
+                <h3>所需依赖</h3>
+                {inspect.dependencies.map((dep) => (
+                  <div key={dep}>
+                    <code>{dep}</code>{!NODE_SPEC_MAP[dep] && <small> · 尚未安装</small>}
+                  </div>
+                ))}
+              </section>
+            )}
+          </div>
+        </Modal>
+        );
+      })()}
+
+      {pendingRemove && (
+        <Modal
+          visible
+          alignCenter
+          title={`卸载「${pendingRemove.name}」`}
+          className="workbench-modal"
+          okText="确认卸载"
+          confirmLoading={busy}
+          onOk={() => void handleConfirmRemove()}
+          onCancel={() => { if (!busy) setPendingRemove(null); }}
+        >
+          <p>将移除此自定义节点包的本地安装文件。已保存流程中若包含该节点，会在缺失列表提示重新安装。</p>
+        </Modal>
+      )}
+
+      {wizardOpen && (
+        <CustomNodeWizardModal
+          initialBundle={editingBundle}
+          onClose={() => {
+            setWizardOpen(false);
+            setEditingBundle(null);
+          }}
+          onInstalled={(result) => {
+            setWizardOpen(false);
+            setEditingBundle(null);
+            void (async () => {
+              const fresh = await fetchNodeManagerPackages();
+              const installedPkg = fresh.packages?.find((p) => p.id === result.packageId);
+              const needsSetup = Boolean(installedPkg && (installedPkg.status === "needs_config" || installedPkg.status === "config_invalid"));
+              setNoticeMsg(`已安装自定义节点包「${installedPkg?.name ?? result.packageId}」v${result.version}`);
+              if (filter === "community") setFilter("all");
+              selectPackage(result.packageId, {
+                nodeType: result.nodeTypes[0],
+                drawerOpen: true,
+                drawerTab: needsSetup ? "config" : "nodes",
+              });
+            })();
+          }}
+        />
+      )}
+    </Modal>
+  );
+}

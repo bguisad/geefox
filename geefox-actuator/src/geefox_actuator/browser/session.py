@@ -164,25 +164,87 @@ class BrowserSession:
         self.network_taps: dict[str, NetworkTapBuffer] = {}
         self.recent_api_log: deque[dict[str, Any]] = deque(maxlen=60)
         self._started = False
+        self._browser_disabled = False
+        self._pending_browser_config: dict[str, Any] | None = None
         self.execution_lock = asyncio.Lock()
+        self.preview_lock = asyncio.Lock()
+        self.awaiting_human: bool = False
         self.browser_revision = 0
         self._preview_popup: tuple[Page, str, float] | None = None
         self._preview_press: PreviewPress | None = None
 
+    @property
+    def is_started(self) -> bool:
+        return self._started and self.context is not None
+
+    def set_browser_disabled(self, disabled: bool) -> None:
+        self._browser_disabled = disabled
+        if disabled:
+            self._pending_browser_config = None
+
+    def configure_browser_launch(
+        self,
+        *,
+        ctx_opts: dict[str, Any],
+        headers: dict[str, str] | None = None,
+        cookies: list[dict[str, Any]] | None = None,
+        blocked_types: set[str] | None = None,
+        viewport: dict[str, int] | None = None,
+    ) -> None:
+        self._browser_disabled = False
+        self._pending_browser_config = {
+            "ctx_opts": dict(ctx_opts),
+            "headers": dict(headers or {}),
+            "cookies": list(cookies or []),
+            "blocked_types": set(blocked_types or ()),
+            "viewport": dict(viewport) if viewport else None,
+        }
+
+    async def apply_browser_config(self, page: Page, cfg: dict[str, Any]) -> None:
+        if cfg.get("viewport"):
+            await page.set_viewport_size(cfg["viewport"])
+        headers = cfg.get("headers") or {}
+        if headers:
+            await page.context.set_extra_http_headers({k: str(v) for k, v in headers.items()})
+        cookies = cfg.get("cookies") or []
+        if cookies:
+            await page.context.add_cookies(cookies)
+        blocked_set = cfg.get("blocked_types") or set()
+        if blocked_set:
+            async def _block_handler(route: Any) -> None:
+                if route.request.resource_type in blocked_set:
+                    await route.abort()
+                else:
+                    await route.continue_()
+
+            await page.context.route("**/*", _block_handler)
+
     async def ensure_started(self, **context_opts: Any) -> Page:
+        if self._browser_disabled:
+            raise RuntimeError("当前流程在「流程入口」中设为纯无浏览器模式 (none)，禁止启动或访问浏览器节点。")
+        pending = self._pending_browser_config
         if self._started and self.context:
             # Prune closed pages except if stack becomes empty
             self._page_stack = [p for p in self._page_stack if not p.is_closed()]
             if not self._page_stack:
                 page = await self.context.new_page()
                 self.push_page(page)
-            return self._page_stack[-1]
+            else:
+                page = self._page_stack[-1]
+            if pending is not None:
+                self._pending_browser_config = None
+                await self.apply_browser_config(page, pending)
+            return page
 
-        context_opts.setdefault("viewport", {"width": 1440, "height": 900})
-        self.context = await self.provider.new_context(**context_opts)
+        merged_opts = {**(pending.get("ctx_opts", {}) if pending else {}), **context_opts}
+        merged_opts.setdefault("viewport", {"width": 1440, "height": 900})
+        self.context = await self.provider.new_context(**merged_opts)
         page = await self.context.new_page()
         self.push_page(page)
         self._started = True
+        if pending is not None:
+            self._pending_browser_config = None
+            await self.apply_browser_config(page, pending)
         return page
 
     @property
@@ -563,3 +625,6 @@ class BrowserSession:
         await self.provider.close()
         self._page_stack.clear()
         self._started = False
+        self._browser_disabled = False
+        self._pending_browser_config = None
+        self.awaiting_human = False

@@ -6,6 +6,7 @@ import { StudioButton } from "@/components/ui/StudioButton";
 import { WorkflowThumbnail } from "@/components/WorkflowThumbnail";
 import { copyWorkflow, createWorkflow, deleteDraft, listDrafts, parseWorkflow, saveDraft, type WorkflowDraft } from "@/engine/workflowDrafts";
 import type { GFlowWorkflow, WorkflowOperation, WorkflowOperationResult } from "@/protocol/types";
+import { useAgentChatStore } from "@/store/useAgentChatStore";
 import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 
 export interface WorkflowFilesHandle {
@@ -119,6 +120,8 @@ export function WorkflowFiles({ busy, switchingBlocked, agentWorkflowId, saveAnc
       pending.current = null;
       window.clearTimeout(timer.current);
     }
+    void useAgentChatStore.getState().deleteWorkflowHistory(id);
+    useWorkflowStore.getState().clearWorkflowRunState(id);
     const state = useWorkflowStore.getState();
     if (state.workflow.id === id) {
       withoutAutosave(() => {

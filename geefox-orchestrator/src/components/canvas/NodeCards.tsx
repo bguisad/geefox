@@ -1,5 +1,6 @@
 import React, { memo, useRef, useState, type CSSProperties } from "react";
 import {
+  AlertTriangle,
   Braces,
   CheckCircle2,
   Loader2,
@@ -7,6 +8,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { CATEGORY_MAP, GFlowNode, NODE_SPEC_MAP, nodeDisplayName } from "@/protocol/types";
+import { useNodeCatalog } from "@/engine/nodePackages";
 import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { getNodeIcon } from "@/components/nodeVisuals";
 import { StudioButton } from "@/components/ui/StudioButton";
@@ -18,6 +20,7 @@ const BRANCH_ROW_HEIGHT = 22;
 const nodeColors: Record<string, string> = {
   context: "#3263e8", interact: "#245dce", wait: "#a96120",
   extract: "#128077", control: "#6554c8", data: "#7851d3",
+  network: "#0284c7", ai_doc: "#7c3aed", storage: "#d97706",
 };
 export const nodeCardHeight = (branches: number) => branches > 1 ? NODE_CARD_HEIGHT + 8 + BRANCH_ROW_HEIGHT * branches : NODE_CARD_HEIGHT;
 export const branchPortY = (index: number) => NODE_CARD_HEIGHT + 4 + BRANCH_ROW_HEIGHT * (index + 0.5);
@@ -53,6 +56,7 @@ function displayBinding(value: unknown): React.ReactNode {
 function summarizeNodeConfig(node: GFlowNode): React.ReactNode {
   const cfg = node.config || {};
   if (node.type === "flow.start") {
+    if (cfg.browserMode === "none") return "无浏览器轻量模式";
     const blocked = Array.isArray(cfg.blockResources) && cfg.blockResources.length > 0
       ? ` · 屏蔽 ${cfg.blockResources.length} 类资源`
       : "";
@@ -82,6 +86,7 @@ function summarizeNodeConfig(node: GFlowNode): React.ReactNode {
     return <>数据集 · {displayBinding(cfg.datasetName) ?? "default"}{src && <> · {src}</>}</>;
   }
   if (node.type === "code.script") {
+    if (cfg.runtime === "purePython") return "Python 纯脚本 (不启浏览器)";
     return cfg.runtime === "playwrightPython" ? "Python Playwright (async def run)" : "Browser JS (page.evaluate)";
   }
   if (node.type === "page.emulate") {
@@ -93,6 +98,42 @@ function summarizeNodeConfig(node: GFlowNode): React.ReactNode {
   if (node.type === "interact.pointer") {
     return cfg.operation === "wheel" ? <>滚轮 {displayBinding(cfg.deltaX)} / {displayBinding(cfg.deltaY)}</>
       : <>{cfg.operation === "move" ? "移动" : "点击"} · ({displayBinding(cfg.x)}, {displayBinding(cfg.y)})</>;
+  }
+  if (node.type === "control.human_checkpoint") {
+    return <>人工介入 · {displayBinding(cfg.title) ?? "等待操作完成"}</>;
+  }
+  if (node.type === "data.text_parse") {
+    return <>文本解析 ({cfg.operation || "regexExtract"})</>;
+  }
+  if (node.type === "data.batch") {
+    return <>批量聚合 · {displayBinding(cfg.items) ?? "未绑定列表"}</>;
+  }
+  if (node.type === "net.http_request") {
+    return <>{cfg.method || "GET"} {displayBinding(cfg.url) ?? "未填 URL"}</>;
+  }
+  if (node.type === "net.notify") {
+    return <>消息推送 · {displayBinding(cfg.title) ?? "消息通知"}</>;
+  }
+  if (node.type === "io.cache") {
+    return <>{cfg.operation || "filterNew"} · {displayBinding(cfg.key || cfg.keys) ?? (cfg.namespace || "default")}</>;
+  }
+  if (node.type === "doc.parse") {
+    return <>文档解析 ({cfg.format || "auto"})</>;
+  }
+  if (node.type === "ai.llm") {
+    return <>大模型 ({cfg.outputMode || "text"}) · {displayBinding(cfg.prompt) ?? "未填提示词"}</>;
+  }
+  if (node.type === "doc.ocr") {
+    return <>图像识别 · {displayBinding(cfg.artifactId || cfg.filePath || cfg.base64Data) ?? "未绑定图像"}</>;
+  }
+  if (node.type === "io.file") {
+    return <>文件 ({cfg.operation || "readJson"}) · {displayBinding(cfg.path) ?? "未填路径"}</>;
+  }
+  if (node.type === "io.database") {
+    return <>数据库 ({cfg.operation || "query"}) · {displayBinding(cfg.table || cfg.sql) ?? "未配置"}</>;
+  }
+  if (node.type === "system.shell") {
+    return <>系统命令 · {displayBinding(cfg.command) ?? "未填写命令"}</>;
   }
   if (cfg.locator?.selector) {
     return `${cfg.locator.strategy || "css"}: ${cfg.locator.selector}`;
@@ -118,6 +159,7 @@ function formatSampleBadge(sample: any): string {
 interface CardProps { node: GFlowNode; selected: boolean }
 
 export const ActionNodeCard = memo(({ node: gNode, selected }: CardProps) => {
+  useNodeCatalog();
   const spec = NODE_SPEC_MAP[gNode.type];
   const cat = spec ? CATEGORY_MAP[spec.category] : undefined;
   const color = nodeColors[spec?.category] || cat?.color || "var(--accent)";
@@ -128,11 +170,17 @@ export const ActionNodeCard = memo(({ node: gNode, selected }: CardProps) => {
   const errorMsg = useWorkflowStore((s) => s.nodeErrors[gNode.id]);
   const sample = useWorkflowStore((s) => s.pinnedSamples[gNode.id]);
 
+  const unavailable = !gNode.disabled && spec?.availability?.usable === false;
+  const unavailLabel = spec?.availability?.status === "needs_config"
+    ? "待配置"
+    : spec?.availability?.status === "config_invalid"
+      ? "配置异常"
+      : "已停用";
   const handles = spec?.outputHandles || [{ id: "out", label: "输出" }];
   const summary = status === "error" ? errorMsg || "执行失败" : summarizeNodeConfig(gNode);
 
   return (
-    <div className="flow-card" data-selected={selected} data-status={status}
+    <div className="flow-card" data-selected={selected} data-status={status} data-unavailable={unavailable ? "true" : undefined}
       style={{ "--node-accent": color, "--node-body-height": `${NODE_CARD_HEIGHT}px`,
         "--branch-row-height": `${BRANCH_ROW_HEIGHT}px` } as CSSProperties}>
       <div className="flow-card-body">
@@ -153,6 +201,11 @@ export const ActionNodeCard = memo(({ node: gNode, selected }: CardProps) => {
           {duration === undefined ? formatSampleBadge(sample) : `${Math.round(duration)} ms`}
         </span>}
         {status === "skipped" && <span className="node-execution-readout text-amber-300">已跳过</span>}
+        {unavailable && (
+          <span className="flow-card-unavailable-badge" data-tooltip={spec?.availability?.reason || unavailLabel}>
+            <AlertTriangle size={12} /> {unavailLabel}
+          </span>
+        )}
       </div>
 
       {handles.length > 1 && (

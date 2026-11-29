@@ -14,8 +14,11 @@ from geefox_actuator.models.ir import GFlowNode
 from geefox_actuator.protocol import get_node_spec_map
 
 CHECKPOINT_TTL_SECONDS = 600
-_PRIVATE_KEYS = {"apikey", "authorization", "password", "secret", "token", "cookie", "cookies",
-                 "cookiesjson", "proxyurl", "headers", "extraheaders", "code"}
+_PRIVATE_KEYS = {
+    "apikey", "authorization", "password", "secret", "secretkey", "webhooksecret",
+    "smtppassword", "connectionurl", "authheadername", "token", "cookie", "cookies",
+    "cookiesjson", "proxyurl", "headers", "extraheaders", "code",
+}
 
 
 def sample_value(

@@ -41,6 +41,8 @@ class ActuatorEvent(BaseModel):
         "node.failed",
         "node.skipped",
         "node.paused",
+        "node.waiting_human",
+        "node.resumed",
         "loop.iteration",
         "item.emitted",
         "viewport.frame",
@@ -57,6 +59,7 @@ class ActuatorEvent(BaseModel):
     error: str | None = None
     pageUrl: str | None = None
     screenshotBase64: str | None = None
+    checkpointPrompt: dict[str, Any] | None = None
     message: str | None = None
     timestamp: str = Field(default_factory=utc_now_iso)
 

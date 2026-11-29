@@ -39,6 +39,13 @@ export function analyzeWorkflowDiagnostics(workflow: GFlowWorkflow): DiagnosticI
     if (spec.packageId && (spec.available === false || node.packageDigest && node.packageDigest !== spec.digest)) {
       issues.push({ nodeId: node.id, severity: "error", message: `「${node.label}」缺少依赖或所需版本，请重新安装节点包。` });
     }
+    if (!node.disabled && spec.availability && !spec.availability.usable) {
+      issues.push({
+        nodeId: node.id,
+        severity: "error",
+        message: `「${node.label}」当前不可用：${spec.availability.reason || "请在节点管理器中配置并启用。"}`,
+      });
+    }
 
     if (!spec.isEntry && !node.parentId && workflow.nodes.length > 1) {
       if (!connectedTargets.has(node.id) && !connectedSources.has(node.id)) {

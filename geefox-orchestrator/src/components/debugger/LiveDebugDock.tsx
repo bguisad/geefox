@@ -113,10 +113,15 @@ export function LiveDebugDock({ visible }: { visible: boolean }) {
   const handleActuatorEvent = useWorkflowStore((s) => s.handleActuatorEvent);
   const selectedTrace = useWorkflowStore((s) => s.selectedTrace);
   const selectTrace = useWorkflowStore((s) => s.selectTrace);
+  const traceAutoFollow = useWorkflowStore((s) => s.traceAutoFollow);
+  const setTraceAutoFollow = useWorkflowStore((s) => s.setTraceAutoFollow);
+  const isRunning = useWorkflowStore((s) => s.isRunning);
+  const agentEditing = useWorkflowStore(isAgentEditing);
   const stale = useWorkflowStore((s) => s.runSource !== null && s.runSource !== s.workflow);
   const trace = selectedTrace === null ? null : traces[selectedTrace];
   const failures = traces.filter((step) => step.status === "error");
   const dock = useRef<HTMLDivElement>(null);
+  const traceListRef = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(() => Number(readPreference("debug-height")) || 300);
   const [maxHeight, setMaxHeight] = useState(480);
   const minHeight = Math.min(150, maxHeight);
@@ -148,6 +153,11 @@ export function LiveDebugDock({ visible }: { visible: boolean }) {
       workspace.style.removeProperty("--debug-clearance");
     };
   }, [open, visible]);
+
+  useEffect(() => {
+    if (!open || tab !== "traces" || !traceAutoFollow || !traceListRef.current) return;
+    traceListRef.current.scrollTop = traceListRef.current.scrollHeight;
+  }, [open, tab, traceAutoFollow, traces.length, selectedTrace]);
 
   useEffect(() => {
     if (!actuatorOnline) return;
@@ -210,13 +220,24 @@ export function LiveDebugDock({ visible }: { visible: boolean }) {
           </StudioButton>
         ))}
       </div>
+      {(isRunning || agentEditing) && tab === "traces" && traces.length > 0 && (
+        <StudioButton
+          type="button"
+          className="studio-button debug-follow-toggle"
+          aria-pressed={traceAutoFollow}
+          title={traceAutoFollow ? "当前自动选中最新执行轨迹（点击历史步骤可暂停跟随）" : "恢复自动选中最新执行轨迹"}
+          onClick={() => setTraceAutoFollow(!traceAutoFollow)}
+        >
+          <span>{traceAutoFollow ? "跟随最新" : "恢复跟随最新"}</span>
+        </StudioButton>
+      )}
       {runFromAgent && <span className="debug-agent-source">GeeFox Agent 试跑</span>}
     </div>
       {stale && <p className="debug-stale">流程已编辑，以下是改动前的运行结果。</p>}
       {tab === "traces" ? (
         traces.length ? (
           <div className={"trace-layout " + (trace ? "trace-layout-selected" : "")}>
-            <div className="trace-list" aria-label="步骤列表">
+            <div ref={traceListRef} className="trace-list" aria-label="步骤列表">
               {traces.map((step, index) => {
                 const Icon = step.status === "running" ? Loader2
                   : step.status === "success" ? CheckCircle2 : step.status === "skipped" ? AlertCircle : XCircle;

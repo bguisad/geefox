@@ -4,6 +4,7 @@ import { InputNumber, Switch } from "@arco-design/web-react";
 import { StudioSelect as Select } from "@/components/ui/StudioSelect";
 import React, { useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
+  AlertTriangle,
   BookOpen,
   Braces,
   Link2,
@@ -11,17 +12,19 @@ import {
   Play,
   Plus,
   Shield,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
-import { CATEGORY_MAP, GFlowNode, NODE_LIBRARY_MAP, NODE_SPEC_MAP, NodeParamSpec, nodeDisplayName, type StepTrace, type StructuredFieldSpec } from "@/protocol/types";
+import { CATEGORY_MAP, GFlowNode, NODE_LIBRARY_MAP, NODE_SPEC_MAP, NodeParamSpec, nodeDisplayName, type GFlowWorkflow, type NodePackageMeta, type NodeSpec, type StepTrace, type StructuredFieldSpec } from "@/protocol/types";
 import { computeReachableScopeGroups, inferNodeOutputSchema, ScopeGroup } from "@/engine/scopeAnalyzer";
 import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { DatasetInspector } from "@/components/debugger/DatasetInspector";
 import { getNodeIcon } from "@/components/nodeVisuals";
 import { VariablePickerPopover } from "./VariablePickerPopover";
 import { CompositeNodeContents } from "./CompositeNodeContents";
-import { useNodeCatalog } from "@/engine/nodePackages";
+import { findPackageForTarget, useNodeCatalog } from "@/engine/nodePackages";
+import { openNodeManager } from "@/store/useNodeManagerStore";
 import { SmartLocatorEditor } from "./SmartLocatorEditor";
 import { FieldExtractorTable } from "./FieldExtractorTable";
 
@@ -40,11 +43,17 @@ function ParamValueEditor({
   value,
   onChange,
   scopeGroups,
+  nodeSpec,
+  workflow,
+  packages,
 }: {
   param: NodeParamSpec;
   value: any;
   onChange: (val: any) => void;
   scopeGroups: ScopeGroup[];
+  nodeSpec?: NodeSpec;
+  workflow?: GFlowWorkflow;
+  packages?: NodePackageMeta[];
 }) {
   const isRef = Boolean(value && typeof value === "object" && value.$kind === "ref");
   const isExpr = Boolean(value && typeof value === "object" && value.$kind === "expr");
@@ -86,7 +95,7 @@ function ParamValueEditor({
     setPickerOpen(false);
   };
 
-  const allowBindingSwitch = !["multiselect", "fieldExtractorList", "locator", "kv"].includes(param.kind);
+  const allowBindingSwitch = !["multiselect", "fieldExtractorList", "locator", "kv", "profileSelect"].includes(param.kind);
   const tokens = mode === "literal" && typeof value === "string" ? extractTemplateTokens(value) : [];
 
   return (
@@ -179,6 +188,43 @@ function ParamValueEditor({
               aria-label={param.label}
             />
           )}
+
+          {param.kind === "profileSelect" && (() => {
+            const profiles = nodeSpec?.profiles ?? [];
+            const defaultProfile = profiles.find((p) => p.isDefault) ?? profiles[0];
+            const options = [
+              { value: "", label: defaultProfile ? `跟随默认 (${defaultProfile.name})` : "跟随默认配置" },
+              ...profiles.map((p) => ({
+                value: p.id,
+                label: `${p.name}${p.isDefault ? " (默认)" : ""}${p.valid ? "" : " · 未完整"}`,
+              })),
+            ];
+            return (
+              <div className="inspector-profile-field">
+                <Select
+                  id={inputId}
+                  value={String(value ?? "")}
+                  onChange={onChange}
+                  className="w-full"
+                  options={options}
+                  aria-label={param.label}
+                />
+                <StudioButton
+                  type="button"
+                  className="studio-button inspector-profile-manage"
+                  onClick={() => openNodeManager({
+                    packageId: nodeSpec?.managerPackageId || findPackageForTarget(packages, nodeSpec?.configTargetId || nodeSpec?.type)?.id,
+                    nodeType: nodeSpec?.type,
+                    targetId: nodeSpec?.configTargetId ?? undefined,
+                    openConfig: true,
+                    workflowContext: workflow,
+                  })}
+                >
+                  <SlidersHorizontal size={13} /><span>管理配置</span>
+                </StudioButton>
+              </div>
+            );
+          })()}
 
           {param.kind === "boolean" && (
             <label className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-1.5 text-xs text-slate-300 cursor-pointer">
@@ -618,6 +664,9 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
         value={Object.hasOwn(node.config, p.key) ? node.config[p.key] : spec?.defaultConfig?.[p.key]}
         onChange={(val) => updateNodeConfig(node.id, { [p.key]: val })}
         scopeGroups={scopeGroups}
+        nodeSpec={spec}
+        workflow={workflow}
+        packages={catalog?.packages}
       />
     );
   };
@@ -671,7 +720,58 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
           </p>}
           {spec?.packageId && (spec.available === false || node.packageDigest && node.packageDigest !== spec.digest)
             && <p className="composite-error" role="alert">此节点需要重新安装原始版本或缺少的依赖。</p>}
-          {spec?.packageId && <CompositeNodeContents key={node.type} type={node.type} />}
+          {!node.disabled && spec?.availability?.usable === false && (
+            <div className="inspector-unavailable-banner" role="alert">
+              <div className="inspector-unavailable-copy">
+                <AlertTriangle size={15} />
+                <div>
+                  <strong>
+                    {spec.availability.status === "needs_config"
+                      ? "节点待配置"
+                      : spec.availability.status === "config_invalid"
+                        ? "节点配置异常"
+                        : "节点已停用"}
+                  </strong>
+                  <p>{spec.availability.reason || "请先在节点管理器中完成配置并启用后使用。"}</p>
+                </div>
+              </div>
+              <StudioButton
+                type="button"
+                className="studio-button primary-button"
+                onClick={() => openNodeManager({
+                  packageId: spec.managerPackageId || spec.packageId || undefined,
+                  nodeType: node.type,
+                  targetId: spec.configTargetId ?? undefined,
+                  openConfig: true,
+                  guideMessage: spec.availability?.reason,
+                  workflowContext: workflow,
+                })}
+              >
+                去节点管理器配置
+              </StudioButton>
+            </div>
+          )}
+          {spec?.packageId && (!spec.implementation || spec.implementation === "composite") && (
+            <CompositeNodeContents key={node.type} type={node.type} />
+          )}
+          {spec?.packageId && (spec.implementation === "http_template" || spec.implementation === "python_handler") && (
+            <div className="inspector-custom-node-bar">
+              <span>{spec.implementation === "http_template" ? "HTTP 模板自定义节点" : "Python 处理器自定义节点"}</span>
+              <StudioButton
+                type="button"
+                className="studio-button"
+                onClick={() => openNodeManager({
+                  packageId: spec.managerPackageId || spec.packageId || undefined,
+                  nodeType: node.type,
+                  targetId: spec.configTargetId ?? undefined,
+                  openConfig: false,
+                  workflowContext: workflow,
+                })}
+              >
+                在节点管理器中查看 / 编辑
+              </StudioButton>
+            </div>
+          )}
           {params.filter((param) => !isAdvancedParam(param)).map(renderParam)}
           {(scalarPreset || node.type === "page.navigate") && <>
             <StudioButton className="disclosure-trigger inspector-advanced-trigger" aria-expanded={advancedOpen}

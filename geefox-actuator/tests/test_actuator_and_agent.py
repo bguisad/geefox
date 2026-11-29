@@ -1575,3 +1575,183 @@ async def test_stop_returns_partial_receipt_without_waiting_for_current_step(tmp
                 if not request.done():
                     request.cancel()
                     await asyncio.gather(request, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_agent_catalog_availability_guard_and_interactive_tools(tmp_path: Path):
+    from geefox_actuator.node_manager import NodeManagerStore
+    from geefox_actuator.protocol import load_node_specs
+    from geefox_agent.agent import build_agent_system_prompt
+
+    nm = NodeManagerStore(tmp_path / "nm")
+    nm.save_profile(
+        "builtin.cache",
+        "prof_local",
+        name="本地缓存",
+        is_default=True,
+        enable_after_save=True,
+        values={"driver": "sqlite_local", "dbName": "agent_cache.db"},
+    )
+    catalog = nm.enrich_catalog(load_node_specs())
+    prompt = build_agent_system_prompt({"nodes": [], "edges": []}, catalog=catalog)
+    cache_line = next(line for line in prompt.splitlines() if line.startswith("- `io.cache`"))
+    llm_line = next(line for line in prompt.splitlines() if line.startswith("- `ai.llm`"))
+    assert "[AVAILABLE | Profiles: 本地缓存(默认)]" in cache_line
+    assert "[UNAVAILABLE | status=needs_config | packageId=builtin.ai_doc" in llm_line
+
+    toolkit = ActuatorToolkit(
+        graph_builder=CanvasGraphBuilder(installed_specs=catalog["nodes"]),
+        actuator_url="http://127.0.0.1:1",
+        catalog=catalog,
+    )
+    try:
+        blocked, patches, _ = await toolkit.execute_tool(
+            "canvas_upsert_node",
+            {"id": "llm1", "label": "LLM", "type": "ai.llm", "connectFromId": "start", "config": {"prompt": "hi"}},
+        )
+        assert blocked["ok"] is False
+        assert blocked["errorCode"] == "NODE_UNAVAILABLE"
+        assert blocked["availability"]["status"] == "needs_config"
+        assert patches == []
+
+        setup_res, _, setup_extra = await toolkit.execute_tool(
+            "agent_request_node_setup",
+            {"summary": "需要先配置大模型节点", "nodes": [{"nodeType": "ai.llm", "reason": "用于结构化提取"}]},
+        )
+        assert setup_res["ok"] is True
+        assert setup_res["awaitingUser"] is True
+        assert setup_extra and setup_extra["type"] == "node_setup_required"
+        assert setup_extra["payload"]["nodes"][0]["packageId"] == "builtin.ai_doc"
+
+        ask_res, _, ask_extra = await toolkit.execute_tool(
+            "agent_ask_user",
+            {
+                "title": "确认去重缓存方案",
+                "questions": [{
+                    "id": "cache_choice",
+                    "question": "选择去重存储位置？",
+                    "options": [
+                        {"value": "sqlite", "label": "内置本地 SQLite", "recommended": True},
+                        {"value": "redis", "label": "外部 Redis"},
+                    ],
+                }],
+            },
+        )
+        assert ask_res["ok"] is True
+        assert ask_res["awaitingUser"] is True
+        assert ask_extra and ask_extra["type"] == "user_question"
+        assert ask_extra["payload"]["questions"][0]["options"][0]["recommended"] is True
+    finally:
+        await toolkit.close()
+
+
+@pytest.mark.asyncio
+async def test_agent_terminates_cleanly_on_awaiting_user_input(monkeypatch):
+    turn_index = 0
+    tool_calls_seen: list[str] = []
+
+    async def create_completion(**kwargs):
+        nonlocal turn_index
+        current = turn_index
+        turn_index += 1
+        if current == 1:
+            assert "tools" not in kwargs
+
+        async def stream():
+            if current == 0:
+                args = json.dumps({
+                    "title": "请确认方案",
+                    "questions": [{"id": "q1", "question": "使用哪种解析方式？", "options": [{"value": "http", "label": "纯 HTTP"}]}],
+                }, ensure_ascii=False)
+                call = SimpleNamespace(index=0, id="call_ask", function=SimpleNamespace(name="agent_ask_user", arguments=args))
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="", tool_calls=[call]))])
+            else:
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="请在卡片中选择后提交。", tool_calls=[]))])
+
+        return stream()
+
+    async def aclose():
+        pass
+
+    class FakeToolkit:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def execute_tool(self, name, _args):
+            tool_calls_seen.append(name)
+            return (
+                {"ok": True, "awaitingUser": True},
+                [],
+                {"type": "user_question", "payload": {"title": "请确认方案", "questions": []}},
+            )
+
+        close = staticmethod(aclose)
+
+    fake_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create_completion)), close=aclose
+    )
+    monkeypatch.setattr("geefox_agent.agent.AsyncOpenAI", lambda **_kwargs: fake_client)
+    monkeypatch.setattr("geefox_agent.agent.ActuatorToolkit", FakeToolkit)
+    agent = GeeFoxRuleAgent(LLMSettings(apiKey="test"))
+    events = [event async for event in agent.stream_session([{"role": "user", "content": "抓个需要选择的网站"}])]
+    assert tool_calls_seen == ["agent_ask_user"]
+    assert any(ev.get("type") == "user_question" for ev in events)
+    assert any(ev.get("type") == "done" for ev in events)
+
+
+@pytest.mark.asyncio
+async def test_agent_dry_run_does_not_auto_skip_human_checkpoint(monkeypatch):
+    from typing import Any
+    from unittest.mock import AsyncMock
+
+    builder = CanvasGraphBuilder()
+    builder.ensure_start_node()
+    builder.upsert_node(
+        node_id="human1",
+        node_type="control.human_checkpoint",
+        label="Human Check",
+        config={"title": "人工验证", "timeoutSeconds": 240},
+        connect_from_id="start",
+    )
+
+    captured: dict[str, Any] = {}
+
+    class FakeHttpClient:
+        def __init__(self, *, timeout: float = 0.0, **_kwargs):
+            captured["timeout"] = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def post(self, _url: str, *, json: dict[str, Any]):
+            captured["payload"] = json
+            return SimpleNamespace(
+                status_code=200,
+                raise_for_status=lambda: None,
+                json=lambda: {
+                    "runId": "run_h1",
+                    "status": "completed",
+                    "durationMs": 50.0,
+                    "traces": [],
+                    "datasets": {},
+                    "state": {},
+                },
+            )
+
+        async def aclose(self):
+            pass
+
+    toolkit = ActuatorToolkit(graph_builder=builder, actuator_url="http://127.0.0.1:8765")
+    monkeypatch.setattr(toolkit, "_use_remote_actuator", AsyncMock(return_value=True))
+    monkeypatch.setattr("geefox_agent.toolkit.httpx.AsyncClient", FakeHttpClient)
+
+    try:
+        report, _, _ = await toolkit.execute_tool("actuator_dry_run_workflow", {})
+        assert report["ok"] is True
+        assert captured["payload"]["autoSkipHumanCheckpoints"] is False
+        assert captured["timeout"] >= 300.0
+    finally:
+        await toolkit.close()

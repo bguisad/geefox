@@ -9,6 +9,8 @@ import { FlowCanvas, type QuickNodeDrop } from "@/components/canvas/FlowCanvas";
 import { LiveDebugDock } from "@/components/debugger/LiveDebugDock";
 import { BrowserPreview } from "@/components/debugger/BrowserPreview";
 import { CanvasRunPreview } from "@/components/debugger/CanvasRunPreview";
+import { HumanCheckpointOverlay } from "@/components/debugger/HumanCheckpointOverlay";
+import { NodeManagerModal } from "@/components/nodes/NodeManagerModal";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioTooltipLayer } from "@/components/ui/StudioTooltipLayer";
 import { NodeInspector } from "@/components/inspector/NodeInspector";
@@ -340,6 +342,8 @@ export function App() {
           {saveFeedback && <WorkspaceNotice feedback={saveFeedback} dismissLabel="关闭保存提示" onDismiss={() => setSaveFeedback(null)} />}
         </div>}
       </main>
+      <NodeManagerModal workflowContext={workflow} actuatorOnline={actuatorOnline} />
+      <HumanCheckpointOverlay />
       <StudioTooltipLayer />
     </div>
   );

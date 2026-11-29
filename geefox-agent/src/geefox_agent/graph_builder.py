@@ -50,12 +50,29 @@ class CanvasGraphBuilder:
                 nodes=[],
                 edges=[],
             )
-        self._spec_map = {**get_node_spec_map(), **{
-            spec["type"]: spec for spec in installed_specs or [] if spec.get("packageId")
-        }}
+        self._spec_map = {
+            **get_node_spec_map(),
+            **{spec["type"]: spec for spec in (installed_specs or []) if spec.get("type")},
+        }
 
     def describe_node(self, node_type: str) -> dict[str, Any] | None:
         return self._spec_map.get(node_type)
+
+    def get_node_availability(self, node_type: str) -> dict[str, Any]:
+        spec = self._spec_map.get(node_type, {})
+        avail = spec.get("availability")
+        if isinstance(avail, dict):
+            return avail
+        if spec.get("available") is False:
+            return {
+                "status": "missing_dependency",
+                "usable": False,
+                "enabled": False,
+                "configured": False,
+                "missingFields": ["dependency"],
+                "reason": f"节点 {node_type} 缺少依赖，请先安装所需节点。",
+            }
+        return {"status": "available", "usable": True, "enabled": True, "configured": True, "missingFields": [], "reason": ""}
 
     def search_custom_nodes(self, query: str) -> list[dict[str, Any]]:
         terms = query.casefold().split()

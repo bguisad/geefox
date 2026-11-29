@@ -191,7 +191,8 @@ async function refreshPreviewFrame(sessionId: string, signal?: AbortSignal) {
 export function BrowserPreview() {
   const sessionId = useWorkflowStore((s) => s.sessionId);
   const serverOnline = useWorkflowStore((s) => s.actuatorOnline);
-  const busy = useWorkflowStore((s) => s.isRunning || isAgentEditing(s));
+  const humanCheckpoint = useWorkflowStore((s) => s.activeHumanCheckpoint);
+  const busy = useWorkflowStore((s) => (s.isRunning || isAgentEditing(s)) && !s.activeHumanCheckpoint);
   const pickerActive = useWorkflowStore((s) => s.elementPickerActive);
   const pickerOptions = useWorkflowStore((s) => s.elementPickerOptions);
   const cancelElementPicker = useWorkflowStore((s) => s.cancelElementPicker);
@@ -334,6 +335,14 @@ export function BrowserPreview() {
   useEffect(() => {
     setUrl(isBlank ? "" : pageUrl);
   }, [pageUrl, isBlank]);
+
+  useEffect(() => {
+    if (!humanCheckpoint) return;
+    setHoverEnabled(false);
+    setHovered(null);
+    setPinned(null);
+    setSelection(null);
+  }, [humanCheckpoint?.checkpointId]);
 
   useEffect(() => {
     if (pickerActive) {
@@ -627,8 +636,9 @@ export function BrowserPreview() {
     const version = release ? expectedVersion
       : isHistoryAction(action) ? streamedVersion ?? history?.pageVersion ?? state.livePageVersion ?? undefined
       : stream.ready.current ? displayed?.pageVersion : state.livePageVersion ?? undefined;
+    const blocked = (state.isRunning || isAgentEditing(state)) && !state.activeHumanCheckpoint;
     if (!release && (state.sessionId !== sessionId || (!version && action.action !== "home")
-      || (expectedVersion && expectedVersion !== version) || state.isRunning || isAgentEditing(state) || !state.actuatorOnline)) return;
+      || (expectedVersion && expectedVersion !== version) || blocked || !state.actuatorOnline)) return;
     const last = queuedActions.current.at(-1);
     const sameTarget = last?.sessionId === sessionId && last.pageVersion === version;
     if (sameTarget && isPointerAction(action) && isPointerAction(last)) {
@@ -655,7 +665,8 @@ export function BrowserPreview() {
         const current = useWorkflowStore.getState();
         const releasing = isPointerRelease(next);
         const sameSession = current.sessionId === target;
-        if (!releasing && (!sameSession || current.isRunning || isAgentEditing(current) || !current.actuatorOnline)) continue;
+        const currentBlocked = (current.isRunning || isAgentEditing(current)) && !current.activeHumanCheckpoint;
+        if (!releasing && (!sameSession || currentBlocked || !current.actuatorOnline)) continue;
         const captureScreenshot = next.action !== "cancel" && sameSession && !stream.ready.current;
         try {
           const response = await fetch(`/api/actuator/sessions/${target}/preview-action`, {
@@ -766,15 +777,18 @@ export function BrowserPreview() {
   const loadPreview = async (navigate: boolean) => {
     const state = useWorkflowStore.getState();
     const address = url.trim();
-    if (preparingPicker || state.isRunning || isAgentEditing(state) || !state.actuatorOnline || (navigate && !address)) return;
+    const inHumanCheckpoint = Boolean(state.activeHumanCheckpoint);
+    const blocked = (state.isRunning || isAgentEditing(state)) && !inHumanCheckpoint;
+    if (preparingPicker || blocked || !state.actuatorOnline || (navigate && !address)) return;
     const target = /^[a-z][a-z0-9+.-]*:/i.test(address) ? address : `https://${address}`;
-    state.setIsRunning(true);
+    if (!inHumanCheckpoint) state.setIsRunning(true);
     setOpening(true);
     setError("");
     try {
       const prefix = `/api/actuator/sessions/${sessionId}`;
       const streaming = navigate && stream.ready.current;
-      const response = navigate ? await fetch(`${prefix}/${streaming ? "preview-navigate" : "recon"}`, {
+      const usePreviewNav = navigate && (streaming || inHumanCheckpoint);
+      const response = navigate ? await fetch(`${prefix}/${usePreviewNav ? "preview-navigate" : "recon"}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: target, settleMs: 450 }),
@@ -782,6 +796,10 @@ export function BrowserPreview() {
       const data = await response.json();
       if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : `浏览器预览更新失败（HTTP ${response.status}）`);
       if (streaming) return;
+      if (usePreviewNav) {
+        await refreshPreviewFrame(sessionId);
+        return;
+      }
       if (!data.screenshotBase64) {
         if (!navigate) state.setLiveViewport(null);
         throw new Error(navigate ? "浏览器暂未返回画面" : "浏览器现场已回收，可以通过地址栏重新打开页面。");
@@ -791,7 +809,7 @@ export function BrowserPreview() {
       setError(err instanceof Error ? err.message : "浏览器预览更新失败");
     } finally {
       setOpening(false);
-      state.setIsRunning(false);
+      if (!inHumanCheckpoint) state.setIsRunning(false);
     }
   };
 

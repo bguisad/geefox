@@ -31,17 +31,41 @@ MAX_FINAL_REVIEW_TURNS = 2
 FINAL_REVIEW_TOOLS = [tool for tool in OPENAI_TOOLS_SCHEMA if tool["function"]["name"] == OUTPUT_REVIEW_TOOL]
 
 
-def build_agent_system_prompt(current_workflow: dict[str, Any], *, workspace_enabled: bool = False) -> str:
-    specs = load_node_specs()
+def build_agent_system_prompt(
+    current_workflow: dict[str, Any],
+    *,
+    workspace_enabled: bool = False,
+    catalog: dict[str, Any] | None = None,
+) -> str:
+    specs = catalog if catalog and catalog.get("nodes") else load_node_specs()
     node_catalog_lines: list[str] = []
     for n in specs.get("nodes", []):
         param_keys = [
             f"{p['key']}({'|'.join(option['value'] for option in p['options']) if p.get('options') else p['kind']})"
             for p in n.get("params", [])
         ]
+        avail = n.get("availability") if isinstance(n.get("availability"), dict) else None
+        usable = True if avail is None else bool(avail.get("usable", True))
+        if usable:
+            profiles = [p for p in (n.get("profiles") or []) if isinstance(p, dict) and p.get("valid", True)]
+            prof_text = (
+                " | Profiles: " + ", ".join(f"{p['name']}(默认)" if p.get("isDefault") else str(p["name"]) for p in profiles)
+                if profiles else ""
+            )
+            status_tag = f" [AVAILABLE{prof_text}]"
+        else:
+            pkg_id = (
+                n.get("managerPackageId")
+                or ((avail.get("configTarget") or {}) if avail else {}).get("packageId")
+                or n.get("packageId")
+                or "builtin.core"
+            )
+            missing = ",".join((avail or {}).get("missingFields") or [])
+            missing_part = f" | missing={missing}" if missing else ""
+            status_tag = f" [UNAVAILABLE | status={(avail or {}).get('status')} | packageId={pkg_id}{missing_part}]"
         container_tag = " [CONTAINER: child nodes set parentId to this node's id]" if n.get("isContainer") else ""
         node_catalog_lines.append(
-            f"- `{n['type']}` ({n['label']}){container_tag}: {n['description']}\n"
+            f"- `{n['type']}` ({n['label']}){status_tag}{container_tag}: {n['description']}\n"
             f"  Params: {', '.join(param_keys)}"
         )
 
@@ -73,6 +97,13 @@ def build_agent_system_prompt(current_workflow: dict[str, Any], *, workspace_ena
 
     return f"""你是 **GeeFox Agent** —— 专为 `geefox-orchestrator` 与 `geefox-actuator` 设计的浏览器爬虫规则架构师。
 {workspace_rules}
+
+## 节点可用性、多方案提问与非浏览器能力规则（必须遵守）
+- **节点状态感知与配置引导**：上方目录中标为 `[AVAILABLE]` 的节点可直接编排使用；标为 `[UNAVAILABLE | ...]` 的节点当前尚未配置或被停用，**严禁将其传入 `canvas_upsert_node`**。
+  - 若需求用 `[AVAILABLE]` 节点即可完成，直接使用可用节点；
+  - 若任务**必须**用到某个 `[UNAVAILABLE]` 节点（如 `io.cache` 缓存/Redis 去重、`doc.ocr` 文档 OCR、`ai.llm` 大模型、`net.notify` 消息通知、`io.file`/`io.database`/`system.shell` 等），先调用 `agent_request_node_setup` 向用户展示「打开节点管理器并配置」卡片并说明所需配置项，等待用户配好开启后再继续。
+- **遇到复杂选择先问再干（不要一股脑建图）**：当需求存在多种合理方案或关键参数尚未明确时（例如：缓存选内置本地 SQLite 还是外部 Redis、缓存过期时间 TTL 设几天、已配置了多套 Profile 选用哪套、去重失败策略 `writeMode=none` vs `claimNx`、OCR/LLM 提取字段范围或通知渠道），先调用 `agent_ask_user` 给出带推荐项的选择卡片，确认后再建图。
+- **按需/无浏览器扩展能力**：`flow.start` 默认 `browserMode: "lazy"`，且支持 `"none"` 纯无浏览器模式。对于纯 HTTP API (`net.http_request`) + 缓存去重 (`io.cache`) + 文档/RSS/Excel/PDF 解析 (`doc.parse`) + 文本集合处理 (`data.text_parse` / `data.batch` / `purePython`) / 大模型 / 入库流程，可直接编排验证，无需强行访问网页勘探。
 
 ## 你的核心工作流（必须严格遵守）
 1. **真机渲染勘探优先（严禁盲猜选择器）**：
@@ -162,14 +193,15 @@ class GeeFoxRuleAgent:
             return
 
         try:
-            installed_specs = []
+            catalog: dict[str, Any] = {}
             try:
                 async with httpx.AsyncClient(timeout=3) as registry_client:
                     response = await registry_client.get(f"{active_cfg.actuatorUrl.rstrip('/')}/protocol/node-specs")
                     response.raise_for_status()
-                    installed_specs = response.json().get("nodes", [])
+                    catalog = response.json()
             except (httpx.HTTPError, ValueError):
-                pass
+                catalog = {}
+            installed_specs = catalog.get("nodes", [])
             graph_builder = CanvasGraphBuilder(current_workflow, installed_specs)
             client = AsyncOpenAI(
                 base_url=active_cfg.baseUrl,
@@ -185,6 +217,7 @@ class GeeFoxRuleAgent:
             actuator_url=active_cfg.actuatorUrl,
             session_id=session_id,
             workspace_session_id=workspace_session_id,
+            catalog=catalog,
         )
 
         workspace_enabled = workflow_operations is not None
@@ -192,7 +225,7 @@ class GeeFoxRuleAgent:
         latest_user_message = next((message.get("content") for message in reversed(messages) if message.get("role") == "user"), None)
         auto_create = requests_new_workflow(latest_user_message)
         conv: list[dict[str, Any]] = [
-            {"role": "system", "content": build_agent_system_prompt(graph_builder.snapshot_dict(), workspace_enabled=workspace_enabled)},
+            {"role": "system", "content": build_agent_system_prompt(graph_builder.snapshot_dict(), workspace_enabled=workspace_enabled, catalog=catalog or None)},
             *messages,
         ]
         revision = 0
@@ -207,6 +240,7 @@ class GeeFoxRuleAgent:
         rejected_scope_edits: dict[str, str] = {}
         last_workspace_error: str | None = None
         waiting_for_workflow = False
+        awaiting_user_input = False
 
         def needs_check() -> bool:
             return verification_required and verified_revision != revision
@@ -270,7 +304,11 @@ class GeeFoxRuleAgent:
                             verification_required = False
                             failed_checks = 0
                             rejected_scope_edits.clear()
-                            updated_prompt = build_agent_system_prompt(graph_builder.snapshot_dict(), workspace_enabled=True)
+                            updated_prompt = build_agent_system_prompt(
+                                graph_builder.snapshot_dict(),
+                                workspace_enabled=True,
+                                catalog=catalog or None,
+                            )
                             conv[0] = {"role": "system", "content": updated_prompt}
                         elif action == "rename" and operation["workflowId"] == active.id:
                             active.name = operation["name"]
@@ -361,13 +399,17 @@ class GeeFoxRuleAgent:
 
                 yield {"type": "status", "content": "thinking", "timestamp": utc_now_iso()}
 
-                stream = await client.chat.completions.create(
-                    model=active_cfg.model,
-                    messages=conv,  # type: ignore[arg-type]
-                    tools=FINAL_REVIEW_TOOLS if review_only else available_tools,  # type: ignore[arg-type]
-                    temperature=active_cfg.temperature,
-                    stream=True,
-                )
+                req_kwargs: dict[str, Any] = {
+                    "model": active_cfg.model,
+                    "messages": conv,
+                    "temperature": active_cfg.temperature,
+                    "stream": True,
+                }
+                if review_only:
+                    req_kwargs["tools"] = FINAL_REVIEW_TOOLS
+                elif not awaiting_user_input:
+                    req_kwargs["tools"] = available_tools
+                stream = await client.chat.completions.create(**req_kwargs)
 
                 stream_turn += 1
                 turn_id = f"turn_{stream_turn}"
@@ -418,7 +460,7 @@ class GeeFoxRuleAgent:
                 if not tool_calls_acc:
                     if review_only:
                         continue
-                    if not (rejected_scope_edits or needs_check() or needs_review()):
+                    if awaiting_user_input or not (rejected_scope_edits or needs_check() or needs_review()):
                         break
                     if tentative_text and streamed_text:
                         yield {"type": "text_discard", "turnId": turn_id, "timestamp": utc_now_iso()}
@@ -469,12 +511,31 @@ class GeeFoxRuleAgent:
 
                     async for event in call_tool(fn_name, parsed_args, tc["id"]):
                         yield event
+                        if (
+                            event.get("type") == "tool_result"
+                            and fn_name in ("agent_request_node_setup", "agent_ask_user")
+                            and isinstance(event.get("toolResult"), dict)
+                            and event["toolResult"].get("ok") is True
+                        ):
+                            awaiting_user_input = True
                     if review_only and parsed_args.get("decision") == "repair":
                         requested_repair = (last_review or {}).get("status") == "needs_repair"
+                if awaiting_user_input and assistant_text.strip():
+                    break
                 if review_only and (not needs_review() or requested_repair):
                     break
                 if needs_check() and failed_checks >= MAX_FAILED_VERIFICATIONS:
                     break
+
+            if awaiting_user_input:
+                yield {"type": "status", "content": "awaiting_user", "timestamp": utc_now_iso()}
+                yield {
+                    "type": "done",
+                    "workflow": graph_builder.snapshot_dict(),
+                    "verified": False,
+                    "timestamp": utc_now_iso(),
+                }
+                return
 
             if rejected_scope_edits:
                 reason = next(iter(rejected_scope_edits.values()))
