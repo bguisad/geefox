@@ -177,6 +177,7 @@ export interface DesktopTaskPage {
   page: number;
   pageSize: number;
   maxParallel: number;
+  captureStepScreenshots?: boolean;
   pendingCheckpoints?: PendingTaskCheckpoint[];
 }
 

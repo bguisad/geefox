@@ -37,20 +37,24 @@ interface AgentModelDraft {
 }
 
 export default function DesktopSettingsView({
-  general, startupMenus, dataDir, maxParallel, onSaveGeneral, onSaveTaskLimit, onPreviewTheme, onNotice,
+  general, startupMenus, dataDir, maxParallel, captureStepScreenshots, initialTab,
+  onSaveGeneral, onSaveTaskSettings, onPreviewTheme, onNotice,
 }: {
   general: DesktopGeneralSettings;
   startupMenus: ReadonlyArray<{ id: DesktopPage; label: string }>;
   dataDir?: string;
   maxParallel: number;
+  captureStepScreenshots: boolean;
+  initialTab?: { tab: "general" | "task" | "agent"; seq: number } | null;
   onSaveGeneral: (settings: DesktopGeneralSettings) => void;
-  onSaveTaskLimit: (limit: number) => Promise<void>;
+  onSaveTaskSettings: (settings: { maxParallel?: number; captureStepScreenshots?: boolean }) => Promise<void>;
   onPreviewTheme: (theme: DesktopTheme | null) => void;
   onNotice: (notice: OperationNotice) => void;
 }) {
-  const [tab, setTab] = useState("general");
+  const [tab, setTab] = useState<"general" | "task" | "agent">(() => initialTab?.tab ?? "general");
   const [draft, setDraft] = useState<Partial<DesktopGeneralSettings>>({});
   const [draftLimit, setDraftLimit] = useState<number | null>();
+  const [draftStepScreenshots, setDraftStepScreenshots] = useState<boolean | undefined>();
   const [agentSettings, setAgentSettings] = useState<AgentModelSettings | null>(null);
   const [agentDraft, setAgentDraft] = useState<AgentModelDraft>({});
   const [availableModels, setAvailableModels] = useState<string[]>([]);
@@ -64,6 +68,7 @@ export default function DesktopSettingsView({
   const [migrating, setMigrating] = useState(false);
   const settings = { ...general, ...draft };
   const limit = draftLimit === undefined ? maxParallel : draftLimit;
+  const stepScreenshots = draftStepScreenshots === undefined ? captureStepScreenshots : draftStepScreenshots;
   const directoryBridge = window.geefoxDesktop;
   const checkingDirectory = directoryPhase === "checking";
   const gpuChanged = settings.gpuAcceleration !== general.gpuAcceleration;
@@ -71,6 +76,8 @@ export default function DesktopSettingsView({
     || settings.startupPage !== general.startupPage
     || settings.rememberMenu !== general.rememberMenu || settings.closeBehavior !== general.closeBehavior;
   const limitChanged = limit !== maxParallel;
+  const screenshotsChanged = stepScreenshots !== captureStepScreenshots;
+  const taskSettingsChanged = limitChanged || screenshotsChanged;
   const validLimit = limit !== null && Number.isInteger(limit) && limit >= 1 && limit <= 8;
   const modelBaseUrl = agentDraft.baseUrl ?? agentSettings?.baseUrl ?? "";
   const modelName = agentDraft.model ?? agentSettings?.model ?? "";
@@ -87,12 +94,16 @@ export default function DesktopSettingsView({
   const invalid = limitChanged && !validLimit ? "请在任务执行中输入 1–8 的整数。"
     : agentChanged && !validAgent ? "请检查 Agent 的 API Base URL、模型名称和温度。"
     : providerChangedWithoutKey ? "切换模型服务时，请填写该服务的 API Key。" : undefined;
-  const hasChanges = generalChanged || limitChanged || agentChanged;
+  const hasChanges = generalChanged || taskSettingsChanged || agentChanged;
   const canSave = hasChanges && !invalid && !saving && !migrating && !modelAction;
   const agentInputDisabled = saving || modelAction !== null;
   const modelOptions = [...new Set([modelName, ...availableModels].filter(Boolean))];
 
   useEffect(() => () => onPreviewTheme(null), [onPreviewTheme]);
+
+  useEffect(() => {
+    if (initialTab?.tab) setTab(initialTab.tab);
+  }, [initialTab?.seq, initialTab?.tab]);
 
   useEffect(() => {
     if (tab !== "agent" || agentSettings) return;
@@ -130,9 +141,13 @@ export default function DesktopSettingsView({
         try { localStorage.removeItem("geefox_llm_config_v1"); } catch { /* Legacy browser storage may be disabled. */ }
         savedAny = true;
       }
-      if (limitChanged && limit !== null) {
-        await onSaveTaskLimit(limit);
+      if (taskSettingsChanged) {
+        await onSaveTaskSettings({
+          ...(limitChanged && limit !== null ? { maxParallel: limit } : {}),
+          ...(screenshotsChanged ? { captureStepScreenshots: stepScreenshots } : {}),
+        });
         setDraftLimit(undefined);
+        setDraftStepScreenshots(undefined);
         savedAny = true;
       }
       if (generalChanged) {
@@ -236,7 +251,7 @@ export default function DesktopSettingsView({
           <span>保存设置</span>
         </StudioButton>
       </DesktopPageHeading>
-      <Tabs className="desktop-settings-tabs" activeTab={tab} onChange={setTab}>
+      <Tabs className="desktop-settings-tabs" activeTab={tab} onChange={(next) => setTab(next as "general" | "task" | "agent")}>
         <Tabs.TabPane key="general" title="通用">
           <div className="desktop-settings-groups">
             <section aria-labelledby="desktop-settings-appearance">
@@ -360,6 +375,19 @@ export default function DesktopSettingsView({
               <InputNumber id="desktop-settings-parallelism" aria-label="并发上限" aria-describedby="desktop-settings-parallelism-help"
                 className="desktop-settings-parallelism" value={limit ?? undefined} min={1} max={8} precision={0} step={1}
                 disabled={saving} onChange={(value) => setDraftLimit(value ?? null)} />
+            </div>
+            <div className="desktop-settings-row">
+              <div>
+                <strong id="desktop-settings-screenshots-label">执行时截图</strong>
+                <p id="desktop-settings-screenshots-help">执行时，对每个步骤进行截图</p>
+              </div>
+              <Switch
+                aria-labelledby="desktop-settings-screenshots-label"
+                aria-describedby="desktop-settings-screenshots-help"
+                checked={stepScreenshots}
+                disabled={saving}
+                onChange={(enabled) => setDraftStepScreenshots(enabled)}
+              />
             </div>
           </div>
         </Tabs.TabPane>

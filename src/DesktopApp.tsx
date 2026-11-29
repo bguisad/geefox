@@ -113,7 +113,7 @@ function showTaskResult(detail: DesktopTaskDetail, options?: { initial?: boolean
       isRunning: detail.status === "running" || detail.status === "pausing",
       traces,
       datasets: detail.datasets ?? {},
-      runSource: detail.workflowSnapshot,
+      runSource: state.workflow,
       nodeStatuses: nextStatuses,
       nodeDurations: nextDurations,
       nodeErrors: nextErrors,
@@ -131,7 +131,7 @@ function showTaskResult(detail: DesktopTaskDetail, options?: { initial?: boolean
     runId: detail.runId, workflowId: detail.workflowSnapshot.id,
     status: detail.status === "completed" ? "completed" : detail.status === "stopped" ? "stopped" : "failed",
     traces: detail.traces, datasets: detail.datasets,
-  }, detail.workflowSnapshot, false);
+  }, state.workflow, false);
   useWorkflowStore.setState((current) => ({
     ...(current.centerView === "browser" ? { centerView: "flow" as const, bottomDockOpen: true } : {}),
     ...(keepManualTrace && selectedTrace !== null && selectedTrace < detail.traces.length ? { selectedTrace } : {}),
@@ -198,8 +198,10 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     tasks: initialBootstrap?.tasks ?? [], stats: initialBootstrap?.taskStats ?? EMPTY_TASK_STATS,
     total: initialBootstrap?.taskTotal ?? 0, page: 1, pageSize: TASK_PAGE_SIZE,
     maxParallel: initialBootstrap?.taskMaxParallel ?? 3,
+    captureStepScreenshots: initialBootstrap?.taskCaptureStepScreenshots ?? true,
     pendingCheckpoints: initialBootstrap?.pendingCheckpoints ?? [],
   }));
+  const [settingsTabRequest, setSettingsTabRequest] = useState<{ tab: "general" | "task" | "agent"; seq: number } | null>(null);
   const [taskPage, setTaskPage] = useState(1);
   const [taskQuery, setTaskQuery] = useState("");
   const [taskStatus, setTaskStatus] = useState<DesktopTaskStatusFilter>("all");
@@ -320,6 +322,9 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         ...current, stats: data.taskStats,
         ...(Array.isArray(data.pendingCheckpoints) ? { pendingCheckpoints: data.pendingCheckpoints } : {}),
         maxParallel: limitEpoch === taskLimitEpoch.current ? data.taskMaxParallel ?? current.maxParallel : current.maxParallel,
+        captureStepScreenshots: limitEpoch === taskLimitEpoch.current
+          ? (data.taskCaptureStepScreenshots ?? current.captureStepScreenshots ?? true)
+          : current.captureStepScreenshots,
       }));
       if (typeof data.dataDir === "string") setDataDir(data.dataDir);
       setRuntimes(data.runtimes ?? []);
@@ -391,6 +396,9 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             ...(refreshTaskRows ? result : current), stats: result.stats,
             pendingCheckpoints: result.pendingCheckpoints ?? [],
             maxParallel: limitEpoch === taskLimitEpoch.current ? result.maxParallel : current.maxParallel,
+            captureStepScreenshots: limitEpoch === taskLimitEpoch.current
+              ? (result.captureStepScreenshots ?? current.captureStepScreenshots ?? true)
+              : current.captureStepScreenshots,
           }));
           if (refreshTaskRows) setTaskListUnavailable(false);
         }
@@ -737,14 +745,28 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     }
   };
 
-  const handleChangeTaskLimit = async (maxParallel: number) => {
+  const handleSaveTaskSettings = async (settings: { maxParallel?: number; captureStepScreenshots?: boolean }) => {
     const response = await fetch("/api/actuator/desktop/tasks/settings", {
-      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ maxParallel }),
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(settings),
     });
-    await requireSuccess(response, "设置并发上限失败");
+    await requireSuccess(response, "保存任务设置失败");
+    const saved = await response.json();
     taskLimitEpoch.current += 1;
-    setTaskResult((current) => ({ ...current, maxParallel }));
+    setTaskResult((current) => ({
+      ...current,
+      maxParallel: typeof saved.maxParallel === "number" ? saved.maxParallel : current.maxParallel,
+      captureStepScreenshots: typeof saved.captureStepScreenshots === "boolean"
+        ? saved.captureStepScreenshots
+        : current.captureStepScreenshots,
+    }));
     reloadTasks((revision) => revision + 1);
+  };
+
+  const openSettingsPage = (tab: "general" | "task" | "agent" = "general") => {
+    setSettingsTabRequest((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }));
+    setNavTab("settings");
   };
 
   const handleSetDefaultRuntime = async (runtimeId: string) => {
@@ -885,6 +907,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             onTaskAction={navTab === "studio-readonly" ? (task, action) => void handleTaskAction(task, action) : undefined}
             pendingTaskAction={pendingTaskAction}
             taskMeta={navTab === "studio-readonly" ? activeTaskDetail : null}
+            stepScreenshotsEnabled={taskResult.captureStepScreenshots ?? true}
+            onOpenScreenshotSettings={() => openSettingsPage("task")}
             onOpenRuleEdit={
               navTab === "studio-readonly" && activeTaskDetail
                 ? () => {
@@ -954,7 +978,10 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                   aria-label={label}
                   aria-current={navTab === id ? "page" : undefined}
                   data-tooltip={hasTasks ? `${label} · ${taskCountHint}` : menuExpanded ? undefined : label}
-                  onClick={() => setNavTab(id)}
+                  onClick={() => {
+                    if (id === "settings") setSettingsTabRequest(null);
+                    setNavTab(id);
+                  }}
                 >
                   <span className="desktop-island-icon" aria-hidden="true">
                     <Icon size={18} strokeWidth={1.75} />
@@ -1028,7 +1055,9 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
               >
                 <DesktopSettingsView general={generalSettings} startupMenus={DESKTOP_NAV_ITEMS} dataDir={dataDir}
                   maxParallel={taskResult.maxParallel}
-                  onSaveGeneral={handleSaveGeneral} onSaveTaskLimit={handleChangeTaskLimit} onPreviewTheme={setThemePreview}
+                  captureStepScreenshots={taskResult.captureStepScreenshots ?? true}
+                  initialTab={settingsTabRequest}
+                  onSaveGeneral={handleSaveGeneral} onSaveTaskSettings={handleSaveTaskSettings} onPreviewTheme={setThemePreview}
                   onNotice={setOperationNotice} />
               </Suspense>
             )}

@@ -11,6 +11,7 @@ export interface InitialBootstrapPayload {
   taskStats?: DesktopTaskStats;
   taskTotal?: number;
   taskMaxParallel?: number;
+  taskCaptureStepScreenshots?: boolean;
   pendingCheckpoints?: PendingTaskCheckpoint[];
   runtimes?: DesktopRuntimeProfile[];
   activeRuntime?: unknown;

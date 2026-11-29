@@ -83,7 +83,8 @@ class RuntimeProbeRequest(BaseModel):
 
 
 class TaskSettingsRequest(BaseModel):
-    maxParallel: int = Field(strict=True, ge=1, le=MAX_TASK_PARALLELISM)
+    maxParallel: int | None = Field(default=None, strict=True, ge=1, le=MAX_TASK_PARALLELISM)
+    captureStepScreenshots: bool | None = None
 
 
 class AgentThreadSaveRequest(BaseModel):
@@ -287,6 +288,7 @@ async def execute_desktop_task(
         artifact_dir=str(hub.artifact_dir),
         on_event=_on_event,
         capture_step_frames=True,
+        capture_step_screenshots=store.capture_step_screenshots(),
         capture_step_inputs=True,
         node_packages=registry.packages,
         node_manager=node_manager,
@@ -406,6 +408,7 @@ def create_desktop_router(
             "taskStats": task_page["stats"],
             "taskTotal": task_page["total"],
             "taskMaxParallel": task_page["maxParallel"],
+            "taskCaptureStepScreenshots": task_page["captureStepScreenshots"],
             "pendingCheckpoints": task_page["pendingCheckpoints"],
             "runtimes": runtimes,
             "activeRuntime": active_rt,
@@ -487,10 +490,18 @@ def create_desktop_router(
         return _enrich_task_page(store.task_page(page=page, page_size=pageSize, query=q, status=status))
 
     @router.put("/tasks/settings")
-    async def update_task_settings(req: TaskSettingsRequest) -> dict[str, int]:
-        store.set_max_parallel_tasks(req.maxParallel)
-        queue.kick()
-        return {"maxParallel": req.maxParallel}
+    async def update_task_settings(req: TaskSettingsRequest) -> dict[str, Any]:
+        if req.maxParallel is None and req.captureStepScreenshots is None:
+            raise HTTPException(status_code=422, detail="请至少提供一项需要更新的任务设置。")
+        if req.maxParallel is not None:
+            store.set_max_parallel_tasks(req.maxParallel)
+            queue.kick()
+        if req.captureStepScreenshots is not None:
+            store.set_capture_step_screenshots(req.captureStepScreenshots)
+        return {
+            "maxParallel": store.max_parallel_tasks(),
+            "captureStepScreenshots": store.capture_step_screenshots(),
+        }
 
     @router.get("/tasks/{run_id}")
     async def get_task(run_id: str) -> dict[str, Any]:
@@ -662,7 +673,10 @@ def create_desktop_app(
     browsers = DesktopBrowserPool()
     cloak_installer = CloakBrowserInstaller()
 
-    core_app = create_actuator_app(artifact_dir=str(resolved_data / "artifacts"))
+    core_app = create_actuator_app(
+        artifact_dir=str(resolved_data / "artifacts"),
+        default_capture_step_screenshots=store.capture_step_screenshots,
+    )
     hub: SessionHub = core_app.state.hub
     bind_editor_runtime(hub, store, browsers)
     registry = core_app.state.registry

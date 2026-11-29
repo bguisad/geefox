@@ -1338,3 +1338,97 @@ def test_agent_conversation_history_scoped_per_rule_and_deleted_with_rule(tmp_pa
         assert del_rule.status_code == 200
         assert client.get("/desktop/rules/rule_agent_a/agent-threads").json()["threads"] == []
         assert [t["id"] for t in client.get("/desktop/rules/rule_agent_b/agent-threads").json()["threads"]] == ["thr_b1"]
+
+
+def test_task_step_screenshots_setting_default_toggle_and_execution(tmp_path: Path) -> None:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    class PageHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            body = b"<html><body><h1>Step Shot Target</h1></body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), PageHandler)
+    Thread(target=srv.serve_forever, daemon=True).start()
+    target_url = f"http://127.0.0.1:{srv.server_port}/"
+
+    app = create_desktop_app(data_dir=tmp_path / "data", dist_dir=tmp_path / "dist-web")
+    try:
+        with TestClient(app) as client:
+            boot = client.get("/desktop/bootstrap").json()
+            assert boot["taskCaptureStepScreenshots"] is True
+            assert client.get("/desktop/tasks").json()["captureStepScreenshots"] is True
+
+            # Backward compatibility: updating maxParallel alone must keep captureStepScreenshots intact
+            put_parallel = client.put("/desktop/tasks/settings", json={"maxParallel": 4})
+            assert put_parallel.status_code == 200
+            assert put_parallel.json() == {"maxParallel": 4, "captureStepScreenshots": True}
+
+            workflow = {
+                "version": "1.0",
+                "id": "rule_step_shots",
+                "name": "步骤截图开关测试",
+                "description": "测试开启和关闭执行时截图",
+                "inputs": [],
+                "stateSchema": [],
+                "nodes": [
+                    {
+                        "id": "s_start",
+                        "slug": "start",
+                        "type": "flow.start",
+                        "label": "流程入口",
+                        "position": {"x": 50, "y": 100},
+                        "config": {"viewportWidth": 1280, "viewportHeight": 800},
+                    },
+                    {
+                        "id": "s_nav",
+                        "slug": "nav",
+                        "type": "page.navigate",
+                        "label": "打开测试页",
+                        "position": {"x": 320, "y": 100},
+                        "config": {"action": "goto", "url": target_url, "waitUntil": "domcontentloaded"},
+                    },
+                ],
+                "edges": [{"id": "e1", "source": "s_start", "target": "s_nav", "sourceHandle": "out", "targetHandle": "in"}],
+            }
+            saved_rule = client.post("/desktop/rules", json={"workflow": workflow})
+            assert saved_rule.status_code == 200, saved_rule.text
+
+            # Disable step screenshots and run a real task
+            put_off = client.put("/desktop/tasks/settings", json={"captureStepScreenshots": False})
+            assert put_off.status_code == 200
+            assert put_off.json() == {"maxParallel": 4, "captureStepScreenshots": False}
+            assert client.get("/desktop/bootstrap").json()["taskCaptureStepScreenshots"] is False
+
+            run_off = client.post("/desktop/tasks/run", json={"ruleId": "rule_step_shots", "headless": True})
+            assert run_off.status_code == 202, run_off.text
+            run_id_off = run_off.json()["runId"]
+            wait_until(lambda: client.get(f"/desktop/tasks/{run_id_off}").json()["status"] == "completed", timeout=20)
+            detail_off = client.get(f"/desktop/tasks/{run_id_off}").json()
+            nav_trace_off = next(t for t in detail_off["traces"] if t["nodeId"] == "s_nav")
+            assert nav_trace_off["screenshotArtifact"] is None
+
+            # Re-enable step screenshots and run again
+            put_on = client.put("/desktop/tasks/settings", json={"captureStepScreenshots": True})
+            assert put_on.status_code == 200
+            assert put_on.json()["captureStepScreenshots"] is True
+
+            run_on = client.post("/desktop/tasks/run", json={"ruleId": "rule_step_shots", "headless": True})
+            assert run_on.status_code == 202, run_on.text
+            run_id_on = run_on.json()["runId"]
+            wait_until(lambda: client.get(f"/desktop/tasks/{run_id_on}").json()["status"] == "completed", timeout=20)
+            detail_on = client.get(f"/desktop/tasks/{run_id_on}").json()
+            nav_trace_on = next(t for t in detail_on["traces"] if t["nodeId"] == "s_nav")
+            assert nav_trace_on["screenshotArtifact"] is not None
+            assert nav_trace_on["screenshotArtifact"]["url"]
+    finally:
+        srv.shutdown()
+        srv.server_close()

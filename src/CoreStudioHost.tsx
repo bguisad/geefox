@@ -47,6 +47,8 @@ export interface CoreStudioProps {
   onTaskAction?: (task: DesktopTaskSummary, action: "pause" | "resume" | "stop") => void;
   pendingTaskAction?: { runId: string; action: string } | null;
   taskMeta?: DesktopTaskDetail | null;
+  stepScreenshotsEnabled?: boolean;
+  onOpenScreenshotSettings?: () => void;
 }
 
 function ServiceStatus({ name, online }: { name: string; online: boolean }) {
@@ -139,6 +141,8 @@ export default function CoreStudioHost({
   onTaskAction,
   pendingTaskAction,
   taskMeta,
+  stepScreenshotsEnabled = true,
+  onOpenScreenshotSettings,
 }: CoreStudioProps) {
   const isReadOnly = mode === "readonly";
   const isTaskLive = isReadOnly && Boolean(taskMeta && isActiveTaskStatus(taskMeta.status));
@@ -537,7 +541,12 @@ export default function CoreStudioHost({
         )}
 
         {(!isReadOnly || isTaskLive) && <CanvasRunPreview workspace={workspace} suppressed={focused} />}
-        <LiveDebugDock visible={!focused} />
+        <LiveDebugDock
+          visible={!focused}
+          readOnly={isReadOnly}
+          stepScreenshotsEnabled={stepScreenshotsEnabled}
+          onOpenScreenshotSettings={onOpenScreenshotSettings}
+        />
         <HumanCheckpointOverlay />
 
         <div className="workspace-tools floating-panel" data-canvas-obstacle>

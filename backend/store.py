@@ -44,6 +44,7 @@ RUNTIME_FEATURES = {
 TAB_ISOLATION = "任务和调试会话各用独立浏览器上下文。新会话可读取同一资料目录已保存的登录状态。"
 DEFAULT_TASK_PARALLELISM = 3
 MAX_TASK_PARALLELISM = 8
+DEFAULT_CAPTURE_STEP_SCREENSHOTS = True
 DEFAULT_RUNTIME_PRIORITY = (
     ("rt_cloakbrowser", "cloakbrowser"),
     ("rt_local_chrome", "local-chrome"),
@@ -908,6 +909,18 @@ class DesktopStore:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (value,),
             )
 
+    def capture_step_screenshots(self) -> bool:
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute("SELECT value FROM desktop_settings WHERE key = 'capture_step_screenshots'").fetchone()
+            return bool(row["value"]) if row is not None else DEFAULT_CAPTURE_STEP_SCREENSHOTS
+
+    def set_capture_step_screenshots(self, enabled: bool) -> None:
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO desktop_settings (key, value) VALUES ('capture_step_screenshots', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (1 if enabled else 0,),
+            )
+
     def task_page(self, *, page: int = 1, page_size: int = 30, query: str = "", status: str | None = None) -> dict[str, Any]:
         query = query.strip().lower()
         criteria: list[str] = []
@@ -968,7 +981,7 @@ class DesktopStore:
                 for r in rows
             ]
             return {"tasks": tasks, "page": page, "pageSize": page_size, "total": total, "stats": dict(stats),
-                    "maxParallel": self.max_parallel_tasks()}
+                    "maxParallel": self.max_parallel_tasks(), "captureStepScreenshots": self.capture_step_screenshots()}
 
     def get_task(self, run_id: str) -> dict[str, Any]:
         with self._lock, closing(self._connect()) as conn, conn:
