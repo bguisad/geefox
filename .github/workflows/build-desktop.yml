@@ -107,6 +107,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download installer artifacts
         uses: actions/download-artifact@v4
         with:
@@ -122,8 +125,12 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          NOTES_FILE="$(mktemp)"
-          cat > "$NOTES_FILE" << 'EOF'
+          RELEASE_DOC="docs/releases/${TAG}.md"
+          if [ -f "$RELEASE_DOC" ]; then
+            NOTES_FILE="$RELEASE_DOC"
+          else
+            NOTES_FILE="$(mktemp)"
+            cat > "$NOTES_FILE" << 'EOF'
           ## GeeFox Desktop Release
 
           Out-of-the-box installers (each includes an embedded standalone Python 3.13 runtime):
@@ -135,12 +142,14 @@ jobs:
           Licensed under the **GeeFox Dual License** (Non-Commercial Source License + Commercial License).
           For commercial licensing inquiries, contact `feedback@geefox.org` or visit https://geefox.org.
           EOF
+          fi
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$NOTES_FILE" --repo "${{ github.repository }}"
             gh release upload "$TAG" release-assets/* --clobber --repo "${{ github.repository }}"
           else
             gh release create "$TAG" release-assets/* \
               --repo "${{ github.repository }}" \
-              --title "GeeFox Desktop $TAG" \
+              --title "GeeFox $TAG" \
               --notes-file "$NOTES_FILE"
           fi
