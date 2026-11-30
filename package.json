@@ -2,8 +2,13 @@
   "name": "geefox-desktop",
   "version": "0.0.1",
   "private": true,
-  "description": "GeeFox Desktop — Visual Playwright Crawler Rules, Task Center & Multi-Browser Runtime Workbench",
-  "author": "GeeFox Team",
+  "description": "Visual Crawler",
+  "homepage": "https://geefox.org",
+  "author": {
+    "name": "geefox.org",
+    "email": "feedback@geefox.org",
+    "url": "https://geefox.org"
+  },
   "license": "MIT",
   "type": "module",
   "main": "main.mjs",

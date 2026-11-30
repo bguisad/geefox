@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { Switch } from "@arco-design/web-react";
 import {
-  Blocks, Check, CheckCircle2, CircleAlert, Clock, Copy, Download, ExternalLink, FilePlus2, FolderOpen, Globe, Loader2,
-  Pause, Pencil, Play, Search, ShieldAlert, Square, Trash2, Upload, Wrench, X, XCircle,
+  Activity, Blocks, CalendarClock, Check, CheckCircle2, CircleAlert, Clock, Copy, Database, Download, ExternalLink, Eye,
+  FilePlus2, FolderOpen, Globe, Loader2, Pause, Pencil, Play, Search, ShieldAlert, Sparkles, Square, Trash2, Upload, Wrench, X, XCircle,
 } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
+import { StudioPagination } from "@/components/ui/StudioPagination";
 import { BrowserLogo } from "./BrowserLogos";
 import { DesktopRuleThumbnail } from "./DesktopRuleThumbnail";
 import { DesktopPageHeading } from "./DesktopPageHeading";
 import { SETTINGS_SAVED_TITLE, type OperationNotice } from "./DesktopNotice";
 import { formatDuration } from "./formatDuration";
+import { formatScheduleTimeShort } from "./scheduleTypes";
 import type { GFlowWorkflow, HumanCheckpointPrompt, StepTrace } from "@/protocol/types";
 import type { NodeExecStatus } from "@/store/useWorkflowStore";
 
@@ -59,6 +61,10 @@ export interface DesktopRuleRecord {
   lastRunStatus: string;
   lastRunRows: number;
   lastRunAt: string | null;
+  activeScheduleCount?: number;
+  totalScheduleCount?: number;
+  nextScheduledRunAt?: string | null;
+  nextScheduleSummary?: string | null;
   workflow: GFlowWorkflow;
   createdAt: string;
   updatedAt: string;
@@ -113,6 +119,12 @@ export interface DesktopTaskSummary {
   totalRows: number;
   durationMs: number;
   errorMessage?: string | null;
+  triggerSource?: "manual" | "schedule";
+  scheduleId?: string | null;
+  scheduleName?: string | null;
+  proxyMode?: string | null;
+  proxyId?: string | null;
+  proxyName?: string | null;
   queuedAt: string;
   startedAt: string | null;
   queuePosition: number | null;
@@ -185,8 +197,10 @@ export const EMPTY_TASK_STATS: DesktopTaskStats = { total: 0, running: 0, paused
 
 export function RulesManagerView({
   rules,
+  activeAgentWorkflowIds,
   onEditRule,
   onRunRule,
+  onScheduleRule,
   onCreateRule,
   onImportRule,
   onDuplicateRule,
@@ -195,8 +209,10 @@ export function RulesManagerView({
   onNotice,
 }: {
   rules: DesktopRuleRecord[];
+  activeAgentWorkflowIds?: Readonly<Record<string, boolean>>;
   onEditRule: (rule: DesktopRuleRecord) => void;
   onRunRule: (rule: DesktopRuleRecord) => void;
+  onScheduleRule: (rule: DesktopRuleRecord) => void;
   onCreateRule: () => void;
   onImportRule: (file: File) => void;
   onDuplicateRule: (rule: DesktopRuleRecord) => void;
@@ -304,12 +320,41 @@ export function RulesManagerView({
                 <span className="desktop-badge desktop-badge-neutral">待运行</span>
               );
 
+            const isAgentActive = Boolean(activeAgentWorkflowIds?.[rule.id]);
+            const hasSchedule = (rule.activeScheduleCount ?? 0) > 0;
+
             return (
               <article key={rule.id} className="desktop-rule-card">
                 <div className="desktop-rule-preview">
                   <StudioButton className="desktop-rule-preview-link" aria-label={"打开流程 " + rule.name} onClick={() => onEditRule(rule)}>
                     <DesktopRuleThumbnail workflow={rule.workflow} />
                   </StudioButton>
+                  {(isAgentActive || hasSchedule) && (
+                    <div className="desktop-rule-badges-left">
+                      {isAgentActive && (
+                        <span className="desktop-badge desktop-badge-agent" role="status">
+                          <Sparkles size={11} className="desktop-agent-badge-icon" aria-hidden="true" />
+                          <span>Agent编排中</span>
+                        </span>
+                      )}
+                      {hasSchedule && (
+                        <button
+                          type="button"
+                          className="desktop-badge desktop-badge-schedule desktop-rule-schedule-pill"
+                          title={rule.nextScheduleSummary || "管理计划任务"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onScheduleRule(rule);
+                          }}
+                        >
+                          <CalendarClock size={11} />
+                          <span>
+                            计划中{rule.nextScheduledRunAt ? ` · ${formatScheduleTimeShort(rule.nextScheduledRunAt)}` : ""}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <div className="desktop-rule-badges-right">{statusBadge}</div>
                   <div className="desktop-rule-preview-actions">
                     <StudioButton className="studio-button primary-button" aria-label={"编辑流程 " + rule.name} onClick={() => onEditRule(rule)}>
@@ -331,6 +376,15 @@ export function RulesManagerView({
                       </h3>
                       <div className="flex items-center gap-1 shrink-0">
                         <StudioButton
+                          className="studio-icon-button !w-7 !h-7 desktop-rule-schedule-btn"
+                          data-scheduled={(rule.activeScheduleCount ?? 0) > 0 ? "true" : undefined}
+                          title={(rule.totalScheduleCount ?? 0) > 0 ? `管理计划任务 (${rule.activeScheduleCount ?? 0} 生效中)` : "设置计划任务"}
+                          aria-label={"设置计划任务 " + rule.name}
+                          onClick={() => onScheduleRule(rule)}
+                        >
+                          <CalendarClock size={13} />
+                        </StudioButton>
+                        <StudioButton
                           className="studio-icon-button !w-7 !h-7"
                           title="复制流程"
                           aria-label="复制流程"
@@ -348,8 +402,9 @@ export function RulesManagerView({
                         </StudioButton>
                         <StudioButton
                           className="studio-icon-button !w-7 !h-7 hover:!text-[var(--danger)]"
-                          title="删除流程"
+                          title={isAgentActive ? "Agent 正在编排中，暂不可删除" : "删除流程"}
                           aria-label="删除流程"
+                          disabled={isAgentActive}
                           onClick={() => onDeleteRule(rule)}
                         >
                           <Trash2 size={13} />
@@ -373,14 +428,18 @@ export function RulesManagerView({
             );
           })}
         </div>
-        {pages > 1 && <footer className="desktop-pagination" aria-label="流程分页">
-          <span>共 {filtered.length} 个流程</span>
-          <div>
-            <StudioButton className="studio-button" disabled={visiblePage <= 1} onClick={() => setPage(visiblePage - 1)}>上一页</StudioButton>
-            <span aria-live="polite">{visiblePage} / {pages}</span>
-            <StudioButton className="studio-button" disabled={visiblePage >= pages} onClick={() => setPage(visiblePage + 1)}>下一页</StudioButton>
-          </div>
-        </footer>}
+        {pages > 1 && (
+          <StudioPagination
+            as="footer"
+            className="desktop-pagination"
+            ariaLabel="流程分页"
+            page={visiblePage}
+            totalPages={pages}
+            totalItems={filtered.length}
+            itemUnit="个流程"
+            onPageChange={setPage}
+          />
+        )}
       </div>
     </section>
   );
@@ -413,7 +472,7 @@ export function TaskCenterView({
   pendingAction: { runId: string; action: DesktopTaskAction } | null;
   onCreateTask: () => void;
 }) {
-  const { tasks, stats, page, pageSize, total, maxParallel, pendingCheckpoints } = result;
+  const { tasks, stats, page, pageSize, total, pendingCheckpoints } = result;
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const tableScroll = useRef<HTMLDivElement>(null);
 
@@ -425,38 +484,54 @@ export function TaskCenterView({
     <section className="desktop-page-view desktop-task-view" aria-label="任务中心">
       <DesktopPageHeading title="任务中心" description="查看任务排队、执行进度和采集结果。" />
       <div className="desktop-kpi-grid">
-        <div className="desktop-surface-card p-3.5 flex items-center justify-between">
-          <div>
-            <div className="text-xs text-[var(--muted)]">运行中任务</div>
+        <div className="desktop-surface-card desktop-kpi-card">
+          <div className="desktop-kpi-body">
+            <div className="desktop-kpi-label">运行中任务</div>
             <div className="flex items-baseline gap-2 mt-0.5 whitespace-nowrap">
-              <strong className="text-lg font-bold tabular-nums text-[var(--accent-ink)]">{stats.running}</strong>
-              {(stats.waitingHuman ?? 0) > 0 && <span className="text-xs font-semibold text-[var(--warning)]">待人工介入 {stats.waitingHuman}</span>}
-              {(stats.paused ?? 0) > 0 && <span className="text-xs text-[var(--muted)]">已暂停 {stats.paused}</span>}
+              <strong className="desktop-kpi-value text-[var(--accent-ink)]">{stats.running}</strong>
+              {(stats.waitingHuman ?? 0) > 0 && <span className="text-xs font-semibold text-[var(--warning)]">待人工 {stats.waitingHuman}</span>}
+              {(stats.paused ?? 0) > 0 && <span className="text-xs text-[var(--muted)]">暂停 {stats.paused}</span>}
             </div>
           </div>
-          <span className="desktop-badge desktop-badge-accent">上限 {maxParallel}</span>
+          <span className="desktop-kpi-icon" data-tone="accent" aria-hidden="true">
+            <Activity size={18} />
+          </span>
         </div>
-        <div className="desktop-surface-card p-3.5">
-          <div className="text-xs text-[var(--muted)]">排队中</div>
-          <div className="text-lg font-bold tabular-nums mt-0.5">{stats.queued ?? 0}</div>
-        </div>
-        <div className="desktop-surface-card p-3.5 flex items-center justify-between">
-          <div>
-            <div className="text-xs text-[var(--muted)]">已完成任务</div>
-            <div className="text-lg font-bold tabular-nums mt-0.5 text-[var(--success)]">{stats.completed}</div>
+        <div className="desktop-surface-card desktop-kpi-card">
+          <div className="desktop-kpi-body">
+            <div className="desktop-kpi-label">排队中</div>
+            <div className="desktop-kpi-value">{stats.queued ?? 0}</div>
           </div>
+          <span className="desktop-kpi-icon" data-tone="warning" aria-hidden="true">
+            <Clock size={18} />
+          </span>
         </div>
-        <div className="desktop-surface-card p-3.5 flex items-center justify-between">
-          <div>
-            <div className="text-xs text-[var(--muted)]">异常记录</div>
-            <div className="text-lg font-bold tabular-nums mt-0.5 text-[var(--danger)]">{stats.failed}</div>
+        <div className="desktop-surface-card desktop-kpi-card">
+          <div className="desktop-kpi-body">
+            <div className="desktop-kpi-label">已完成任务</div>
+            <div className="desktop-kpi-value text-[var(--success)]">{stats.completed}</div>
           </div>
+          <span className="desktop-kpi-icon" data-tone="success" aria-hidden="true">
+            <CheckCircle2 size={18} />
+          </span>
         </div>
-        <div className="desktop-surface-card p-3.5 flex items-center justify-between">
-          <div>
-            <div className="text-xs text-[var(--muted)]">累计采集记录</div>
-            <div className="text-lg font-bold tabular-nums mt-0.5">{stats.totalRows}</div>
+        <div className="desktop-surface-card desktop-kpi-card">
+          <div className="desktop-kpi-body">
+            <div className="desktop-kpi-label">异常记录</div>
+            <div className="desktop-kpi-value text-[var(--danger)]">{stats.failed}</div>
           </div>
+          <span className="desktop-kpi-icon" data-tone="danger" aria-hidden="true">
+            <XCircle size={18} />
+          </span>
+        </div>
+        <div className="desktop-surface-card desktop-kpi-card">
+          <div className="desktop-kpi-body">
+            <div className="desktop-kpi-label">累计采集记录</div>
+            <div className="desktop-kpi-value">{stats.totalRows}</div>
+          </div>
+          <span className="desktop-kpi-icon" data-tone="neutral" aria-hidden="true">
+            <Database size={18} />
+          </span>
         </div>
       </div>
 
@@ -541,7 +616,21 @@ export function TaskCenterView({
                     <td><DesktopTaskStatusBadge task={task} /></td>
                     <td>
                       <div className="desktop-task-title" title={task.ruleName}>{task.ruleName}</div>
-                      <div className="tabular-nums text-[11px] text-[var(--muted-quiet)] mt-0.5">#{task.runId}</div>
+                      <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                        <span className="tabular-nums text-[11px] text-[var(--muted-quiet)]">#{task.runId}</span>
+                        {task.triggerSource === "schedule" && (
+                          <span className="desktop-badge desktop-badge-schedule" title={task.scheduleName || "由计划任务自动触发"}>
+                            <CalendarClock size={10} />
+                            <span>计划{task.scheduleName ? ` · ${task.scheduleName}` : ""}</span>
+                          </span>
+                        )}
+                        {task.proxyName && (
+                          <span className="desktop-badge desktop-badge-neutral" title={`本次代理策略：${task.proxyName}`}>
+                            <Globe size={10} />
+                            <span>{task.proxyName}</span>
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td>
                       <span className="desktop-badge desktop-badge-neutral">{task.runtimeName}</span>
@@ -558,32 +647,58 @@ export function TaskCenterView({
                       <div className="text-[11px]">{task.startedAt && !active ? formatDuration(task.durationMs) : "—"}</div>
                     </td>
                     <td className="text-right" onClick={(e) => e.stopPropagation()}>
-                      <div className="inline-flex items-center justify-end gap-1.5">
+                      <div className="inline-flex items-center justify-end gap-1">
                         {waitingHuman && (
                           <StudioButton
-                            className="studio-button primary-button"
+                            className="studio-icon-button desktop-action-human"
+                            title="人工介入"
+                            aria-label={`人工介入 ${task.ruleName}`}
                             onClick={() => onOpenTaskDetail(task.runId, { focusCheckpoint: true })}
                           >
-                            <ShieldAlert size={12} /><span>人工介入</span>
+                            <ShieldAlert size={14} />
                           </StudioButton>
                         )}
                         {(task.status === "running" || paused) && (
-                          <StudioButton className="studio-button" disabled={pendingAction !== null} onClick={() => onTaskAction(task, paused ? "resume" : "pause")}>
-                            {busy(paused ? "resume" : "pause") ? <Loader2 size={12} className="animate-spin" /> : paused ? <Play size={12} /> : <Pause size={12} />}
-                            <span>{paused ? "继续运行" : "暂停运行"}</span>
+                          <StudioButton
+                            className="studio-icon-button"
+                            title={paused ? "继续运行" : "暂停运行"}
+                            aria-label={`${paused ? "继续运行" : "暂停运行"} ${task.ruleName}`}
+                            disabled={pendingAction !== null}
+                            onClick={() => onTaskAction(task, paused ? "resume" : "pause")}
+                          >
+                            {busy(paused ? "resume" : "pause") ? <Loader2 size={14} className="animate-spin" /> : paused ? <Play size={14} /> : <Pause size={14} />}
                           </StudioButton>
                         )}
                         {active && (
-                          <StudioButton className="studio-button run-stop" disabled={pendingAction !== null} onClick={() => onTaskAction(task, "stop")}>
-                            {busy("stop") ? <Loader2 size={12} className="animate-spin" /> : <Square size={12} />}
-                            <span>{task.status === "queued" ? "取消排队" : "中断运行"}</span>
+                          <StudioButton
+                            className="studio-icon-button desktop-action-danger"
+                            title={task.status === "queued" ? "取消排队" : "中断运行"}
+                            aria-label={`${task.status === "queued" ? "取消排队" : "中断运行"} ${task.ruleName}`}
+                            disabled={pendingAction !== null}
+                            onClick={() => onTaskAction(task, "stop")}
+                          >
+                            {busy("stop") ? <Loader2 size={14} className="animate-spin" /> : <Square size={14} />}
                           </StudioButton>
                         )}
-                        <StudioButton className="studio-button new-workflow-button" onClick={() => onOpenTaskDetail(task.runId)}>
-                          <span>查看详情</span>
+                        <StudioButton
+                          className="studio-icon-button desktop-action-accent"
+                          title="查看详情"
+                          aria-label={`查看详情 ${task.ruleName}`}
+                          onClick={() => onOpenTaskDetail(task.runId)}
+                        >
+                          <Eye size={14} />
                         </StudioButton>
-                        {!active && <StudioButton className="studio-icon-button" title="删除任务" aria-label="删除任务"
-                          disabled={pendingAction !== null} onClick={() => onDeleteTask(task)}><Trash2 size={14} /></StudioButton>}
+                        {!active && (
+                          <StudioButton
+                            className="studio-icon-button desktop-action-danger"
+                            title="删除任务"
+                            aria-label={`删除任务 ${task.ruleName}`}
+                            disabled={pendingAction !== null}
+                            onClick={() => onDeleteTask(task)}
+                          >
+                            <Trash2 size={14} />
+                          </StudioButton>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -595,14 +710,17 @@ export function TaskCenterView({
             {loading ? "正在读取任务" : query.trim() || status !== "all" ? "没有匹配的任务" : "暂无任务，选择流程即可发起任务。"}
           </p>}
         </div>
-        <footer className="desktop-pagination" aria-label="任务分页">
-          <span>共 {total} 条任务</span>
-          <div>
-            <StudioButton className="studio-button" disabled={loading || page <= 1} onClick={() => onPage(page - 1)}>上一页</StudioButton>
-            <span aria-live="polite">{page} / {pages}</span>
-            <StudioButton className="studio-button" disabled={loading || page >= pages} onClick={() => onPage(page + 1)}>下一页</StudioButton>
-          </div>
-        </footer>
+        <StudioPagination
+          as="footer"
+          className="desktop-pagination"
+          ariaLabel="任务分页"
+          page={page}
+          totalPages={pages}
+          totalItems={total}
+          itemUnit="条任务"
+          disabled={loading}
+          onPageChange={onPage}
+        />
       </div>
     </section>
   );

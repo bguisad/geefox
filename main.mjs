@@ -30,6 +30,8 @@ const agentStatusPath = bootStatusPath + ".agent";
 const closeBehaviorPath = path.join(app.getPath("userData"), "window-close-behavior.txt");
 const themePreferencePath = path.join(app.getPath("userData"), "window-theme.txt");
 const gpuAccelerationPath = path.join(app.getPath("userData"), "gpu-acceleration.txt");
+const launchOnStartupPath = path.join(app.getPath("userData"), "launch-on-startup.txt");
+const launchedHidden = process.argv.includes("--autostart-hidden");
 const isDev = !app.isPackaged && (process.argv.includes("--dev") || process.env.GEEFOX_DESKTOP_DEV === "1");
 const UI_DEV_URL = process.env.GEEFOX_UI_URL || "http://127.0.0.1:5174";
 const iconFileName = process.platform === "win32" ? "icon.ico" : "icon.png";
@@ -105,6 +107,11 @@ try {
 if (!gpuAcceleration) {
   app.disableHardwareAcceleration();
 }
+
+let launchOnStartup = false;
+try {
+  if (fs.readFileSync(launchOnStartupPath, "utf8").trim() === "true") launchOnStartup = true;
+} catch { /* An unset preference defaults to disabled. */ }
 
 function recordBootBench(label) {
   const benchLog = process.env.GEEFOX_BOOT_BENCH_LOG;
@@ -1091,6 +1098,25 @@ function setupWindowIpc() {
       console.error("Could not persist the GPU acceleration preference:", error.message);
     }
   });
+  ipcMain.handle("geefox:set-launch-on-startup", (event, enabled) => {
+    if (!isDesktopMainFrame(event) || typeof enabled !== "boolean") {
+      return { error: "无效的开机自启动参数。" };
+    }
+    try {
+      if (app.isPackaged) {
+        app.setLoginItemSettings({
+          openAtLogin: enabled,
+          path: process.execPath,
+          args: ["--autostart-hidden"],
+        });
+      }
+      launchOnStartup = enabled;
+      fs.writeFileSync(launchOnStartupPath, enabled ? "true" : "false", "utf8");
+      return { ok: true, enabled };
+    } catch (error) {
+      return { error: error.message || "无法修改开机自启动设置。" };
+    }
+  });
   const resolveExistingDialogPath = (rawPath) => {
     if (typeof rawPath !== "string" || !rawPath.trim()) return undefined;
     const resolved = path.resolve(rawPath.trim());
@@ -1265,9 +1291,11 @@ function createMainWindow() {
       emergencyRevealTimer = null;
     }
     if (!mainWindow || mainWindow.isDestroyed() || quitInProgress) return;
-    if (!mainWindow.isVisible()) mainWindow.show();
-    mainWindow.focus();
-    recordBootBench("FIRST_PAINT_MS");
+    if (!(launchedHidden && process.platform === "win32")) {
+      if (!mainWindow.isVisible()) mainWindow.show();
+      mainWindow.focus();
+      recordBootBench("FIRST_PAINT_MS");
+    }
     flushWindowShownWaiters();
     allowAgentStart = true;
     // Start background work only after Frame #1 is painted so Chromium initializes unobstructed.

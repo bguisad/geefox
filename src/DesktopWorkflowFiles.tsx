@@ -4,7 +4,8 @@ import { Download, FolderOpen, Trash2, Upload } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { copyWorkflow, createWorkflow, parseWorkflow } from "@/engine/workflowDrafts";
 import type { GFlowWorkflow, WorkflowOperation, WorkflowOperationResult } from "@/protocol/types";
-import { useWorkflowStore } from "@/store/useWorkflowStore";
+import { useAgentChatStore } from "@/store/useAgentChatStore";
+import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import type { DesktopRuleRecord } from "./DesktopViews";
 import type { OperationNotice } from "./DesktopNotice";
 import { DesktopWorkflowList } from "./DesktopWorkflowList";
@@ -19,7 +20,8 @@ interface Props {
   theme: "light" | "dark";
   busy: boolean;
   switchingBlocked: boolean;
-  agentWorkflowId: string | null;
+  autoSave?: boolean;
+  activeAgentWorkflowIds: Readonly<Record<string, boolean>>;
   operationsRef: Ref<DesktopWorkflowFilesHandle>;
   onSave: (workflow: GFlowWorkflow) => Promise<boolean>;
   onDelete: (rule: DesktopRuleRecord) => Promise<boolean>;
@@ -31,7 +33,7 @@ function summary(workflow: GFlowWorkflow) {
 }
 
 export function DesktopWorkflowFiles({
-  rules, theme, busy, switchingBlocked, agentWorkflowId, operationsRef, onSave, onDelete, onNotice,
+  rules, theme, busy, switchingBlocked, autoSave = true, activeAgentWorkflowIds, operationsRef, onSave, onDelete, onNotice,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<DesktopRuleRecord | null>(null);
@@ -44,6 +46,10 @@ export function DesktopWorkflowFiles({
   const dirty = useRef<GFlowWorkflow | null>(null);
 
   useEffect(() => {
+    if (!autoSave) {
+      dirty.current = null;
+      return;
+    }
     let timer: number | undefined;
     const flush = () => {
       if (!dirty.current) return;
@@ -55,6 +61,7 @@ export function DesktopWorkflowFiles({
     };
     const unsubscribe = useWorkflowStore.subscribe((next, previous) => {
       if (next.workflow === previous.workflow) return;
+      if (isAgentEditing(next)) return;
       window.clearTimeout(timer);
       if (next.workflow.id !== previous.workflow.id) {
         flush();
@@ -64,7 +71,7 @@ export function DesktopWorkflowFiles({
       timer = window.setTimeout(flush, 420);
     });
     return () => { unsubscribe(); window.clearTimeout(timer); flush(); };
-  }, [onSave, onNotice]);
+  }, [autoSave, onSave, onNotice]);
 
   useEffect(() => {
     if (!open || pendingDelete) return;
@@ -87,7 +94,8 @@ export function DesktopWorkflowFiles({
 
   function openWorkflow(workflow: GFlowWorkflow) {
     const state = useWorkflowStore.getState();
-    if (state.workflow.id !== workflow.id) state.loadWorkflow(workflow, false);
+    const latest = useAgentChatStore.getState().liveWorkflowsById[workflow.id] ?? workflow;
+    if (state.workflow.id !== latest.id) state.loadWorkflow(latest, false);
     state.setCenterView("flow");
     setOpen(false);
   }
@@ -209,7 +217,7 @@ export function DesktopWorkflowFiles({
         onSelect={(rule) => openWorkflow(rule.workflow)}
         renderAction={(rule) => (
           <StudioButton className="studio-icon-button workflow-delete-button" aria-label={"删除流程 " + rule.name}
-            disabled={busy || working || rule.id === agentWorkflowId || rule.id === runningId}
+            disabled={busy || working || Boolean(activeAgentWorkflowIds[rule.id]) || rule.id === runningId}
             onClick={() => setPendingDelete(rule)}><Trash2 size={15} /></StudioButton>
         )} />
       </section>
@@ -218,7 +226,7 @@ export function DesktopWorkflowFiles({
       onCancel={() => { if (!working) setPendingDelete(null); }} focusLock autoFocus
       footer={<div className="workflow-delete-actions">
         <StudioButton className="studio-button" disabled={working} onClick={() => setPendingDelete(null)}>取消</StudioButton>
-        <StudioButton className="studio-button workflow-delete-confirm" disabled={working || busy || pendingDelete.id === runningId || pendingDelete.id === agentWorkflowId}
+        <StudioButton className="studio-button workflow-delete-confirm" disabled={working || busy || pendingDelete.id === runningId || Boolean(activeAgentWorkflowIds[pendingDelete.id])}
           onClick={() => {
             setWorking(true);
             void remove(pendingDelete).finally(() => setWorking(false));

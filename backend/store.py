@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from contextlib import closing
 from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 import threading
@@ -14,6 +15,15 @@ import uuid
 
 from geefox_actuator.models.events import utc_now_iso
 from geefox_actuator.models.ir import GFlowWorkflow
+from backend.db_adapter import (
+    DEFAULT_STORAGE_CONFIG,
+    DBConnection,
+    DatabaseAdapter,
+    describe_storage_engine,
+    load_storage_config,
+    mask_storage_config,
+    save_storage_config,
+)
 from backend.runtime_providers import (
     DesktopBrowserPool, browser_executable_file, create_provider_from_profile, discover_local_browsers,
     probe_browser_profile, runtime_connection_mode,
@@ -45,6 +55,36 @@ TAB_ISOLATION = "任务和调试会话各用独立浏览器上下文。新会话
 DEFAULT_TASK_PARALLELISM = 3
 MAX_TASK_PARALLELISM = 8
 DEFAULT_CAPTURE_STEP_SCREENSHOTS = True
+VALID_RECURRING_MISFIRE_POLICIES = ("skip", "run_once_if_within", "ask")
+VALID_MISFIRE_GRACE_MINUTES = (0, 15, 30, 120, 1440)
+VALID_STARTUP_CATCHUP_DELAYS = (0, 10, 15, 30, 60)
+DEFAULT_SCHEDULER_SETTINGS: dict[str, Any] = {
+    "recurringMisfirePolicy": "skip",
+    "misfireGraceMinutes": 30,
+    "detectSleepWakeMisfire": False,
+    "startupCatchupDelaySec": 0,
+}
+VALID_OUTPUT_TARGET_KINDS = ("kafka", "rabbitmq", "redis_stream", "webhook")
+OUTPUT_TARGET_SECRET_FIELDS: dict[str, tuple[str, ...]] = {
+    "kafka": ("saslPassword",),
+    "rabbitmq": ("password",),
+    "redis_stream": ("password",),
+    "webhook": ("authToken",),
+}
+MIGRATION_TABLES: tuple[str, ...] = (
+    "schema_meta",
+    "runtime_profiles",
+    "rules",
+    "task_runs",
+    "desktop_settings",
+    "desktop_preferences",
+    "agent_conversations",
+    "scheduled_jobs",
+    "missed_schedule_alerts",
+    "output_target_profiles",
+    "emitted_records",
+    "proxy_profiles",
+)
 DEFAULT_RUNTIME_PRIORITY = (
     ("rt_cloakbrowser", "cloakbrowser"),
     ("rt_local_chrome", "local-chrome"),
@@ -375,151 +415,371 @@ class DesktopStore:
         self.db_path = self.data_dir / "desktop.db"
         self._lock = threading.RLock()
         self._browser_installations: dict[str, dict[str, Any]] = {}
+        self.storage_warning: str | None = None
         if report_boot_stage is not None:
             report_boot_stage("browsers")
         self.refresh_browser_installations()
-        self._init_db()
+        configured = load_storage_config(self.data_dir)
+        self._configured_storage = dict(configured)
+        self._db = DatabaseAdapter(self.data_dir, configured)
+        try:
+            self._init_db()
+        except Exception as exc:
+            if self._db.engine == "sqlite":
+                raise
+            self.storage_warning = f"无法连接配置的 {describe_storage_engine(configured)}（{exc}），已临时回退至本地 SQLite。"
+            self._db = DatabaseAdapter(self.data_dir, {**DEFAULT_STORAGE_CONFIG, "engine": "sqlite"})
+            self._init_db()
+
+    @property
+    def engine(self) -> str:
+        return self._db.engine
+
+    @property
+    def storage_config(self) -> dict[str, Any]:
+        return dict(self._db.config)
 
     def refresh_browser_installations(self) -> None:
         self._browser_installations = discover_local_browsers()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        return conn
+    def _connect(self) -> DBConnection:
+        return self._db.connect()
+
+    def _ensure_schema_on(self, adapter: DatabaseAdapter, *, seed_if_empty: bool = True) -> None:
+        t = adapter.t
+        pk = adapter.pk_str
+        s_str = adapter.short_str
+        l_txt = adapter.long_text
+        flt = adapter.float_type
+        big = adapter.bigint_type
+
+        with closing(adapter.connect()) as conn:
+            with conn:
+                adapter.ensure_sqlite_wal(conn)
+                conn.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {t("schema_meta")} (
+                        meta_key {pk} PRIMARY KEY,
+                        meta_value {s_str} NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {t("runtime_profiles")} (
+                        id {pk} PRIMARY KEY,
+                        name {s_str} NOT NULL,
+                        kind {pk} NOT NULL,
+                        logo_key {pk} NOT NULL,
+                        tag {s_str} NOT NULL,
+                        is_default INTEGER NOT NULL DEFAULT 0,
+                        summary {l_txt} NOT NULL,
+                        features_json {l_txt} NOT NULL,
+                        executable_path {l_txt} NOT NULL,
+                        connection_mode {pk} NOT NULL DEFAULT 'launch',
+                        cdp_endpoint {l_txt} NOT NULL,
+                        user_data_dir {l_txt} NOT NULL,
+                        tab_isolation {l_txt} NOT NULL,
+                        headless INTEGER NOT NULL DEFAULT 1,
+                        proxy_url {s_str} NOT NULL DEFAULT '',
+                        last_probe_json {l_txt} NOT NULL,
+                        updated_at {pk} NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {t("rules")} (
+                        id {pk} PRIMARY KEY,
+                        name {s_str} NOT NULL,
+                        description {l_txt} NOT NULL,
+                        target_domain {s_str} NOT NULL,
+                        runtime_id {pk} NOT NULL,
+                        node_count INTEGER NOT NULL,
+                        last_run_id {pk},
+                        last_run_status {pk} NOT NULL DEFAULT 'idle',
+                        last_run_rows INTEGER NOT NULL DEFAULT 0,
+                        last_run_at {pk},
+                        workflow_json {l_txt} NOT NULL,
+                        created_at {pk} NOT NULL,
+                        updated_at {pk} NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {t("task_runs")} (
+                        run_id {pk} PRIMARY KEY,
+                        rule_id {pk} NOT NULL,
+                        rule_name {s_str} NOT NULL,
+                        runtime_id {pk} NOT NULL,
+                        runtime_name {s_str} NOT NULL,
+                        status {pk} NOT NULL,
+                        progress_text {s_str} NOT NULL,
+                        total_steps INTEGER NOT NULL DEFAULT 0,
+                        completed_steps INTEGER NOT NULL DEFAULT 0,
+                        total_rows INTEGER NOT NULL DEFAULT 0,
+                        duration_ms {flt} NOT NULL DEFAULT 0,
+                        error_message {l_txt},
+                        workflow_snapshot_json {l_txt} NOT NULL,
+                        traces_json {l_txt} NOT NULL,
+                        datasets_json {l_txt} NOT NULL,
+                        started_at {pk} NOT NULL,
+                        finished_at {pk},
+                        execution_started_at {pk},
+                        request_json {l_txt},
+                        trigger_source {pk} NOT NULL DEFAULT 'manual',
+                        schedule_id {pk},
+                        schedule_name {s_str},
+                        queue_seq {big} NOT NULL DEFAULT 0
+                    )
+                    """
+                )
+                if adapter.engine == "sqlite":
+                    conn.execute(
+                        f"""
+                        CREATE TABLE IF NOT EXISTS {t("desktop_settings")} (
+                            key TEXT PRIMARY KEY,
+                            value INTEGER NOT NULL
+                        )
+                        """
+                    )
+                else:
+                    conn.execute(
+                        f"""
+                        CREATE TABLE IF NOT EXISTS {t("desktop_settings")} (
+                            { "`key`" if adapter.engine == "mysql" else '"key"' } {pk} PRIMARY KEY,
+                            value INTEGER NOT NULL
+                        )
+                        """
+                    )
+                conn.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {t("agent_conversations")} (
+                        id {pk} NOT NULL,
+                        rule_id {pk} NOT NULL,
+                        title {s_str} NOT NULL,
+                        messages_json {l_txt} NOT NULL,
+                        message_count INTEGER NOT NULL DEFAULT 0,
+                        last_status {pk} NOT NULL DEFAULT 'idle',
+                        preview {l_txt} NOT NULL,
+                        created_at {pk} NOT NULL,
+                        updated_at {pk} NOT NULL,
+                        PRIMARY KEY (rule_id, id)
+                    )
+                    """
+                )
+                conn.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {t("scheduled_jobs")} (
+                        id {pk} PRIMARY KEY,
+                        name {s_str} NOT NULL,
+                        rule_id {pk} NOT NULL,
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        status {pk} NOT NULL DEFAULT 'active',
+                        mode {pk} NOT NULL,
+                        config_json {l_txt} NOT NULL,
+                        summary_text {s_str} NOT NULL DEFAULT '',
+                        timezone {pk} NOT NULL DEFAULT 'local',
+                        runtime_id {pk},
+                        inputs_json {l_txt} NOT NULL,
+                        headless INTEGER,
+                        overlap_policy {pk} NOT NULL DEFAULT 'skip',
+                        misfire_policy {pk} NOT NULL DEFAULT 'skip',
+                        misfire_grace_sec INTEGER NOT NULL DEFAULT 1800,
+                        next_run_at {pk},
+                        last_triggered_at {pk},
+                        last_trigger_status {pk},
+                        last_run_id {pk},
+                        last_error {l_txt},
+                        run_count INTEGER NOT NULL DEFAULT 0,
+                        skip_count INTEGER NOT NULL DEFAULT 0,
+                        created_by {pk} NOT NULL DEFAULT 'user',
+                        created_at {pk} NOT NULL,
+                        updated_at {pk} NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {t("desktop_preferences")} (
+                        { "`key`" if adapter.engine == "mysql" else ('"key"' if adapter.engine == "postgresql" else "key") } {pk} PRIMARY KEY,
+                        value_json {l_txt} NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {t("missed_schedule_alerts")} (
+                        schedule_id {pk} PRIMARY KEY,
+                        schedule_name {s_str} NOT NULL,
+                        rule_id {pk} NOT NULL,
+                        rule_name {s_str} NOT NULL,
+                        mode {pk} NOT NULL,
+                        scheduled_at {pk} NOT NULL,
+                        missed_count INTEGER NOT NULL DEFAULT 1,
+                        reason {pk} NOT NULL DEFAULT 'startup',
+                        detected_at {pk} NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {t("output_target_profiles")} (
+                        id {pk} PRIMARY KEY,
+                        name {s_str} NOT NULL,
+                        kind {pk} NOT NULL,
+                        config_json {l_txt} NOT NULL,
+                        is_default INTEGER NOT NULL DEFAULT 0,
+                        created_at {pk} NOT NULL,
+                        updated_at {pk} NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {t("emitted_records")} (
+                        id {pk} PRIMARY KEY,
+                        run_id {pk} NOT NULL,
+                        rule_id {pk} NOT NULL,
+                        rule_name {s_str} NOT NULL,
+                        schedule_id {pk},
+                        trigger_source {pk} NOT NULL DEFAULT 'manual',
+                        node_id {pk} NOT NULL,
+                        dataset_name {pk} NOT NULL,
+                        record_index INTEGER NOT NULL DEFAULT 0,
+                        payload_json {l_txt} NOT NULL,
+                        preview_text {s_str} NOT NULL DEFAULT '',
+                        deliveries_json {l_txt} NOT NULL,
+                        has_delivery_error INTEGER NOT NULL DEFAULT 0,
+                        emitted_at {pk} NOT NULL,
+                        cache_refs_json {l_txt}
+                    )
+                    """
+                )
+
+                conn.execute(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS {t("proxy_profiles")} (
+                        id {pk} PRIMARY KEY,
+                        name {s_str} NOT NULL,
+                        protocol {pk} NOT NULL,
+                        host {s_str} NOT NULL,
+                        port INTEGER NOT NULL,
+                        username {s_str} NOT NULL DEFAULT '',
+                        password {s_str} NOT NULL DEFAULT '',
+                        bypass {l_txt} NOT NULL,
+                        group_name {s_str} NOT NULL DEFAULT '',
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        is_default INTEGER NOT NULL DEFAULT 0,
+                        last_test_json {l_txt} NOT NULL,
+                        created_at {pk} NOT NULL,
+                        updated_at {pk} NOT NULL
+                    )
+                    """
+                )
+
+                # Legacy column migrations (existing SQLite desktop.db upgrades)
+                rt_columns = adapter.table_columns(conn, "runtime_profiles")
+                if "connection_mode" not in rt_columns:
+                    self._migrate_runtime_modes(conn, adapter)
+
+                task_columns = adapter.table_columns(conn, "task_runs")
+                if "execution_started_at" not in task_columns:
+                    conn.execute(f"ALTER TABLE {t('task_runs')} ADD COLUMN execution_started_at {pk}")
+                    conn.execute(f"UPDATE {t('task_runs')} SET execution_started_at = started_at WHERE status != 'queued'")
+                if "request_json" not in task_columns:
+                    conn.execute(f"ALTER TABLE {t('task_runs')} ADD COLUMN request_json {l_txt}")
+                if "trigger_source" not in task_columns:
+                    conn.execute(f"ALTER TABLE {t('task_runs')} ADD COLUMN trigger_source {pk} NOT NULL DEFAULT 'manual'")
+                if "schedule_id" not in task_columns:
+                    conn.execute(f"ALTER TABLE {t('task_runs')} ADD COLUMN schedule_id {pk}")
+                if "schedule_name" not in task_columns:
+                    conn.execute(f"ALTER TABLE {t('task_runs')} ADD COLUMN schedule_name {s_str}")
+                if "queue_seq" not in task_columns:
+                    conn.execute(f"ALTER TABLE {t('task_runs')} ADD COLUMN queue_seq {big} NOT NULL DEFAULT 0")
+                    if adapter.engine == "sqlite":
+                        conn.execute(f"UPDATE {t('task_runs')} SET queue_seq = rowid WHERE queue_seq = 0")
+                if "proxy_mode" not in task_columns:
+                    conn.execute(f"ALTER TABLE {t('task_runs')} ADD COLUMN proxy_mode {pk} NOT NULL DEFAULT 'inherit'")
+                if "proxy_id" not in task_columns:
+                    conn.execute(f"ALTER TABLE {t('task_runs')} ADD COLUMN proxy_id {pk}")
+                if "proxy_name" not in task_columns:
+                    conn.execute(f"ALTER TABLE {t('task_runs')} ADD COLUMN proxy_name {s_str}")
+
+                sch_columns = adapter.table_columns(conn, "scheduled_jobs")
+                if "proxy_mode" not in sch_columns:
+                    conn.execute(f"ALTER TABLE {t('scheduled_jobs')} ADD COLUMN proxy_mode {pk} NOT NULL DEFAULT 'inherit'")
+                if "proxy_id" not in sch_columns:
+                    conn.execute(f"ALTER TABLE {t('scheduled_jobs')} ADD COLUMN proxy_id {pk}")
+
+                rec_columns = adapter.table_columns(conn, "emitted_records")
+                if "cache_refs_json" not in rec_columns:
+                    conn.execute(f"ALTER TABLE {t('emitted_records')} ADD COLUMN cache_refs_json {l_txt}")
+
+                # Indexes across all 3 engines
+                adapter.create_index_safe(conn, "task_runs_status_idx", "task_runs", "status")
+                adapter.create_index_safe(conn, "idx_task_runs_schedule_status", "task_runs", "schedule_id, status")
+                adapter.create_index_safe(conn, "idx_task_runs_queue_seq", "task_runs", "queue_seq")
+                adapter.create_index_safe(conn, "agent_conversations_rule_idx", "agent_conversations", "rule_id, updated_at")
+                adapter.create_index_safe(conn, "idx_scheduled_jobs_due", "scheduled_jobs", "enabled, status, next_run_at")
+                adapter.create_index_safe(conn, "idx_scheduled_jobs_rule", "scheduled_jobs", "rule_id")
+                adapter.create_index_safe(conn, "idx_emitted_records_time", "emitted_records", "emitted_at")
+                adapter.create_index_safe(conn, "idx_emitted_records_rule_ds", "emitted_records", "rule_id, dataset_name, emitted_at")
+                adapter.create_index_safe(conn, "idx_emitted_records_run", "emitted_records", "run_id, record_index")
+                adapter.create_index_safe(conn, "idx_proxy_profiles_enabled_default", "proxy_profiles", "enabled, is_default")
+                adapter.create_index_safe(conn, "idx_proxy_profiles_group", "proxy_profiles", "group_name")
+
+                # SQLite-only historical migrations and normalizations
+                conn.execute(
+                    f"""
+                    UPDATE {t("runtime_profiles")} SET connection_mode = 'local-cdp', last_probe_json = '{{}}'
+                    WHERE kind IN ('local-chrome', 'local-edge') AND connection_mode = 'connect'
+                    """,
+                )
+                conn.execute(
+                    f"""
+                    UPDATE {t("runtime_profiles")} SET connection_mode = 'launch', last_probe_json = '{{}}'
+                    WHERE kind = 'cloakbrowser' AND connection_mode != 'launch'
+                    """,
+                )
+                for runtime_id, tag in RUNTIME_TAGS.items():
+                    conn.execute(
+                        f"UPDATE {t('runtime_profiles')} SET tag = ? WHERE id = ? AND tag != ?",
+                        (tag, runtime_id, tag),
+                    )
+
+                if seed_if_empty:
+                    count = conn.execute(f"SELECT COUNT(*) FROM {t('runtime_profiles')}").fetchone()[0]
+                    if count == 0:
+                        self._seed_initial_data(conn, adapter)
+
+                if adapter.engine == "sqlite":
+                    version = conn.execute("PRAGMA user_version").fetchone()[0]
+                    if version == 0:
+                        self._migrate_task_history(conn)
+                    if version < 2:
+                        conn.execute(f"UPDATE {t('runtime_profiles')} SET tab_isolation = ?", (TAB_ISOLATION,))
+                        for rule_id, _, legacy in _legacy_seed_workflows():
+                            row = conn.execute(f"SELECT workflow_json FROM {t('rules')} WHERE id = ?", (rule_id,)).fetchone()
+                            if row and json.loads(row["workflow_json"]) == legacy:
+                                fixed = _upgrade_sample(legacy)
+                                conn.execute(
+                                    f"UPDATE {t('rules')} SET name = ?, description = ?, workflow_json = ? WHERE id = ?",
+                                    (fixed["name"], fixed["description"], json.dumps(fixed, ensure_ascii=False), rule_id),
+                                )
+                    if version < 6:
+                        conn.execute("PRAGMA user_version = 6")
+                adapter.upsert(
+                    conn,
+                    "schema_meta",
+                    ("meta_key",),
+                    {"meta_key": "schema_version", "meta_value": "6"},
+                )
 
     def _init_db(self) -> None:
-        with self._lock, closing(self._connect()) as conn, conn:
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS runtime_profiles (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    logo_key TEXT NOT NULL,
-                    tag TEXT NOT NULL,
-                    is_default INTEGER NOT NULL DEFAULT 0,
-                    summary TEXT NOT NULL,
-                    features_json TEXT NOT NULL,
-                    executable_path TEXT NOT NULL,
-                    connection_mode TEXT NOT NULL DEFAULT 'launch',
-                    cdp_endpoint TEXT NOT NULL,
-                    user_data_dir TEXT NOT NULL,
-                    tab_isolation TEXT NOT NULL,
-                    headless INTEGER NOT NULL DEFAULT 1,
-                    proxy_url TEXT NOT NULL DEFAULT '',
-                    last_probe_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS rules (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    description TEXT NOT NULL,
-                    target_domain TEXT NOT NULL,
-                    runtime_id TEXT NOT NULL,
-                    node_count INTEGER NOT NULL,
-                    last_run_id TEXT,
-                    last_run_status TEXT NOT NULL DEFAULT 'idle',
-                    last_run_rows INTEGER NOT NULL DEFAULT 0,
-                    last_run_at TEXT,
-                    workflow_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS task_runs (
-                    run_id TEXT PRIMARY KEY,
-                    rule_id TEXT NOT NULL,
-                    rule_name TEXT NOT NULL,
-                    runtime_id TEXT NOT NULL,
-                    runtime_name TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    progress_text TEXT NOT NULL,
-                    total_steps INTEGER NOT NULL DEFAULT 0,
-                    completed_steps INTEGER NOT NULL DEFAULT 0,
-                    total_rows INTEGER NOT NULL DEFAULT 0,
-                    duration_ms REAL NOT NULL DEFAULT 0,
-                    error_message TEXT,
-                    workflow_snapshot_json TEXT NOT NULL,
-                    traces_json TEXT NOT NULL,
-                    datasets_json TEXT NOT NULL,
-                    started_at TEXT NOT NULL,
-                    finished_at TEXT
-                );
-                CREATE TABLE IF NOT EXISTS desktop_settings (
-                    key TEXT PRIMARY KEY,
-                    value INTEGER NOT NULL
-                );
-                """
-            )
-            conn.execute("BEGIN IMMEDIATE")
-            columns = {row["name"] for row in conn.execute("PRAGMA table_info(runtime_profiles)")}
-            if "connection_mode" not in columns:
-                self._migrate_runtime_modes(conn)
-            conn.execute(
-                """
-                UPDATE runtime_profiles SET connection_mode = 'local-cdp', last_probe_json = '{}'
-                WHERE kind IN ('local-chrome', 'local-edge') AND connection_mode = 'connect'
-                """,
-            )
-            conn.execute(
-                """
-                UPDATE runtime_profiles SET connection_mode = 'launch', last_probe_json = '{}'
-                WHERE kind = 'cloakbrowser' AND connection_mode != 'launch'
-                """,
-            )
-            for runtime_id, tag in RUNTIME_TAGS.items():
-                conn.execute(
-                    "UPDATE runtime_profiles SET tag = ? WHERE id = ? AND tag != ?",
-                    (tag, runtime_id, tag),
-                )
-            count = conn.execute("SELECT COUNT(*) FROM runtime_profiles").fetchone()[0]
-            if count == 0:
-                self._seed_initial_data(conn)
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version == 0:
-                self._migrate_task_history(conn)
-            if version < 2:
-                conn.execute("UPDATE runtime_profiles SET tab_isolation = ?", (TAB_ISOLATION,))
-                for rule_id, _, legacy in _legacy_seed_workflows():
-                    row = conn.execute("SELECT workflow_json FROM rules WHERE id = ?", (rule_id,)).fetchone()
-                    if row and json.loads(row["workflow_json"]) == legacy:
-                        fixed = _upgrade_sample(legacy)
-                        conn.execute(
-                            "UPDATE rules SET name = ?, description = ?, workflow_json = ? WHERE id = ?",
-                            (fixed["name"], fixed["description"], json.dumps(fixed, ensure_ascii=False), rule_id),
-                        )
-            task_columns = {row["name"] for row in conn.execute("PRAGMA table_info(task_runs)")}
-            if "execution_started_at" not in task_columns:
-                conn.execute("ALTER TABLE task_runs ADD COLUMN execution_started_at TEXT")
-                conn.execute("UPDATE task_runs SET execution_started_at = started_at WHERE status != 'queued'")
-            if "request_json" not in task_columns:
-                conn.execute("ALTER TABLE task_runs ADD COLUMN request_json TEXT")
-            conn.execute("CREATE INDEX IF NOT EXISTS task_runs_status_idx ON task_runs(status)")
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS agent_conversations (
-                    id TEXT NOT NULL,
-                    rule_id TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    messages_json TEXT NOT NULL,
-                    message_count INTEGER NOT NULL DEFAULT 0,
-                    last_status TEXT NOT NULL DEFAULT 'idle',
-                    preview TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY (rule_id, id)
-                )
-                """
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS agent_conversations_rule_idx ON agent_conversations(rule_id, updated_at DESC)"
-            )
-            if version < 3:
-                conn.execute("PRAGMA user_version = 3")
+        with self._lock:
+            self._ensure_schema_on(self._db, seed_if_empty=True)
 
     @staticmethod
     def _migrate_task_history(conn: sqlite3.Connection) -> None:
@@ -545,27 +805,44 @@ class DesktopStore:
     def recover_interrupted_tasks(self) -> None:
         now = utc_now_iso()
         reason = "桌面服务在任务执行期间关闭，任务已中断。"
+        tbl_tasks = self._db.t("task_runs")
+        tbl_rules = self._db.t("rules")
         with self._lock, closing(self._connect()) as conn, conn:
-            conn.execute(
+            active_rows = conn.execute(
+                f"""
+                SELECT run_id, completed_steps, total_steps, datasets_json
+                FROM {tbl_tasks}
+                WHERE status IN ('running', 'pausing', 'paused')
                 """
-                UPDATE task_runs SET status = 'failed', progress_text = completed_steps || ' / ' || total_steps || ' 步 · 执行中断',
-                    total_rows = (SELECT coalesce(sum(json_array_length(value)), 0) FROM json_each(datasets_json) WHERE type = 'array'),
-                    error_message = ?, finished_at = ?, request_json = NULL WHERE status IN ('running', 'pausing', 'paused')
-                """,
-                (reason, now),
-            )
-            conn.execute(
-                """
-                UPDATE rules SET last_run_status = task_runs.status, last_run_rows = task_runs.total_rows
-                FROM task_runs WHERE rules.last_run_id = task_runs.run_id AND task_runs.finished_at = ?
-                """,
-                (now,),
-            )
+            ).fetchall()
+            for r in active_rows:
+                try:
+                    datasets = json.loads(r["datasets_json"] or "{}")
+                    total_rows = sum(
+                        len(v) for v in datasets.values() if isinstance(v, list)
+                    ) if isinstance(datasets, dict) else 0
+                except Exception:
+                    total_rows = 0
+                progress = f"{int(r['completed_steps'] or 0)} / {int(r['total_steps'] or 0)} 步 · 执行中断"
+                conn.execute(
+                    f"""
+                    UPDATE {tbl_tasks}
+                    SET status = 'failed', progress_text = ?, total_rows = ?,
+                        error_message = ?, finished_at = ?, request_json = NULL
+                    WHERE run_id = ?
+                    """,
+                    (progress, total_rows, reason, now, r["run_id"]),
+                )
+                conn.execute(
+                    f"UPDATE {tbl_rules} SET last_run_status = 'failed', last_run_rows = ? WHERE last_run_id = ?",
+                    (total_rows, r["run_id"]),
+                )
 
-    def _migrate_runtime_modes(self, conn: sqlite3.Connection) -> None:
-        conn.execute("ALTER TABLE runtime_profiles ADD COLUMN connection_mode TEXT NOT NULL DEFAULT 'launch'")
+    def _migrate_runtime_modes(self, conn: DBConnection, adapter: DatabaseAdapter) -> None:
+        tbl_rt = adapter.t("runtime_profiles")
+        conn.execute(f"ALTER TABLE {tbl_rt} ADD COLUMN connection_mode {adapter.pk_str} NOT NULL DEFAULT 'launch'")
         default_endpoints = {"rt_local_chrome": "http://127.0.0.1:9222", "rt_local_edge": "http://127.0.0.1:9223"}
-        for row in conn.execute("SELECT * FROM runtime_profiles").fetchall():
+        for row in conn.execute(f"SELECT * FROM {tbl_rt}").fetchall():
             endpoint = row["cdp_endpoint"].strip()
             previous_probe = json.loads(row["last_probe_json"])
             has_endpoint = endpoint.startswith(("http://", "https://", "ws://", "wss://"))
@@ -576,16 +853,19 @@ class DesktopStore:
             tag = "开源浏览器" if row["kind"] == "cloakbrowser" else row["tag"]
             features = RUNTIME_FEATURES.get(row["kind"])
             conn.execute(
-                """
-                UPDATE runtime_profiles SET connection_mode = ?, summary = ?, tag = ?, features_json = ?,
-                    tab_isolation = ?, user_data_dir = ?, last_probe_json = '{}' WHERE id = ?
+                f"""
+                UPDATE {tbl_rt} SET connection_mode = ?, summary = ?, tag = ?, features_json = ?,
+                    tab_isolation = ?, user_data_dir = ?, last_probe_json = '{{}}' WHERE id = ?
                 """,
                 ("connect" if use_cdp else "launch", RUNTIME_DESCRIPTIONS.get(row["kind"], row["summary"]),
                  tag, json.dumps(features, ensure_ascii=False) if features is not None else row["features_json"],
                  TAB_ISOLATION, profile_dir, row["id"]),
             )
 
-    def _seed_initial_data(self, conn: sqlite3.Connection) -> None:
+    def _seed_initial_data(self, conn: DBConnection, adapter: DatabaseAdapter | None = None) -> None:
+        adp = adapter or self._db
+        tbl_rt = adp.t("runtime_profiles")
+        tbl_rules = adp.t("rules")
         now = utc_now_iso()
         profiles_dir = self.data_dir / "profiles"
 
@@ -615,8 +895,8 @@ class DesktopStore:
 
         for rt in runtimes:
             conn.execute(
-                """
-                INSERT INTO runtime_profiles (
+                f"""
+                INSERT INTO {tbl_rt} (
                     id, name, kind, logo_key, tag, is_default, summary, features_json,
                     executable_path, cdp_endpoint, user_data_dir, tab_isolation,
                     headless, proxy_url, last_probe_json, updated_at
@@ -644,8 +924,8 @@ class DesktopStore:
 
         for rule_id, runtime_id, workflow in _seed_workflows():
             conn.execute(
-                """
-                INSERT INTO rules (id, name, description, target_domain, runtime_id, node_count,
+                f"""
+                INSERT INTO {tbl_rules} (id, name, description, target_domain, runtime_id, node_count,
                     workflow_json, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
@@ -654,43 +934,47 @@ class DesktopStore:
             )
 
     def list_runtimes(self) -> list[dict[str, Any]]:
+        tbl_rt = self._db.t("runtime_profiles")
         with self._lock, closing(self._connect()) as conn, conn:
             rows = conn.execute(
-                """
-                SELECT * FROM runtime_profiles
+                f"""
+                SELECT * FROM {tbl_rt}
                 ORDER BY CASE id
                     WHEN 'rt_local_edge' THEN 0
                     WHEN 'rt_local_chrome' THEN 1
                     WHEN 'rt_cloakbrowser' THEN 2
                     ELSE 3
-                END, rowid ASC
+                END, id ASC
                 """
             ).fetchall()
             return [self._row_to_runtime(r) for r in rows]
 
     def get_runtime(self, runtime_id: str | None = None) -> dict[str, Any]:
+        tbl_rt = self._db.t("runtime_profiles")
         with self._lock, closing(self._connect()) as conn, conn:
             if runtime_id:
-                row = conn.execute("SELECT * FROM runtime_profiles WHERE id = ?", (runtime_id,)).fetchone()
+                row = conn.execute(f"SELECT * FROM {tbl_rt} WHERE id = ?", (runtime_id,)).fetchone()
                 if row:
                     return self._row_to_runtime(row)
                 raise KeyError(f"Runtime profile '{runtime_id}' not found.")
-            row = conn.execute("SELECT * FROM runtime_profiles WHERE is_default = 1 LIMIT 1").fetchone()
+            row = conn.execute(f"SELECT * FROM {tbl_rt} WHERE is_default = 1 LIMIT 1").fetchone()
             if not row:
-                row = conn.execute("SELECT * FROM runtime_profiles LIMIT 1").fetchone()
+                row = conn.execute(f"SELECT * FROM {tbl_rt} LIMIT 1").fetchone()
             return self._row_to_runtime(row)
 
     def set_default_runtime(self, runtime_id: str) -> list[dict[str, Any]]:
+        tbl_rt = self._db.t("runtime_profiles")
         with self._lock, closing(self._connect()) as conn, conn:
-            exists = conn.execute("SELECT 1 FROM runtime_profiles WHERE id = ?", (runtime_id,)).fetchone()
+            exists = conn.execute(f"SELECT 1 FROM {tbl_rt} WHERE id = ?", (runtime_id,)).fetchone()
             if not exists:
                 raise KeyError(f"Runtime profile '{runtime_id}' not found.")
-            conn.execute("UPDATE runtime_profiles SET is_default = CASE WHEN id = ? THEN 1 ELSE 0 END", (runtime_id,))
+            conn.execute(f"UPDATE {tbl_rt} SET is_default = CASE WHEN id = ? THEN 1 ELSE 0 END", (runtime_id,))
         return self.list_runtimes()
 
     def update_runtime(self, runtime_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+        tbl_rt = self._db.t("runtime_profiles")
         with self._lock, closing(self._connect()) as conn, conn:
-            cur = conn.execute("SELECT * FROM runtime_profiles WHERE id = ?", (runtime_id,)).fetchone()
+            cur = conn.execute(f"SELECT * FROM {tbl_rt} WHERE id = ?", (runtime_id,)).fetchone()
             if not cur:
                 raise KeyError(f"Runtime profile '{runtime_id}' not found.")
             exe = str(patch.get("executablePath", cur["executable_path"]))
@@ -716,10 +1000,10 @@ class DesktopStore:
             )
             if changed:
                 conn.execute(
-                    """
-                    UPDATE runtime_profiles
+                    f"""
+                    UPDATE {tbl_rt}
                     SET executable_path = ?, connection_mode = ?, cdp_endpoint = ?, user_data_dir = ?,
-                        tab_isolation = ?, headless = ?, proxy_url = ?, last_probe_json = '{}', updated_at = ?
+                        tab_isolation = ?, headless = ?, proxy_url = ?, last_probe_json = '{{}}', updated_at = ?
                     WHERE id = ?
                     """,
                     (exe, mode, cdp, udd, iso, headless, proxy, utc_now_iso(), runtime_id),
@@ -728,14 +1012,15 @@ class DesktopStore:
         return self.get_runtime(runtime_id)
 
     def clear_stale_executable_path(self, runtime_id: str) -> None:
+        tbl_rt = self._db.t("runtime_profiles")
         with self._lock, closing(self._connect()) as conn, conn:
-            cur = conn.execute("SELECT executable_path FROM runtime_profiles WHERE id = ?", (runtime_id,)).fetchone()
+            cur = conn.execute(f"SELECT executable_path FROM {tbl_rt} WHERE id = ?", (runtime_id,)).fetchone()
             if not cur:
                 return
             exe = str(cur["executable_path"] or "").strip()
             if exe and not browser_executable_file(exe):
                 conn.execute(
-                    "UPDATE runtime_profiles SET executable_path = '', last_probe_json = '{}', updated_at = ? WHERE id = ?",
+                    f"UPDATE {tbl_rt} SET executable_path = '', last_probe_json = '{{}}', updated_at = ? WHERE id = ?",
                     (utc_now_iso(), runtime_id),
                 )
 
@@ -744,9 +1029,10 @@ class DesktopStore:
     ) -> dict[str, Any]:
         rt = self.get_runtime(runtime_id)
         report = await probe_browser_profile(rt, live_launch=live_launch, pool=pool)
+        tbl_rt = self._db.t("runtime_profiles")
         with self._lock, closing(self._connect()) as conn, conn:
             conn.execute(
-                "UPDATE runtime_profiles SET last_probe_json = ? WHERE id = ? AND updated_at = ?",
+                f"UPDATE {tbl_rt} SET last_probe_json = ? WHERE id = ? AND updated_at = ?",
                 (json.dumps(report, ensure_ascii=False), rt["id"], rt["updatedAt"]),
             )
         return self.get_runtime(rt["id"])
@@ -790,18 +1076,22 @@ class DesktopStore:
     def list_rules(self) -> list[dict[str, Any]]:
         runtimes = {r["id"]: r for r in self.list_runtimes()}
         default_rt = next((r for r in runtimes.values() if r["isDefault"]), None)
+        tbl_rules = self._db.t("rules")
         with self._lock, closing(self._connect()) as conn, conn:
-            rows = conn.execute("SELECT * FROM rules ORDER BY updated_at DESC").fetchall()
-            return [self._row_to_rule(r, runtimes, default_rt) for r in rows]
+            summaries = self._rule_schedule_summaries(conn)
+            rows = conn.execute(f"SELECT * FROM {tbl_rules} ORDER BY updated_at DESC").fetchall()
+            return [self._row_to_rule(r, runtimes, default_rt, summaries.get(r["id"])) for r in rows]
 
     def get_rule(self, rule_id: str) -> dict[str, Any]:
         runtimes = {r["id"]: r for r in self.list_runtimes()}
         default_rt = next((r for r in runtimes.values() if r["isDefault"]), None)
+        tbl_rules = self._db.t("rules")
         with self._lock, closing(self._connect()) as conn, conn:
-            row = conn.execute("SELECT * FROM rules WHERE id = ?", (rule_id,)).fetchone()
+            row = conn.execute(f"SELECT * FROM {tbl_rules} WHERE id = ?", (rule_id,)).fetchone()
             if not row:
                 raise KeyError(f"Rule '{rule_id}' not found.")
-            return self._row_to_rule(row, runtimes, default_rt)
+            summaries = self._rule_schedule_summaries(conn, rule_id=rule_id)
+            return self._row_to_rule(row, runtimes, default_rt, summaries.get(rule_id))
 
     def save_rule(self, workflow: dict[str, Any], runtime_id: str | None = None) -> dict[str, Any]:
         now = utc_now_iso()
@@ -813,14 +1103,15 @@ class DesktopStore:
         domain = extract_target_domain(workflow)
         node_count = len(workflow.get("nodes", []))
         default_rt = self.get_runtime(runtime_id)
+        tbl_rules = self._db.t("rules")
 
         with self._lock, closing(self._connect()) as conn, conn:
-            existing = conn.execute("SELECT * FROM rules WHERE id = ?", (rule_id,)).fetchone()
+            existing = conn.execute(f"SELECT * FROM {tbl_rules} WHERE id = ?", (rule_id,)).fetchone()
             effective_rt_id = runtime_id or (existing["runtime_id"] if existing else default_rt["id"])
             if existing:
                 conn.execute(
-                    """
-                    UPDATE rules
+                    f"""
+                    UPDATE {tbl_rules}
                     SET name = ?, description = ?, target_domain = ?, runtime_id = ?,
                         node_count = ?, workflow_json = ?, updated_at = ?
                     WHERE id = ?
@@ -838,8 +1129,8 @@ class DesktopStore:
                 )
             else:
                 conn.execute(
-                    """
-                    INSERT INTO rules (
+                    f"""
+                    INSERT INTO {tbl_rules} (
                         id, name, description, target_domain, runtime_id, node_count,
                         last_run_id, last_run_status, last_run_rows, last_run_at,
                         workflow_json, created_at, updated_at
@@ -861,19 +1152,56 @@ class DesktopStore:
 
     def delete_rule(self, rule_id: str) -> bool:
         with self._lock, closing(self._connect()) as conn, conn:
-            conn.execute("DELETE FROM agent_conversations WHERE rule_id = ?", (rule_id,))
-            cur = conn.execute("DELETE FROM rules WHERE id = ?", (rule_id,))
+            conn.execute(f"DELETE FROM {self._db.t('agent_conversations')} WHERE rule_id = ?", (rule_id,))
+            conn.execute(f"DELETE FROM {self._db.t('missed_schedule_alerts')} WHERE rule_id = ?", (rule_id,))
+            conn.execute(f"DELETE FROM {self._db.t('scheduled_jobs')} WHERE rule_id = ?", (rule_id,))
+            cur = conn.execute(f"DELETE FROM {self._db.t('rules')} WHERE id = ?", (rule_id,))
             return cur.rowcount > 0
+
+    def _rule_schedule_summaries(self, conn: DBConnection, *, rule_id: str | None = None) -> dict[str, dict[str, Any]]:
+        tbl_sch = self._db.t("scheduled_jobs")
+        where = "WHERE rule_id = ?" if rule_id else ""
+        params: tuple[Any, ...] = (rule_id,) if rule_id else ()
+        rows = conn.execute(
+            f"""
+            SELECT rule_id, enabled, status, next_run_at, summary_text
+            FROM {tbl_sch}
+            {where}
+            ORDER BY CASE WHEN next_run_at IS NULL THEN 1 ELSE 0 END, next_run_at ASC
+            """,
+            params,
+        ).fetchall()
+        summaries: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            rid = r["rule_id"]
+            item = summaries.setdefault(
+                rid,
+                {
+                    "totalScheduleCount": 0,
+                    "activeScheduleCount": 0,
+                    "nextScheduledRunAt": None,
+                    "nextScheduleSummary": None,
+                },
+            )
+            item["totalScheduleCount"] += 1
+            if bool(r["enabled"]) and r["status"] == "active":
+                item["activeScheduleCount"] += 1
+                if item["nextScheduledRunAt"] is None and r["next_run_at"]:
+                    item["nextScheduledRunAt"] = r["next_run_at"]
+                    item["nextScheduleSummary"] = r["summary_text"] or None
+        return summaries
 
     @staticmethod
     def _row_to_rule(
         row: sqlite3.Row,
         runtimes: dict[str, dict[str, Any]],
         default_rt: dict[str, Any] | None,
+        schedule_summary: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         rt = default_rt or runtimes.get(row["runtime_id"]) or {
             "id": "rt_local_chrome", "name": RUNTIME_NAMES["rt_local_chrome"], "logoKey": "chrome",
         }
+        summary = schedule_summary or {}
         return {
             "id": row["id"],
             "name": row["name"],
@@ -887,6 +1215,10 @@ class DesktopStore:
             "lastRunStatus": row["last_run_status"],
             "lastRunRows": row["last_run_rows"],
             "lastRunAt": row["last_run_at"],
+            "activeScheduleCount": summary.get("activeScheduleCount", 0),
+            "totalScheduleCount": summary.get("totalScheduleCount", 0),
+            "nextScheduledRunAt": summary.get("nextScheduledRunAt"),
+            "nextScheduleSummary": summary.get("nextScheduleSummary"),
             "workflow": read_workflow(row["workflow_json"]),
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
@@ -896,65 +1228,139 @@ class DesktopStore:
         return self.task_page()["tasks"]
 
     def max_parallel_tasks(self) -> int:
+        tbl = self._db.t("desktop_settings")
+        kcol = self._db._ident("key")
         with self._lock, closing(self._connect()) as conn:
-            row = conn.execute("SELECT value FROM desktop_settings WHERE key = 'task_parallelism'").fetchone()
+            row = conn.execute(f"SELECT value FROM {tbl} WHERE {kcol} = 'task_parallelism'").fetchone()
             return max(1, min(MAX_TASK_PARALLELISM, row["value"])) if row else DEFAULT_TASK_PARALLELISM
 
     def set_max_parallel_tasks(self, value: int) -> None:
         if not 1 <= value <= MAX_TASK_PARALLELISM:
             raise ValueError("任务并发上限超出范围。")
         with self._lock, closing(self._connect()) as conn, conn:
-            conn.execute(
-                "INSERT INTO desktop_settings (key, value) VALUES ('task_parallelism', ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (value,),
-            )
+            self._db.upsert(conn, "desktop_settings", ("key",), {"key": "task_parallelism", "value": int(value)})
 
     def capture_step_screenshots(self) -> bool:
+        tbl = self._db.t("desktop_settings")
+        kcol = self._db._ident("key")
         with self._lock, closing(self._connect()) as conn:
-            row = conn.execute("SELECT value FROM desktop_settings WHERE key = 'capture_step_screenshots'").fetchone()
+            row = conn.execute(f"SELECT value FROM {tbl} WHERE {kcol} = 'capture_step_screenshots'").fetchone()
             return bool(row["value"]) if row is not None else DEFAULT_CAPTURE_STEP_SCREENSHOTS
 
     def set_capture_step_screenshots(self, enabled: bool) -> None:
         with self._lock, closing(self._connect()) as conn, conn:
-            conn.execute(
-                "INSERT INTO desktop_settings (key, value) VALUES ('capture_step_screenshots', ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (1 if enabled else 0,),
+            self._db.upsert(
+                conn,
+                "desktop_settings",
+                ("key",),
+                {"key": "capture_step_screenshots", "value": 1 if enabled else 0},
             )
+
+    @staticmethod
+    def _coerce_scheduler_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
+        merged = {**DEFAULT_SCHEDULER_SETTINGS, **(raw if isinstance(raw, dict) else {})}
+        policy = merged.get("recurringMisfirePolicy")
+        if policy not in VALID_RECURRING_MISFIRE_POLICIES:
+            policy = DEFAULT_SCHEDULER_SETTINGS["recurringMisfirePolicy"]
+        grace = merged.get("misfireGraceMinutes")
+        if isinstance(grace, bool) or not isinstance(grace, int) or not (0 <= grace <= 10080):
+            grace = DEFAULT_SCHEDULER_SETTINGS["misfireGraceMinutes"]
+        delay = merged.get("startupCatchupDelaySec")
+        if isinstance(delay, bool) or not isinstance(delay, int) or not (0 <= delay <= 300):
+            delay = DEFAULT_SCHEDULER_SETTINGS["startupCatchupDelaySec"]
+        return {
+            "recurringMisfirePolicy": policy,
+            "misfireGraceMinutes": grace,
+            "detectSleepWakeMisfire": bool(merged.get("detectSleepWakeMisfire")),
+            "startupCatchupDelaySec": delay,
+        }
+
+    def scheduler_settings(self) -> dict[str, Any]:
+        tbl = self._db.t("desktop_preferences")
+        kcol = self._db._ident("key")
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                f"SELECT value_json FROM {tbl} WHERE {kcol} = 'scheduler_policy'"
+            ).fetchone()
+        if row is None:
+            return dict(DEFAULT_SCHEDULER_SETTINGS)
+        try:
+            parsed = json.loads(row["value_json"])
+        except Exception:
+            parsed = None
+        return self._coerce_scheduler_settings(parsed)
+
+    def set_scheduler_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        candidate = {**self.scheduler_settings(), **(patch or {})}
+        policy = candidate.get("recurringMisfirePolicy")
+        if policy not in VALID_RECURRING_MISFIRE_POLICIES:
+            raise ValueError("周期计划离线错过策略无效。")
+        grace = candidate.get("misfireGraceMinutes")
+        if isinstance(grace, bool) or not isinstance(grace, int) or not (0 <= grace <= 10080):
+            raise ValueError("自动补跑宽限时长必须为 0–10080 的整数分钟。")
+        sleep_wake = candidate.get("detectSleepWakeMisfire")
+        if not isinstance(sleep_wake, bool):
+            raise ValueError("休眠唤醒迟到检测开关必须为布尔值。")
+        delay = candidate.get("startupCatchupDelaySec")
+        if isinstance(delay, bool) or not isinstance(delay, int) or not (0 <= delay <= 300):
+            raise ValueError("启动/唤醒补跑缓冲延迟必须为 0–300 的整数秒。")
+        cleaned = {
+            "recurringMisfirePolicy": policy,
+            "misfireGraceMinutes": grace,
+            "detectSleepWakeMisfire": sleep_wake,
+            "startupCatchupDelaySec": delay,
+        }
+        with self._lock, closing(self._connect()) as conn, conn:
+            self._db.upsert(
+                conn,
+                "desktop_preferences",
+                ("key",),
+                {"key": "scheduler_policy", "value_json": json.dumps(cleaned, ensure_ascii=False)},
+            )
+        return cleaned
 
     def task_page(self, *, page: int = 1, page_size: int = 30, query: str = "", status: str | None = None) -> dict[str, Any]:
         query = query.strip().lower()
+        tbl_tasks = self._db.t("task_runs")
         criteria: list[str] = []
         parameters: list[str] = []
         if query:
-            criteria.append("(instr(lower(run_id), ?) OR instr(lower(rule_name), ?) OR instr(lower(runtime_name), ?))")
-            parameters.extend((query, query, query))
+            pat = self._db.escape_like(query)
+            sched_expr = self._db.like_expr("coalesce(schedule_name, '')")
+            criteria.append(
+                f"({self._db.like_expr('run_id')} OR {self._db.like_expr('rule_name')} "
+                f"OR {self._db.like_expr('runtime_name')} OR {sched_expr})"
+            )
+            parameters.extend((pat, pat, pat, pat))
         if status is not None:
             criteria.append("status = ?")
             parameters.append(status)
         where = f"WHERE {' AND '.join(criteria)}" if criteria else ""
         with self._lock, closing(self._connect()) as conn, conn:
             stats = conn.execute(
-                """
-                SELECT count(*) AS total, count(*) FILTER (WHERE status IN ('running', 'pausing')) AS running,
-                    count(*) FILTER (WHERE status = 'paused') AS paused,
-                    count(*) FILTER (WHERE status = 'queued') AS queued,
-                    count(*) FILTER (WHERE status = 'completed') AS completed,
-                    count(*) FILTER (WHERE status = 'failed') AS failed,
-                    coalesce(sum(total_rows), 0) AS totalRows FROM task_runs
+                f"""
+                SELECT count(*) AS total,
+                    coalesce(sum(case when status in ('running', 'pausing') then 1 else 0 end), 0) AS running,
+                    coalesce(sum(case when status = 'paused' then 1 else 0 end), 0) AS paused,
+                    coalesce(sum(case when status = 'queued' then 1 else 0 end), 0) AS queued,
+                    coalesce(sum(case when status = 'completed' then 1 else 0 end), 0) AS completed,
+                    coalesce(sum(case when status = 'failed' then 1 else 0 end), 0) AS failed,
+                    coalesce(sum(total_rows), 0) AS totalRows FROM {tbl_tasks}
                 """
             ).fetchone()
-            total = conn.execute(f"SELECT count(*) FROM task_runs {where}", parameters).fetchone()[0] if criteria else stats["total"]
+            total = conn.execute(f"SELECT count(*) FROM {tbl_tasks} {where}", parameters).fetchone()[0] if criteria else stats["total"]
             page = min(page, max(1, (total + page_size - 1) // page_size))
             rows = conn.execute(
                 f"""
                 SELECT run_id, rule_id, rule_name, runtime_id, runtime_name, status,
                        progress_text, total_steps, completed_steps, total_rows,
                        duration_ms, error_message, started_at, execution_started_at, finished_at,
-                       CASE WHEN status = 'queued' THEN (SELECT count(*) FROM task_runs AS earlier
-                           WHERE earlier.status = 'queued' AND earlier.rowid <= task_runs.rowid) END AS queue_position
-                FROM task_runs {where}
+                       trigger_source, schedule_id, schedule_name, proxy_mode, proxy_id, proxy_name,
+                       CASE WHEN status = 'queued' THEN (SELECT count(*) FROM {tbl_tasks} AS earlier
+                           WHERE earlier.status = 'queued' AND earlier.queue_seq <= {tbl_tasks}.queue_seq) END AS queue_position
+                FROM {tbl_tasks} {where}
                 ORDER BY CASE WHEN status IN ('running', 'pausing', 'paused') THEN 0 WHEN status = 'queued' THEN 1 ELSE 2 END,
-                         CASE WHEN status = 'queued' THEN rowid END, started_at DESC, rowid DESC
+                         CASE WHEN status = 'queued' THEN queue_seq END, started_at DESC, queue_seq DESC
                 LIMIT ? OFFSET ?
                 """,
                 (*parameters, page_size, (page - 1) * page_size),
@@ -973,6 +1379,12 @@ class DesktopStore:
                     "totalRows": r["total_rows"],
                     "durationMs": r["duration_ms"],
                     "errorMessage": r["error_message"],
+                    "triggerSource": r["trigger_source"] or "manual",
+                    "scheduleId": r["schedule_id"],
+                    "scheduleName": r["schedule_name"],
+                    "proxyMode": r["proxy_mode"] or "inherit",
+                    "proxyId": r["proxy_id"],
+                    "proxyName": r["proxy_name"],
                     "queuedAt": r["started_at"],
                     "startedAt": r["execution_started_at"],
                     "queuePosition": r["queue_position"],
@@ -984,11 +1396,12 @@ class DesktopStore:
                     "maxParallel": self.max_parallel_tasks(), "captureStepScreenshots": self.capture_step_screenshots()}
 
     def get_task(self, run_id: str) -> dict[str, Any]:
+        tbl_tasks = self._db.t("task_runs")
         with self._lock, closing(self._connect()) as conn, conn:
             r = conn.execute(
-                """SELECT *, CASE WHEN status = 'queued' THEN (SELECT count(*) FROM task_runs AS earlier
-                       WHERE earlier.status = 'queued' AND earlier.rowid <= task_runs.rowid) END AS queue_position
-                   FROM task_runs WHERE run_id = ?""", (run_id,),
+                f"""SELECT *, CASE WHEN status = 'queued' THEN (SELECT count(*) FROM {tbl_tasks} AS earlier
+                       WHERE earlier.status = 'queued' AND earlier.queue_seq <= {tbl_tasks}.queue_seq) END AS queue_position
+                   FROM {tbl_tasks} WHERE run_id = ?""", (run_id,),
             ).fetchone()
             if not r:
                 raise KeyError(f"Task run '{run_id}' not found.")
@@ -1005,6 +1418,12 @@ class DesktopStore:
                 "totalRows": r["total_rows"],
                 "durationMs": r["duration_ms"],
                 "errorMessage": r["error_message"],
+                "triggerSource": r["trigger_source"] or "manual",
+                "scheduleId": r["schedule_id"],
+                "scheduleName": r["schedule_name"],
+                "proxyMode": r["proxy_mode"] or "inherit",
+                "proxyId": r["proxy_id"],
+                "proxyName": r["proxy_name"],
                 "workflowSnapshot": read_workflow(r["workflow_snapshot_json"]),
                 "traces": json.loads(r["traces_json"]),
                 "datasets": json.loads(r["datasets_json"]),
@@ -1024,20 +1443,32 @@ class DesktopStore:
         runtime_name: str,
         workflow_snapshot: dict[str, Any],
         queued_request: dict[str, Any] | None = None,
+        trigger_source: str = "manual",
+        schedule_id: str | None = None,
+        schedule_name: str | None = None,
+        proxy_mode: str = "inherit",
+        proxy_id: str | None = None,
+        proxy_name: str | None = None,
     ) -> dict[str, Any]:
         now = utc_now_iso()
         total_steps = len([n for n in workflow_snapshot.get("nodes", []) if not n.get("disabled")])
         queued = queued_request is not None
         status = "queued" if queued else "running"
+        tbl_tasks = self._db.t("task_runs")
+        tbl_rules = self._db.t("rules")
         with self._lock, closing(self._connect()) as conn, conn:
+            seq_row = conn.execute(f"SELECT coalesce(max(queue_seq), 0) AS mx FROM {tbl_tasks}").fetchone()
+            next_seq = int(seq_row["mx"] or 0) + 1
             conn.execute(
-                """
-                INSERT INTO task_runs (
+                f"""
+                INSERT INTO {tbl_tasks} (
                     run_id, rule_id, rule_name, runtime_id, runtime_name, status,
                     progress_text, total_steps, completed_steps, total_rows, duration_ms,
                     error_message, workflow_snapshot_json, traces_json, datasets_json,
-                    started_at, finished_at, execution_started_at, request_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, NULL, ?, '[]', '{}', ?, NULL, ?, ?)
+                    started_at, finished_at, execution_started_at, request_json,
+                    trigger_source, schedule_id, schedule_name, queue_seq,
+                    proxy_mode, proxy_id, proxy_name
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, NULL, ?, '[]', '{{}}', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -1052,77 +1483,94 @@ class DesktopStore:
                     now,
                     None if queued else now,
                     json.dumps(queued_request, ensure_ascii=False) if queued else None,
+                    trigger_source or "manual",
+                    schedule_id,
+                    schedule_name,
+                    next_seq,
+                    proxy_mode or "inherit",
+                    proxy_id,
+                    proxy_name,
                 ),
             )
             conn.execute(
-                "UPDATE rules SET last_run_id = ?, last_run_status = ?, last_run_rows = 0, last_run_at = ? WHERE id = ?",
+                f"UPDATE {tbl_rules} SET last_run_id = ?, last_run_status = ?, last_run_rows = 0, last_run_at = ? WHERE id = ?",
                 (run_id, status, now, rule_id),
             )
         return self.get_task(run_id)
 
     def claim_next_task(self, limit: int) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        tbl_tasks = self._db.t("task_runs")
+        tbl_rules = self._db.t("rules")
         with self._lock, closing(self._connect()) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
-            running = conn.execute("SELECT count(*) FROM task_runs WHERE status IN ('running', 'pausing', 'paused')").fetchone()[0]
+            conn.begin_immediate()
+            running = conn.execute(f"SELECT count(*) FROM {tbl_tasks} WHERE status IN ('running', 'pausing', 'paused')").fetchone()[0]
             if running >= limit:
                 return None
             row = conn.execute(
-                "SELECT run_id, request_json FROM task_runs WHERE status = 'queued' ORDER BY rowid LIMIT 1",
+                f"SELECT run_id, total_steps, request_json FROM {tbl_tasks} WHERE status = 'queued' ORDER BY queue_seq LIMIT 1",
             ).fetchone()
             if row is None:
                 return None
             run_id = row["run_id"]
             now = utc_now_iso()
+            progress = f"0 / {int(row['total_steps'] or 0)} 步 · 正在启动浏览器"
             conn.execute(
-                """UPDATE task_runs SET status = 'running', execution_started_at = ?,
-                   progress_text = '0 / ' || total_steps || ' 步 · 正在启动浏览器' WHERE run_id = ?""", (now, run_id),
+                f"""UPDATE {tbl_tasks} SET status = 'running', execution_started_at = ?,
+                   progress_text = ? WHERE run_id = ?""", (now, progress, run_id),
             )
-            conn.execute("UPDATE rules SET last_run_status = 'running' WHERE last_run_id = ?", (run_id,))
+            conn.execute(f"UPDATE {tbl_rules} SET last_run_status = 'running' WHERE last_run_id = ?", (run_id,))
         return self.get_task(run_id), json.loads(row["request_json"] or "{}")
 
     def cancel_queued_task(self, run_id: str) -> bool:
+        tbl_tasks = self._db.t("task_runs")
+        tbl_rules = self._db.t("rules")
         with self._lock, closing(self._connect()) as conn, conn:
             result = conn.execute(
-                """UPDATE task_runs SET status = 'stopped', progress_text = '已取消排队', finished_at = ?, request_json = NULL
+                f"""UPDATE {tbl_tasks} SET status = 'stopped', progress_text = '已取消排队', finished_at = ?, request_json = NULL
                    WHERE run_id = ? AND status = 'queued'""", (utc_now_iso(), run_id),
             )
             if result.rowcount:
-                conn.execute("UPDATE rules SET last_run_status = 'stopped' WHERE last_run_id = ?", (run_id,))
+                conn.execute(f"UPDATE {tbl_rules} SET last_run_status = 'stopped' WHERE last_run_id = ?", (run_id,))
             return bool(result.rowcount)
 
     def task_status(self, run_id: str) -> str | None:
+        tbl_tasks = self._db.t("task_runs")
         with self._lock, closing(self._connect()) as conn, conn:
-            row = conn.execute("SELECT status FROM task_runs WHERE run_id = ?", (run_id,)).fetchone()
+            row = conn.execute(f"SELECT status FROM {tbl_tasks} WHERE run_id = ?", (run_id,)).fetchone()
             return row["status"] if row is not None else None
 
     def set_task_state(self, run_id: str, expected: tuple[str, ...], status: str) -> bool:
         placeholders = ", ".join("?" for _ in expected)
+        tbl_tasks = self._db.t("task_runs")
+        tbl_rules = self._db.t("rules")
         with self._lock, closing(self._connect()) as conn, conn:
             result = conn.execute(
-                f"UPDATE task_runs SET status = ? WHERE run_id = ? AND status IN ({placeholders})",
+                f"UPDATE {tbl_tasks} SET status = ? WHERE run_id = ? AND status IN ({placeholders})",
                 (status, run_id, *expected),
             )
             if result.rowcount:
-                conn.execute("UPDATE rules SET last_run_status = ? WHERE last_run_id = ?", (status, run_id))
+                conn.execute(f"UPDATE {tbl_rules} SET last_run_status = ? WHERE last_run_id = ?", (status, run_id))
             return bool(result.rowcount)
 
     def delete_task(self, run_id: str) -> bool:
+        tbl_tasks = self._db.t("task_runs")
+        tbl_rules = self._db.t("rules")
         with self._lock, closing(self._connect()) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT rule_id, status FROM task_runs WHERE run_id = ?", (run_id,)).fetchone()
+            conn.begin_immediate()
+            row = conn.execute(f"SELECT rule_id, status FROM {tbl_tasks} WHERE run_id = ?", (run_id,)).fetchone()
             if row is None:
                 raise KeyError(run_id)
             if row["status"] not in ("completed", "failed", "stopped"):
                 return False
             rule_id = row["rule_id"]
-            conn.execute("DELETE FROM task_runs WHERE run_id = ?", (run_id,))
+            conn.execute(f"DELETE FROM {tbl_tasks} WHERE run_id = ?", (run_id,))
             latest = conn.execute(
-                "SELECT run_id, status, total_rows, started_at FROM task_runs WHERE rule_id = ? ORDER BY rowid DESC LIMIT 1",
+                f"SELECT run_id, status, total_rows, started_at FROM {tbl_tasks} WHERE rule_id = ? ORDER BY queue_seq DESC, started_at DESC LIMIT 1",
                 (rule_id,),
             ).fetchone()
             last_run = tuple(latest) if latest is not None else (None, "idle", 0, None)
             conn.execute(
-                "UPDATE rules SET last_run_id = ?, last_run_status = ?, last_run_rows = ?, last_run_at = ? WHERE id = ? AND last_run_id = ?",
+                f"UPDATE {tbl_rules} SET last_run_id = ?, last_run_status = ?, last_run_rows = ?, last_run_at = ? WHERE id = ? AND last_run_id = ?",
                 (*last_run, rule_id, run_id),
             )
             return True
@@ -1138,12 +1586,14 @@ class DesktopStore:
         traces: list[dict[str, Any]] | None = None,
         datasets: dict[str, list[Any]] | None = None,
     ) -> None:
+        tbl_tasks = self._db.t("task_runs")
+        tbl_rules = self._db.t("rules")
         completed_steps = min(completed_steps, total_steps)
         progress = f"{completed_steps} / {total_steps} 步 · {current_label}"
         with self._lock, closing(self._connect()) as conn, conn:
             conn.execute(
-                """
-                UPDATE task_runs
+                f"""
+                UPDATE {tbl_tasks}
                 SET completed_steps = ?, progress_text = ?, total_rows = ?,
                     traces_json = coalesce(?, traces_json), datasets_json = coalesce(?, datasets_json)
                 WHERE run_id = ? AND status IN ('running', 'pausing', 'paused')
@@ -1168,8 +1618,10 @@ class DesktopStore:
         total_rows = sum(len(rows) for rows in datasets.values() if isinstance(rows, list))
         completed_steps = len({t.get("nodeId") for t in traces if t.get("status") == "success"})
         failed_step = next((t for t in traces if t.get("status") == "error"), None)
+        tbl_tasks = self._db.t("task_runs")
+        tbl_rules = self._db.t("rules")
         with self._lock, closing(self._connect()) as conn, conn:
-            cur = conn.execute("SELECT total_steps FROM task_runs WHERE run_id = ?", (run_id,)).fetchone()
+            cur = conn.execute(f"SELECT total_steps FROM {tbl_tasks} WHERE run_id = ?", (run_id,)).fetchone()
             total_steps = cur["total_steps"] if cur else completed_steps
             completed_steps = min(completed_steps, total_steps)
             if status == "completed":
@@ -1181,8 +1633,8 @@ class DesktopStore:
                 progress = f"{completed_steps} / {total_steps} 步 · {fail_label} 失败"
 
             finished = conn.execute(
-                """
-                UPDATE task_runs
+                f"""
+                UPDATE {tbl_tasks}
                 SET status = ?, progress_text = ?, completed_steps = ?, total_steps = ?,
                     total_rows = ?, duration_ms = ?, error_message = ?,
                     traces_json = ?, datasets_json = ?, finished_at = ?, request_json = NULL
@@ -1204,7 +1656,7 @@ class DesktopStore:
             )
             if finished.rowcount:
                 conn.execute(
-                    "UPDATE rules SET last_run_status = ?, last_run_rows = ? WHERE id = ? AND last_run_id = ?",
+                    f"UPDATE {tbl_rules} SET last_run_status = ?, last_run_rows = ? WHERE id = ? AND last_run_id = ?",
                     (status, total_rows, rule_id, run_id),
                 )
         return self.get_task(run_id)
@@ -1223,13 +1675,14 @@ class DesktopStore:
         }
 
     def list_agent_threads(self, rule_id: str) -> list[dict[str, Any]]:
+        tbl = self._db.t("agent_conversations")
         with self._lock, closing(self._connect()) as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT id, rule_id, title, message_count, last_status, preview, created_at, updated_at
-                FROM agent_conversations
+                FROM {tbl}
                 WHERE rule_id = ?
-                ORDER BY updated_at DESC, rowid DESC
+                ORDER BY updated_at DESC, id DESC
                 """,
                 (rule_id,),
             ).fetchall()
@@ -1238,11 +1691,12 @@ class DesktopStore:
     def get_agent_thread(self, rule_id: str, thread_id: str) -> dict[str, Any] | None:
         import json as _json
 
+        tbl = self._db.t("agent_conversations")
         with self._lock, closing(self._connect()) as conn:
             row = conn.execute(
-                """
+                f"""
                 SELECT id, rule_id, title, message_count, last_status, preview, created_at, updated_at, messages_json
-                FROM agent_conversations
+                FROM {tbl}
                 WHERE rule_id = ? AND id = ?
                 """,
                 (rule_id, thread_id),
@@ -1277,36 +1731,29 @@ class DesktopStore:
         clean_preview = (preview or "").strip()[:240]
         messages_json = _json.dumps(safe_messages, ensure_ascii=False)
         msg_count = len(safe_messages)
+        tbl = self._db.t("agent_conversations")
         with self._lock, closing(self._connect()) as conn, conn:
             existing = conn.execute(
-                "SELECT created_at FROM agent_conversations WHERE rule_id = ? AND id = ?",
+                f"SELECT created_at FROM {tbl} WHERE rule_id = ? AND id = ?",
                 (rule_id, thread_id),
             ).fetchone()
             created_at = str(existing[0]) if existing else now
-            conn.execute(
-                """
-                INSERT INTO agent_conversations (
-                    id, rule_id, title, messages_json, message_count, last_status, preview, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(rule_id, id) DO UPDATE SET
-                    title = excluded.title,
-                    messages_json = excluded.messages_json,
-                    message_count = excluded.message_count,
-                    last_status = excluded.last_status,
-                    preview = excluded.preview,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    thread_id,
-                    rule_id,
-                    clean_title,
-                    messages_json,
-                    msg_count,
-                    clean_status,
-                    clean_preview,
-                    created_at,
-                    now,
-                ),
+            self._db.upsert(
+                conn,
+                "agent_conversations",
+                ("rule_id", "id"),
+                {
+                    "id": thread_id,
+                    "rule_id": rule_id,
+                    "title": clean_title,
+                    "messages_json": messages_json,
+                    "message_count": msg_count,
+                    "last_status": clean_status,
+                    "preview": clean_preview,
+                    "created_at": created_at,
+                    "updated_at": now,
+                },
+                update_cols=("title", "messages_json", "message_count", "last_status", "preview", "updated_at"),
             )
         return {
             "id": thread_id,
@@ -1321,9 +1768,1747 @@ class DesktopStore:
         }
 
     def delete_agent_thread(self, rule_id: str, thread_id: str) -> bool:
+        tbl = self._db.t("agent_conversations")
         with self._lock, closing(self._connect()) as conn, conn:
             cur = conn.execute(
-                "DELETE FROM agent_conversations WHERE rule_id = ? AND id = ?",
+                f"DELETE FROM {tbl} WHERE rule_id = ? AND id = ?",
                 (rule_id, thread_id),
             )
             return cur.rowcount > 0
+
+    def _schedule_select(self) -> str:
+        t_jobs = self._db.t("scheduled_jobs")
+        t_rules = self._db.t("rules")
+        t_rt = self._db.t("runtime_profiles")
+        t_runs = self._db.t("task_runs")
+        t_px = self._db.t("proxy_profiles")
+        return f"""
+            SELECT s.*,
+                   r.name AS rule_name,
+                   r.target_domain AS target_domain,
+                   rt.name AS runtime_name,
+                   px.name AS proxy_profile_name,
+                   tr.status AS last_run_status,
+                   tr.total_rows AS last_run_rows,
+                   tr.duration_ms AS last_run_duration_ms
+            FROM {t_jobs} AS s
+            LEFT JOIN {t_rules} AS r ON r.id = s.rule_id
+            LEFT JOIN {t_rt} AS rt ON rt.id = s.runtime_id
+            LEFT JOIN {t_px} AS px ON px.id = s.proxy_id
+            LEFT JOIN {t_runs} AS tr ON tr.run_id = s.last_run_id
+        """
+
+    @staticmethod
+    def _row_to_schedule(row: Any) -> dict[str, Any]:
+        try:
+            config = json.loads(row["config_json"] or "{}")
+            if not isinstance(config, dict):
+                config = {}
+        except Exception:
+            config = {}
+        try:
+            inputs = json.loads(row["inputs_json"] or "{}")
+            if not isinstance(inputs, dict):
+                inputs = {}
+        except Exception:
+            inputs = {}
+        proxy_mode = str(row["proxy_mode"] or "inherit")
+        proxy_id = row["proxy_id"]
+        if proxy_mode == "default":
+            proxy_name: str | None = "使用默认代理"
+        elif proxy_mode == "profile":
+            proxy_name = row["proxy_profile_name"] or "已删除代理"
+        elif proxy_mode == "direct":
+            proxy_name = "强制直连"
+        else:
+            proxy_name = None
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "ruleId": row["rule_id"],
+            "ruleName": row["rule_name"] or "已删除流程",
+            "targetDomain": row["target_domain"] or "",
+            "enabled": bool(row["enabled"]),
+            "status": row["status"],
+            "mode": row["mode"],
+            "config": config,
+            "summary": row["summary_text"] or "",
+            "timezone": row["timezone"] or "local",
+            "runtimeId": row["runtime_id"],
+            "runtimeName": row["runtime_name"] if row["runtime_id"] else None,
+            "proxyMode": proxy_mode,
+            "proxyId": proxy_id,
+            "proxyName": proxy_name,
+            "inputs": inputs,
+            "headless": None if row["headless"] is None else bool(row["headless"]),
+            "overlapPolicy": row["overlap_policy"] or "skip",
+            "misfirePolicy": row["misfire_policy"] or "skip",
+            "misfireGraceSec": int(row["misfire_grace_sec"] if row["misfire_grace_sec"] is not None else 1800),
+            "nextRunAt": row["next_run_at"],
+            "lastTriggeredAt": row["last_triggered_at"],
+            "lastTriggerStatus": row["last_trigger_status"],
+            "lastRunId": row["last_run_id"],
+            "lastRunStatus": row["last_run_status"],
+            "lastRunRows": row["last_run_rows"],
+            "lastRunDurationMs": row["last_run_duration_ms"],
+            "lastError": row["last_error"],
+            "runCount": int(row["run_count"] or 0),
+            "skipCount": int(row["skip_count"] or 0),
+            "createdBy": row["created_by"] or "user",
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+        }
+
+    def list_schedules(
+        self,
+        *,
+        rule_id: str | None = None,
+        status: str | None = None,
+        query: str = "",
+    ) -> dict[str, Any]:
+        q = query.strip()
+        criteria: list[str] = []
+        params: list[Any] = []
+        if rule_id:
+            criteria.append("s.rule_id = ?")
+            params.append(rule_id)
+        if status and status != "all":
+            criteria.append("s.status = ?")
+            params.append(status)
+        if q:
+            like_q = self._db.escape_like(q)
+            rname_expr = self._db.like_expr("coalesce(r.name, '')")
+            sum_expr = self._db.like_expr("coalesce(s.summary_text, '')")
+            criteria.append(
+                f"({self._db.like_expr('s.name')} OR {rname_expr} "
+                f"OR {sum_expr} OR {self._db.like_expr('s.id')})"
+            )
+            params.extend((like_q, like_q, like_q, like_q))
+        where = f"WHERE {' AND '.join(criteria)}" if criteria else ""
+        t_jobs = self._db.t("scheduled_jobs")
+        with self._lock, closing(self._connect()) as conn:
+            stats_row = conn.execute(
+                f"""
+                SELECT count(*) AS total,
+                       coalesce(sum(case when enabled = 1 and status = 'active' then 1 else 0 end), 0) AS active_count,
+                       coalesce(sum(case when status = 'paused' then 1 else 0 end), 0) AS paused_count,
+                       coalesce(sum(case when status = 'completed' then 1 else 0 end), 0) AS completed_count,
+                       coalesce(sum(case when status = 'missed' then 1 else 0 end), 0) AS missed_count,
+                       coalesce(sum(run_count), 0) AS total_runs
+                FROM {t_jobs}
+                """
+            ).fetchone()
+            next_row = conn.execute(
+                f"""
+                SELECT next_run_at
+                FROM {t_jobs}
+                WHERE enabled = 1 AND status = 'active' AND next_run_at IS NOT NULL
+                ORDER BY next_run_at ASC
+                LIMIT 1
+                """
+            ).fetchone()
+            rows = conn.execute(
+                f"""
+                {self._schedule_select()}
+                {where}
+                ORDER BY CASE WHEN s.enabled = 1 AND s.status = 'active' THEN 0 ELSE 1 END,
+                         CASE WHEN s.next_run_at IS NULL THEN 1 ELSE 0 END,
+                         s.next_run_at ASC,
+                         s.updated_at DESC
+                """,
+                params,
+            ).fetchall()
+        stats = {
+            "total": int(stats_row["total"] or 0),
+            "active": int(stats_row["active_count"] or 0),
+            "paused": int(stats_row["paused_count"] or 0),
+            "completed": int(stats_row["completed_count"] or 0),
+            "missed": int(stats_row["missed_count"] or 0),
+            "totalRuns": int(stats_row["total_runs"] or 0),
+            "nextRunAt": next_row["next_run_at"] if next_row else None,
+        }
+        return {"schedules": [self._row_to_schedule(r) for r in rows], "stats": stats}
+
+    def get_schedule(self, schedule_id: str) -> dict[str, Any]:
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(f"{self._schedule_select()} WHERE s.id = ?", (schedule_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Schedule '{schedule_id}' not found.")
+            return self._row_to_schedule(row)
+
+    def create_schedule(
+        self,
+        *,
+        name: str,
+        rule_id: str,
+        enabled: bool,
+        status: str,
+        mode: str,
+        config: dict[str, Any],
+        summary: str,
+        timezone_name: str = "local",
+        runtime_id: str | None = None,
+        inputs: dict[str, Any] | None = None,
+        headless: bool | None = None,
+        overlap_policy: str = "skip",
+        misfire_policy: str = "skip",
+        misfire_grace_sec: int = 1800,
+        next_run_at: str | None = None,
+        created_by: str = "user",
+        proxy_mode: str = "inherit",
+        proxy_id: str | None = None,
+        schedule_id: str | None = None,
+        created_at: str | None = None,
+    ) -> dict[str, Any]:
+        sid = schedule_id or f"sch_{uuid.uuid4().hex[:12]}"
+        now = created_at or utc_now_iso()
+        t_jobs = self._db.t("scheduled_jobs")
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(
+                f"""
+                INSERT INTO {t_jobs} (
+                    id, name, rule_id, enabled, status, mode, config_json, summary_text,
+                    timezone, runtime_id, inputs_json, headless, overlap_policy, misfire_policy,
+                    misfire_grace_sec, next_run_at, last_triggered_at, last_trigger_status,
+                    last_run_id, last_error, run_count, skip_count, created_by, proxy_mode, proxy_id,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, 0, 0, ?, ?, ?, ?, ?)
+                """,
+                (
+                    sid,
+                    name,
+                    rule_id,
+                    1 if enabled else 0,
+                    status,
+                    mode,
+                    json.dumps(config, ensure_ascii=False),
+                    summary,
+                    timezone_name,
+                    runtime_id,
+                    json.dumps(inputs or {}, ensure_ascii=False),
+                    None if headless is None else (1 if headless else 0),
+                    overlap_policy,
+                    misfire_policy,
+                    int(misfire_grace_sec),
+                    next_run_at,
+                    created_by,
+                    proxy_mode or "inherit",
+                    proxy_id,
+                    now,
+                    now,
+                ),
+            )
+        return self.get_schedule(sid)
+
+    def update_schedule(
+        self,
+        schedule_id: str,
+        *,
+        name: str,
+        rule_id: str,
+        enabled: bool,
+        status: str,
+        mode: str,
+        config: dict[str, Any],
+        summary: str,
+        timezone_name: str = "local",
+        runtime_id: str | None = None,
+        inputs: dict[str, Any] | None = None,
+        headless: bool | None = None,
+        overlap_policy: str = "skip",
+        misfire_policy: str = "skip",
+        misfire_grace_sec: int = 1800,
+        next_run_at: str | None = None,
+        proxy_mode: str = "inherit",
+        proxy_id: str | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        t_jobs = self._db.t("scheduled_jobs")
+        t_alerts = self._db.t("missed_schedule_alerts")
+        with self._lock, closing(self._connect()) as conn, conn:
+            cur = conn.execute(
+                f"""
+                UPDATE {t_jobs}
+                SET name = ?, rule_id = ?, enabled = ?, status = ?, mode = ?, config_json = ?,
+                    summary_text = ?, timezone = ?, runtime_id = ?, inputs_json = ?, headless = ?,
+                    overlap_policy = ?, misfire_policy = ?, misfire_grace_sec = ?,
+                    next_run_at = ?, proxy_mode = ?, proxy_id = ?, last_error = NULL, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    name,
+                    rule_id,
+                    1 if enabled else 0,
+                    status,
+                    mode,
+                    json.dumps(config, ensure_ascii=False),
+                    summary,
+                    timezone_name,
+                    runtime_id,
+                    json.dumps(inputs or {}, ensure_ascii=False),
+                    None if headless is None else (1 if headless else 0),
+                    overlap_policy,
+                    misfire_policy,
+                    int(misfire_grace_sec),
+                    next_run_at,
+                    proxy_mode or "inherit",
+                    proxy_id,
+                    now,
+                    schedule_id,
+                ),
+            )
+            if cur.rowcount == 0:
+                raise KeyError(f"Schedule '{schedule_id}' not found.")
+            conn.execute(f"DELETE FROM {t_alerts} WHERE schedule_id = ?", (schedule_id,))
+        return self.get_schedule(schedule_id)
+
+    def set_schedule_enabled(
+        self,
+        schedule_id: str,
+        enabled: bool,
+        *,
+        status: str,
+        next_run_at: str | None,
+    ) -> dict[str, Any]:
+        t_jobs = self._db.t("scheduled_jobs")
+        t_alerts = self._db.t("missed_schedule_alerts")
+        with self._lock, closing(self._connect()) as conn, conn:
+            cur = conn.execute(
+                f"""
+                UPDATE {t_jobs}
+                SET enabled = ?, status = ?, next_run_at = ?, last_error = NULL, updated_at = ?
+                WHERE id = ?
+                """,
+                (1 if enabled else 0, status, next_run_at, utc_now_iso(), schedule_id),
+            )
+            if cur.rowcount == 0:
+                raise KeyError(f"Schedule '{schedule_id}' not found.")
+            conn.execute(f"DELETE FROM {t_alerts} WHERE schedule_id = ?", (schedule_id,))
+        return self.get_schedule(schedule_id)
+
+    def delete_schedule(self, schedule_id: str) -> bool:
+        t_jobs = self._db.t("scheduled_jobs")
+        t_alerts = self._db.t("missed_schedule_alerts")
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(f"DELETE FROM {t_alerts} WHERE schedule_id = ?", (schedule_id,))
+            cur = conn.execute(f"DELETE FROM {t_jobs} WHERE id = ?", (schedule_id,))
+            return cur.rowcount > 0
+
+    def list_due_schedules(self, now_iso: str) -> list[dict[str, Any]]:
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                f"""
+                {self._schedule_select()}
+                WHERE s.enabled = 1 AND s.status = 'active'
+                  AND s.next_run_at IS NOT NULL AND s.next_run_at <= ?
+                ORDER BY s.next_run_at ASC
+                """,
+                (now_iso,),
+            ).fetchall()
+            return [self._row_to_schedule(r) for r in rows]
+
+    def get_earliest_next_run_at(self) -> str | None:
+        t_jobs = self._db.t("scheduled_jobs")
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                f"""
+                SELECT next_run_at FROM {t_jobs}
+                WHERE enabled = 1 AND status = 'active' AND next_run_at IS NOT NULL
+                ORDER BY next_run_at ASC LIMIT 1
+                """
+            ).fetchone()
+            return str(row["next_run_at"]) if row and row["next_run_at"] else None
+
+    def has_active_run_for_schedule(self, schedule_id: str) -> bool:
+        t_runs = self._db.t("task_runs")
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                f"SELECT 1 FROM {t_runs} WHERE schedule_id = ? AND status IN ('queued', 'running', 'pausing', 'paused') LIMIT 1",
+                (schedule_id,),
+            ).fetchone()
+            return row is not None
+
+    def record_schedule_dispatch(
+        self,
+        schedule_id: str,
+        *,
+        run_id: str,
+        triggered_at: str,
+        next_run_at: str | None,
+        status: str,
+        enabled: bool,
+        update_next: bool = True,
+    ) -> dict[str, Any]:
+        t_jobs = self._db.t("scheduled_jobs")
+        t_alerts = self._db.t("missed_schedule_alerts")
+        with self._lock, closing(self._connect()) as conn, conn:
+            if update_next:
+                conn.execute(
+                    f"""
+                    UPDATE {t_jobs}
+                    SET last_triggered_at = ?, last_trigger_status = 'dispatched', last_run_id = ?,
+                        last_error = NULL, run_count = run_count + 1,
+                        next_run_at = ?, status = ?, enabled = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (triggered_at, run_id, next_run_at, status, 1 if enabled else 0, utc_now_iso(), schedule_id),
+                )
+            else:
+                conn.execute(
+                    f"""
+                    UPDATE {t_jobs}
+                    SET last_triggered_at = ?, last_trigger_status = 'dispatched', last_run_id = ?,
+                        last_error = NULL, run_count = run_count + 1, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (triggered_at, run_id, utc_now_iso(), schedule_id),
+                )
+            conn.execute(f"DELETE FROM {t_alerts} WHERE schedule_id = ?", (schedule_id,))
+        return self.get_schedule(schedule_id)
+
+    def record_schedule_skip(
+        self,
+        schedule_id: str,
+        *,
+        trigger_status: str,
+        triggered_at: str,
+        next_run_at: str | None,
+        status: str,
+        enabled: bool,
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        t_jobs = self._db.t("scheduled_jobs")
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(
+                f"""
+                UPDATE {t_jobs}
+                SET last_triggered_at = ?, last_trigger_status = ?, last_error = ?,
+                    skip_count = skip_count + CASE WHEN ? = 'skipped_overlap' THEN 1 ELSE 0 END,
+                    next_run_at = ?, status = ?, enabled = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    triggered_at,
+                    trigger_status,
+                    error,
+                    trigger_status,
+                    next_run_at,
+                    status,
+                    1 if enabled else 0,
+                    utc_now_iso(),
+                    schedule_id,
+                ),
+            )
+        return self.get_schedule(schedule_id)
+
+    def update_schedule_next_run(
+        self,
+        schedule_id: str,
+        *,
+        next_run_at: str | None,
+        status: str,
+        enabled: bool,
+        last_trigger_status: str | None = None,
+        last_error: str | None = None,
+    ) -> None:
+        t_jobs = self._db.t("scheduled_jobs")
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute(
+                f"""
+                UPDATE {t_jobs}
+                SET next_run_at = ?, status = ?, enabled = ?,
+                    last_trigger_status = coalesce(?, last_trigger_status),
+                    last_error = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (next_run_at, status, 1 if enabled else 0, last_trigger_status, last_error, utc_now_iso(), schedule_id),
+            )
+
+    def upsert_missed_alert(
+        self,
+        *,
+        schedule_id: str,
+        schedule_name: str,
+        rule_id: str,
+        rule_name: str,
+        mode: str,
+        scheduled_at: str,
+        missed_count: int = 1,
+        reason: str = "startup",
+    ) -> None:
+        t_alerts = self._db.t("missed_schedule_alerts")
+        clean_count = max(1, int(missed_count))
+        now = utc_now_iso()
+        with self._lock, closing(self._connect()) as conn, conn:
+            existing = conn.execute(
+                f"SELECT scheduled_at, missed_count FROM {t_alerts} WHERE schedule_id = ?",
+                (schedule_id,),
+            ).fetchone()
+            if existing is not None:
+                if existing["scheduled_at"] == scheduled_at:
+                    final_count = max(int(existing["missed_count"] or 0), clean_count)
+                else:
+                    final_count = int(existing["missed_count"] or 0) + clean_count
+            else:
+                final_count = clean_count
+            self._db.upsert(
+                conn,
+                "missed_schedule_alerts",
+                ("schedule_id",),
+                {
+                    "schedule_id": schedule_id,
+                    "schedule_name": schedule_name,
+                    "rule_id": rule_id,
+                    "rule_name": rule_name,
+                    "mode": mode,
+                    "scheduled_at": scheduled_at,
+                    "missed_count": final_count,
+                    "reason": reason,
+                    "detected_at": now,
+                },
+            )
+
+    def list_missed_alerts(self) -> list[dict[str, Any]]:
+        t_alerts = self._db.t("missed_schedule_alerts")
+        t_jobs = self._db.t("scheduled_jobs")
+        t_rules = self._db.t("rules")
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT m.schedule_id, s.name AS schedule_name, m.rule_id,
+                       coalesce(r.name, m.rule_name) AS rule_name,
+                       m.mode, m.scheduled_at, m.missed_count, m.reason, m.detected_at
+                FROM {t_alerts} m
+                INNER JOIN {t_jobs} s ON s.id = m.schedule_id
+                LEFT JOIN {t_rules} r ON r.id = m.rule_id
+                ORDER BY m.scheduled_at DESC
+                """
+            ).fetchall()
+        return [
+            {
+                "scheduleId": row["schedule_id"],
+                "scheduleName": row["schedule_name"],
+                "ruleId": row["rule_id"],
+                "ruleName": row["rule_name"],
+                "mode": row["mode"],
+                "scheduledAt": row["scheduled_at"],
+                "missedCount": int(row["missed_count"] or 1),
+                "reason": row["reason"] or "startup",
+                "detectedAt": row["detected_at"],
+            }
+            for row in rows
+        ]
+
+    def dismiss_missed_alerts(self, schedule_ids: list[str] | None = None) -> int:
+        t_alerts = self._db.t("missed_schedule_alerts")
+        with self._lock, closing(self._connect()) as conn, conn:
+            if schedule_ids is None:
+                cur = conn.execute(f"DELETE FROM {t_alerts}")
+                return int(cur.rowcount or 0)
+            cleaned = [sid for sid in schedule_ids if isinstance(sid, str) and sid.strip()]
+            if not cleaned:
+                return 0
+            placeholders = ", ".join("?" for _ in cleaned)
+            cur = conn.execute(
+                f"DELETE FROM {t_alerts} WHERE schedule_id IN ({placeholders})",
+                cleaned,
+            )
+            return int(cur.rowcount or 0)
+
+    # ── Output Target Profiles (Unified Connector Management) ────────────────
+
+    @staticmethod
+    def _normalize_output_target_config(
+        kind: str,
+        raw: dict[str, Any] | None,
+        *,
+        existing: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if kind not in VALID_OUTPUT_TARGET_KINDS:
+            raise ValueError(f"不支持的输出目标类型：{kind}")
+        src = dict(raw or {})
+        prev = dict(existing or {})
+        for field in OUTPUT_TARGET_SECRET_FIELDS.get(kind, ()):
+            clear_flag = f"clear{field[0].upper()}{field[1:]}"
+            if src.pop(clear_flag, False):
+                src[field] = ""
+            elif field in src and src[field] not in (None, ""):
+                src[field] = str(src[field])
+            else:
+                src[field] = str(prev.get(field) or "")
+
+        if kind == "kafka":
+            raw_servers = src.get("bootstrapServers") or ""
+            if isinstance(raw_servers, list):
+                servers = ",".join(str(x).strip() for x in raw_servers if str(x).strip())
+            else:
+                servers = str(raw_servers).strip()
+            if not servers:
+                raise ValueError("Kafka Bootstrap Servers 不能为空（例如 127.0.0.1:9092）。")
+            return {
+                "bootstrapServers": servers,
+                "topic": str(src.get("topic") or "").strip(),
+                "acks": str(src.get("acks") or "all").strip() or "all",
+                "compressionType": str(src.get("compressionType") or "none").strip() or "none",
+                "securityProtocol": str(src.get("securityProtocol") or "PLAINTEXT").strip() or "PLAINTEXT",
+                "saslMechanism": str(src.get("saslMechanism") or "PLAIN").strip() or "PLAIN",
+                "saslUsername": str(src.get("saslUsername") or "").strip(),
+                "saslPassword": str(src.get("saslPassword") or ""),
+            }
+
+        if kind == "rabbitmq":
+            url = str(src.get("url") or "").strip()
+            host = str(src.get("host") or "").strip()
+            if not url and not host:
+                raise ValueError("RabbitMQ 请填写 AMQP URL 或主机地址。")
+            try:
+                port = int(src.get("port") or 5672)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("RabbitMQ 端口必须为整数。") from exc
+            return {
+                "url": url,
+                "host": host or "127.0.0.1",
+                "port": port,
+                "virtualHost": str(src.get("virtualHost") or "/").strip() or "/",
+                "username": str(src.get("username") or "guest").strip(),
+                "password": str(src.get("password") or ""),
+                "ssl": bool(src.get("ssl", False)),
+                "exchange": str(src.get("exchange") or "").strip(),
+                "routingKey": str(src.get("routingKey") or "").strip(),
+                "queue": str(src.get("queue") or "").strip(),
+                "persistent": bool(src.get("persistent", True)),
+            }
+
+        if kind == "redis_stream":
+            host = str(src.get("host") or "").strip()
+            if not host:
+                raise ValueError("Redis Stream 主机地址不能为空。")
+            try:
+                port = int(src.get("port") or 6379)
+                db = int(src.get("db") or 0)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Redis 端口与 DB 索引必须为整数。") from exc
+            raw_max_len = src.get("maxLen")
+            max_len: int | None = None
+            if raw_max_len not in (None, "", 0, "0"):
+                try:
+                    max_len = max(1, int(raw_max_len))
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Redis Stream maxLen 必须为正整数。") from exc
+            return {
+                "host": host,
+                "port": port,
+                "db": db,
+                "username": str(src.get("username") or "").strip(),
+                "password": str(src.get("password") or ""),
+                "ssl": bool(src.get("ssl", False)),
+                "streamKey": str(src.get("streamKey") or "").strip(),
+                "maxLen": max_len,
+            }
+
+        # webhook
+        url = str(src.get("url") or "").strip()
+        if not url or not url.startswith(("http://", "https://")):
+            raise ValueError("Webhook URL 必须以 http:// 或 https:// 开头。")
+        headers = src.get("headers") if isinstance(src.get("headers"), dict) else {}
+        clean_headers = {str(k).strip(): str(v) for k, v in headers.items() if str(k).strip()}
+        try:
+            timeout_sec = max(1, min(120, int(src.get("timeoutSec") or 15)))
+        except (TypeError, ValueError):
+            timeout_sec = 15
+        return {
+            "url": url,
+            "method": "PUT" if str(src.get("method") or "POST").upper() == "PUT" else "POST",
+            "headers": clean_headers,
+            "authType": str(src.get("authType") or "none").strip() or "none",
+            "authHeaderName": str(src.get("authHeaderName") or "X-API-Key").strip() or "X-API-Key",
+            "authToken": str(src.get("authToken") or ""),
+            "timeoutSec": timeout_sec,
+        }
+
+    @staticmethod
+    def _mask_output_target_config(kind: str, config: dict[str, Any]) -> dict[str, Any]:
+        masked = deepcopy(config)
+        for field in OUTPUT_TARGET_SECRET_FIELDS.get(kind, ()):
+            secret_val = str(masked.pop(field, "") or "")
+            cap = f"{field[0].upper()}{field[1:]}"
+            masked[f"has{cap}"] = bool(secret_val)
+            masked[f"{field}Masked"] = "••••••" if secret_val else ""
+            masked[field] = ""
+        return masked
+
+    @classmethod
+    def _summarize_output_target(cls, kind: str, config: dict[str, Any]) -> str:
+        if kind == "kafka":
+            topic = f" · {config.get('topic')}" if config.get("topic") else ""
+            return f"{config.get('bootstrapServers', '')}{topic}"
+        if kind == "rabbitmq":
+            dest = config.get("queue") or (f"{config.get('exchange')}/{config.get('routingKey')}" if config.get("exchange") else config.get("routingKey"))
+            suffix = f" · {dest}" if dest else ""
+            if config.get("url"):
+                return f"AMQP URL{suffix}"
+            return f"{config.get('host', '127.0.0.1')}:{config.get('port', 5672)}{config.get('virtualHost', '/')}{suffix}"
+        if kind == "redis_stream":
+            stream = f" · {config.get('streamKey')}" if config.get("streamKey") else ""
+            return f"{config.get('host', '127.0.0.1')}:{config.get('port', 6379)}/{config.get('db', 0)}{stream}"
+        if kind == "webhook":
+            return f"{config.get('method', 'POST')} {config.get('url', '')}"
+        return ""
+
+    @classmethod
+    def _row_to_output_target(cls, row: Any, *, include_secrets: bool = False) -> dict[str, Any]:
+        kind = str(row["kind"])
+        try:
+            cfg = json.loads(row["config_json"] or "{}")
+            if not isinstance(cfg, dict):
+                cfg = {}
+        except Exception:
+            cfg = {}
+        exposed_cfg = deepcopy(cfg) if include_secrets else cls._mask_output_target_config(kind, cfg)
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "kind": kind,
+            "config": exposed_cfg,
+            "summary": cls._summarize_output_target(kind, cfg),
+            "isDefault": bool(row["is_default"]),
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+        }
+
+    def list_output_targets(
+        self,
+        *,
+        kind: str | None = None,
+        include_secrets: bool = False,
+    ) -> list[dict[str, Any]]:
+        t_targets = self._db.t("output_target_profiles")
+        criteria: list[str] = []
+        params: list[Any] = []
+        if kind and kind != "all":
+            criteria.append("kind = ?")
+            params.append(kind)
+        where = f"WHERE {' AND '.join(criteria)}" if criteria else ""
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                f"SELECT * FROM {t_targets} {where} ORDER BY kind ASC, is_default DESC, updated_at DESC",
+                params,
+            ).fetchall()
+        return [self._row_to_output_target(r, include_secrets=include_secrets) for r in rows]
+
+    def get_output_target(self, target_id: str, *, include_secrets: bool = False) -> dict[str, Any]:
+        t_targets = self._db.t("output_target_profiles")
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(f"SELECT * FROM {t_targets} WHERE id = ?", (target_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"Output target '{target_id}' not found.")
+        return self._row_to_output_target(row, include_secrets=include_secrets)
+
+    def resolve_output_target(self, target_id: str | None, kind: str) -> dict[str, Any] | None:
+        t_targets = self._db.t("output_target_profiles")
+        with self._lock, closing(self._connect()) as conn:
+            row = None
+            if target_id:
+                row = conn.execute(
+                    f"SELECT * FROM {t_targets} WHERE id = ? AND kind = ?",
+                    (target_id, kind),
+                ).fetchone()
+            if row is None and not target_id:
+                row = conn.execute(
+                    f"SELECT * FROM {t_targets} WHERE kind = ? ORDER BY is_default DESC, created_at ASC LIMIT 1",
+                    (kind,),
+                ).fetchone()
+        return self._row_to_output_target(row, include_secrets=True) if row is not None else None
+
+    def configured_output_target_kinds(self) -> list[str]:
+        t_targets = self._db.t("output_target_profiles")
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(f"SELECT DISTINCT kind FROM {t_targets}").fetchall()
+        return [str(r["kind"]) for r in rows if r["kind"] in VALID_OUTPUT_TARGET_KINDS]
+
+    def create_output_target(
+        self,
+        *,
+        name: str,
+        kind: str,
+        config: dict[str, Any],
+        is_default: bool = False,
+    ) -> dict[str, Any]:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("连接器名称不能为空。")
+        normalized_cfg = self._normalize_output_target_config(kind, config)
+        tid = f"otgt_{uuid.uuid4().hex[:12]}"
+        now = utc_now_iso()
+        t_targets = self._db.t("output_target_profiles")
+        with self._lock, closing(self._connect()) as conn, conn:
+            has_existing = conn.execute(
+                f"SELECT 1 FROM {t_targets} WHERE kind = ? LIMIT 1",
+                (kind,),
+            ).fetchone()
+            effective_default = bool(is_default or has_existing is None)
+            if effective_default:
+                conn.execute(f"UPDATE {t_targets} SET is_default = 0 WHERE kind = ?", (kind,))
+            self._db.upsert(
+                conn,
+                "output_target_profiles",
+                ("id",),
+                {
+                    "id": tid,
+                    "name": clean_name[:240],
+                    "kind": kind,
+                    "config_json": json.dumps(normalized_cfg, ensure_ascii=False),
+                    "is_default": 1 if effective_default else 0,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+        return self.get_output_target(tid)
+
+    def update_output_target(
+        self,
+        target_id: str,
+        *,
+        name: str | None = None,
+        config: dict[str, Any] | None = None,
+        is_default: bool | None = None,
+    ) -> dict[str, Any]:
+        t_targets = self._db.t("output_target_profiles")
+        with self._lock, closing(self._connect()) as conn, conn:
+            row = conn.execute(f"SELECT * FROM {t_targets} WHERE id = ?", (target_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Output target '{target_id}' not found.")
+            kind = str(row["kind"])
+            existing_cfg = json.loads(row["config_json"] or "{}")
+            clean_name = row["name"] if name is None else name.strip()
+            if not clean_name:
+                raise ValueError("连接器名称不能为空。")
+            next_cfg = (
+                existing_cfg
+                if config is None
+                else self._normalize_output_target_config(kind, config, existing=existing_cfg)
+            )
+            next_default = bool(row["is_default"]) if is_default is None else bool(is_default)
+            if next_default:
+                conn.execute(f"UPDATE {t_targets} SET is_default = 0 WHERE kind = ? AND id != ?", (kind, target_id))
+            self._db.upsert(
+                conn,
+                "output_target_profiles",
+                ("id",),
+                {
+                    "id": target_id,
+                    "name": clean_name[:240],
+                    "kind": kind,
+                    "config_json": json.dumps(next_cfg, ensure_ascii=False),
+                    "is_default": 1 if next_default else 0,
+                    "created_at": row["created_at"],
+                    "updated_at": utc_now_iso(),
+                },
+                update_cols=("name", "config_json", "is_default", "updated_at"),
+            )
+        return self.get_output_target(target_id)
+
+    def delete_output_target(self, target_id: str) -> bool:
+        t_targets = self._db.t("output_target_profiles")
+        with self._lock, closing(self._connect()) as conn, conn:
+            row = conn.execute(f"SELECT kind, is_default FROM {t_targets} WHERE id = ?", (target_id,)).fetchone()
+            if row is None:
+                return False
+            cur = conn.execute(f"DELETE FROM {t_targets} WHERE id = ?", (target_id,))
+            if bool(row["is_default"]):
+                replacement = conn.execute(
+                    f"SELECT id FROM {t_targets} WHERE kind = ? ORDER BY created_at ASC LIMIT 1",
+                    (row["kind"],),
+                ).fetchone()
+                if replacement is not None:
+                    conn.execute(f"UPDATE {t_targets} SET is_default = 1 WHERE id = ?", (replacement["id"],))
+            return int(cur.rowcount or 0) > 0
+
+    # ── Proxy Network Profiles ────────────────────────────────────────────────
+
+    @staticmethod
+    def _parse_proxy_test_json(raw: Any) -> dict[str, Any] | None:
+        if not raw:
+            return None
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) and parsed else None
+        except Exception:
+            return None
+
+    @classmethod
+    def _row_to_proxy(cls, row: Any, *, include_secrets: bool = False) -> dict[str, Any]:
+        pw = str(row["password"] or "")
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "protocol": row["protocol"],
+            "host": row["host"],
+            "port": int(row["port"]),
+            "username": row["username"] or "",
+            "password": pw if include_secrets else "",
+            "hasPassword": bool(pw),
+            "passwordMasked": "••••••" if pw else "",
+            "bypass": row["bypass"] or "",
+            "groupName": row["group_name"] or "",
+            "enabled": bool(row["enabled"]),
+            "isDefault": bool(row["is_default"]),
+            "lastTest": cls._parse_proxy_test_json(row["last_test_json"]),
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+        }
+
+    def list_proxies(
+        self,
+        *,
+        enabled_only: bool = False,
+        group_name: str | None = None,
+        query: str = "",
+        include_secrets: bool = False,
+    ) -> list[dict[str, Any]]:
+        t_px = self._db.t("proxy_profiles")
+        criteria: list[str] = []
+        params: list[Any] = []
+        if enabled_only:
+            criteria.append("enabled = 1")
+        if group_name and group_name.strip():
+            criteria.append("group_name = ?")
+            params.append(group_name.strip())
+        q = query.strip().lower()
+        if q:
+            pat = self._db.escape_like(q)
+            criteria.append(
+                f"({self._db.like_expr('name')} OR {self._db.like_expr('host')} "
+                f"OR {self._db.like_expr('group_name')} OR {self._db.like_expr('protocol')})"
+            )
+            params.extend((pat, pat, pat, pat))
+        where = f"WHERE {' AND '.join(criteria)}" if criteria else ""
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                f"SELECT * FROM {t_px} {where} ORDER BY is_default DESC, enabled DESC, updated_at DESC",
+                params,
+            ).fetchall()
+        return [self._row_to_proxy(r, include_secrets=include_secrets) for r in rows]
+
+    def get_proxy(self, proxy_id: str, *, include_secrets: bool = False) -> dict[str, Any]:
+        t_px = self._db.t("proxy_profiles")
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(f"SELECT * FROM {t_px} WHERE id = ?", (proxy_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"Proxy '{proxy_id}' not found.")
+        return self._row_to_proxy(row, include_secrets=include_secrets)
+
+    def resolve_proxy(self, proxy_id: str | None) -> dict[str, Any] | None:
+        pid = str(proxy_id or "").strip()
+        if not pid:
+            return None
+        t_px = self._db.t("proxy_profiles")
+        with self._lock, closing(self._connect()) as conn:
+            if pid == "__default__":
+                row = conn.execute(
+                    f"SELECT * FROM {t_px} WHERE is_default = 1 AND enabled = 1 LIMIT 1"
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    f"SELECT * FROM {t_px} WHERE id = ? AND enabled = 1 LIMIT 1",
+                    (pid,),
+                ).fetchone()
+        return self._row_to_proxy(row, include_secrets=True) if row is not None else None
+
+    def list_enabled_proxies_internal(self, group_name: str | None = None) -> list[dict[str, Any]]:
+        return self.list_proxies(enabled_only=True, group_name=group_name, include_secrets=True)
+
+    def create_proxy(
+        self,
+        *,
+        name: str = "",
+        protocol: str = "http",
+        host: str = "",
+        port: int = 0,
+        username: str = "",
+        password: str = "",
+        bypass: str = "",
+        group_name: str = "",
+        enabled: bool = True,
+        is_default: bool = False,
+    ) -> dict[str, Any]:
+        from geefox_actuator.browser.proxy import normalize_proxy_protocol
+
+        norm_proto = normalize_proxy_protocol(protocol)
+        clean_host = str(host or "").strip()
+        if not clean_host:
+            raise ValueError("代理主机地址不能为空。")
+        try:
+            port_num = int(port)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("代理端口必须为整数。") from exc
+        if not (1 <= port_num <= 65535):
+            raise ValueError("代理端口必须在 1–65535 之间。")
+        clean_name = str(name or "").strip() or f"{clean_host}:{port_num}"
+        pid = f"px_{uuid.uuid4().hex[:12]}"
+        now = utc_now_iso()
+        t_px = self._db.t("proxy_profiles")
+        with self._lock, closing(self._connect()) as conn, conn:
+            if is_default:
+                conn.execute(f"UPDATE {t_px} SET is_default = 0")
+            self._db.upsert(
+                conn,
+                "proxy_profiles",
+                ("id",),
+                {
+                    "id": pid,
+                    "name": clean_name[:200],
+                    "protocol": norm_proto,
+                    "host": clean_host[:240],
+                    "port": port_num,
+                    "username": str(username or "").strip()[:200],
+                    "password": str(password or "")[:240],
+                    "bypass": str(bypass or "").strip(),
+                    "group_name": str(group_name or "").strip()[:100],
+                    "enabled": 1 if enabled else 0,
+                    "is_default": 1 if is_default else 0,
+                    "last_test_json": "{}",
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+        return self.get_proxy(pid)
+
+    def update_proxy(
+        self,
+        proxy_id: str,
+        *,
+        name: str | None = None,
+        protocol: str | None = None,
+        host: str | None = None,
+        port: int | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        clear_password: bool = False,
+        bypass: str | None = None,
+        group_name: str | None = None,
+        enabled: bool | None = None,
+        is_default: bool | None = None,
+    ) -> dict[str, Any]:
+        from geefox_actuator.browser.proxy import normalize_proxy_protocol
+
+        t_px = self._db.t("proxy_profiles")
+        with self._lock, closing(self._connect()) as conn, conn:
+            row = conn.execute(f"SELECT * FROM {t_px} WHERE id = ?", (proxy_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Proxy '{proxy_id}' not found.")
+            next_proto = row["protocol"] if protocol is None else normalize_proxy_protocol(protocol)
+            next_host = str(row["host"] if host is None else host).strip()
+            if not next_host:
+                raise ValueError("代理主机地址不能为空。")
+            next_port = int(row["port"]) if port is None else int(port)
+            if not (1 <= next_port <= 65535):
+                raise ValueError("代理端口必须在 1–65535 之间。")
+            next_user = str(row["username"] if username is None else username).strip()
+            if clear_password:
+                next_pw = ""
+            elif password is not None and password != "":
+                next_pw = str(password)
+            else:
+                next_pw = str(row["password"] or "")
+            next_name = str(row["name"] if name is None else name).strip() or f"{next_host}:{next_port}"
+            next_bypass = str(row["bypass"] if bypass is None else bypass).strip()
+            next_group = str(row["group_name"] if group_name is None else group_name).strip()
+            next_enabled = bool(row["enabled"]) if enabled is None else bool(enabled)
+            next_default = bool(row["is_default"]) if is_default is None else bool(is_default)
+
+            endpoint_changed = (
+                next_proto != row["protocol"]
+                or next_host != row["host"]
+                or next_port != int(row["port"])
+                or next_user != (row["username"] or "")
+                or next_pw != (row["password"] or "")
+            )
+            last_test_json = "{}" if endpoint_changed else (row["last_test_json"] or "{}")
+
+            if next_default:
+                conn.execute(f"UPDATE {t_px} SET is_default = 0 WHERE id != ?", (proxy_id,))
+
+            self._db.upsert(
+                conn,
+                "proxy_profiles",
+                ("id",),
+                {
+                    "id": proxy_id,
+                    "name": next_name[:200],
+                    "protocol": next_proto,
+                    "host": next_host[:240],
+                    "port": next_port,
+                    "username": next_user[:200],
+                    "password": next_pw[:240],
+                    "bypass": next_bypass,
+                    "group_name": next_group[:100],
+                    "enabled": 1 if next_enabled else 0,
+                    "is_default": 1 if next_default else 0,
+                    "last_test_json": last_test_json,
+                    "created_at": row["created_at"],
+                    "updated_at": utc_now_iso(),
+                },
+                update_cols=(
+                    "name", "protocol", "host", "port", "username", "password",
+                    "bypass", "group_name", "enabled", "is_default", "last_test_json", "updated_at",
+                ),
+            )
+        return self.get_proxy(proxy_id)
+
+    def delete_proxy(self, proxy_id: str) -> bool:
+        t_px = self._db.t("proxy_profiles")
+        with self._lock, closing(self._connect()) as conn, conn:
+            cur = conn.execute(f"DELETE FROM {t_px} WHERE id = ?", (proxy_id,))
+            return int(cur.rowcount or 0) > 0
+
+    def bulk_set_proxies_enabled(self, proxy_ids: list[str], enabled: bool) -> int:
+        cleaned = list(dict.fromkeys(str(pid).strip() for pid in proxy_ids if str(pid).strip()))
+        if not cleaned:
+            return 0
+        t_px = self._db.t("proxy_profiles")
+        now = utc_now_iso()
+        flag = 1 if enabled else 0
+        updated = 0
+        with self._lock, closing(self._connect()) as conn, conn:
+            for start in range(0, len(cleaned), 400):
+                chunk = cleaned[start:start + 400]
+                placeholders = ", ".join("?" for _ in chunk)
+                cur = conn.execute(
+                    f"UPDATE {t_px} SET enabled = ?, updated_at = ? WHERE id IN ({placeholders})",
+                    [flag, now, *chunk],
+                )
+                updated += int(cur.rowcount or 0)
+        return updated
+
+    def bulk_delete_proxies(self, proxy_ids: list[str]) -> int:
+        cleaned = list(dict.fromkeys(str(pid).strip() for pid in proxy_ids if str(pid).strip()))
+        if not cleaned:
+            return 0
+        t_px = self._db.t("proxy_profiles")
+        deleted = 0
+        with self._lock, closing(self._connect()) as conn, conn:
+            for start in range(0, len(cleaned), 400):
+                chunk = cleaned[start:start + 400]
+                placeholders = ", ".join("?" for _ in chunk)
+                cur = conn.execute(f"DELETE FROM {t_px} WHERE id IN ({placeholders})", chunk)
+                deleted += int(cur.rowcount or 0)
+        return deleted
+
+    def set_default_proxy(self, proxy_id: str) -> list[dict[str, Any]]:
+        t_px = self._db.t("proxy_profiles")
+        with self._lock, closing(self._connect()) as conn, conn:
+            row = conn.execute(f"SELECT id FROM {t_px} WHERE id = ?", (proxy_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Proxy '{proxy_id}' not found.")
+            conn.execute(f"UPDATE {t_px} SET is_default = 0")
+            conn.execute(
+                f"UPDATE {t_px} SET is_default = 1, updated_at = ? WHERE id = ?",
+                (utc_now_iso(), proxy_id),
+            )
+        return self.list_proxies()
+
+    def bulk_create_proxies(
+        self,
+        text: str,
+        *,
+        default_protocol: str = "http",
+        group_name: str = "",
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        from geefox_actuator.browser.proxy import parse_bulk_proxies
+
+        specs, errors = parse_bulk_proxies(text, default_protocol=default_protocol)
+        created: list[dict[str, Any]] = []
+        for spec in specs:
+            created.append(
+                self.create_proxy(
+                    name=spec.name or f"{spec.host}:{spec.port}",
+                    protocol=spec.protocol,
+                    host=spec.host,
+                    port=spec.port,
+                    username=spec.username,
+                    password=spec.password,
+                    bypass=spec.bypass,
+                    group_name=group_name,
+                    enabled=enabled,
+                    is_default=False,
+                )
+            )
+        return {"created": created, "errors": errors, "proxies": self.list_proxies()}
+
+    def save_proxy_test_result(self, proxy_id: str, test_result: dict[str, Any]) -> dict[str, Any]:
+        t_px = self._db.t("proxy_profiles")
+        with self._lock, closing(self._connect()) as conn, conn:
+            cur = conn.execute(
+                f"UPDATE {t_px} SET last_test_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(test_result, ensure_ascii=False), utc_now_iso(), proxy_id),
+            )
+            if cur.rowcount == 0:
+                raise KeyError(f"Proxy '{proxy_id}' not found.")
+        return self.get_proxy(proxy_id)
+
+    # ── Data Center (emitted_records) ────────────────────────────────────────
+
+    @staticmethod
+    def _summarize_record_payload(payload: Any) -> str:
+        if isinstance(payload, dict):
+            parts: list[str] = []
+            for k, v in payload.items():
+                if len(parts) >= 4:
+                    break
+                if isinstance(v, (dict, list)):
+                    text = json.dumps(v, ensure_ascii=False, default=str)
+                elif v is None:
+                    continue
+                else:
+                    text = str(v).replace("\n", " ").strip()
+                if not text:
+                    continue
+                if len(text) > 48:
+                    text = text[:45] + "..."
+                parts.append(f"{k}: {text}")
+            joined = " · ".join(parts) if parts else json.dumps(payload, ensure_ascii=False, default=str)
+        elif isinstance(payload, list):
+            joined = json.dumps(payload, ensure_ascii=False, default=str)
+        else:
+            joined = "" if payload is None else str(payload)
+        joined = joined.replace("\r", " ").replace("\n", " ").strip()
+        return joined[:217] + "..." if len(joined) > 220 else joined
+
+    @staticmethod
+    def _delivery_receipt_key(receipt: dict[str, Any]) -> str:
+        kind = str(receipt.get("kind") or "")
+        target_id = str(receipt.get("targetId") or "").strip()
+        if target_id:
+            return f"{kind}:id:{target_id}"
+        return f"{kind}:dest:{receipt.get('destination') or ''}"
+
+    @classmethod
+    def _compute_has_delivery_error(cls, deliveries: list[dict[str, Any]]) -> int:
+        latest: dict[str, dict[str, Any]] = {}
+        for item in deliveries:
+            if not isinstance(item, dict):
+                continue
+            latest[cls._delivery_receipt_key(item)] = item
+        return 1 if any(d.get("status") == "error" for d in latest.values()) else 0
+
+    @staticmethod
+    def _parse_cache_refs(raw: Any) -> list[dict[str, Any]]:
+        try:
+            parsed = json.loads(raw or "[]")
+            if isinstance(parsed, list):
+                return [item for item in parsed if isinstance(item, dict) and item.get("key")]
+        except Exception:
+            pass
+        return []
+
+    @classmethod
+    def _row_to_emitted_record(cls, row: Any, *, include_payload: bool = True) -> dict[str, Any]:
+        try:
+            payload = json.loads(row["payload_json"] or "null")
+        except Exception:
+            payload = row["payload_json"]
+        try:
+            deliveries = json.loads(row["deliveries_json"] or "[]")
+            if not isinstance(deliveries, list):
+                deliveries = []
+        except Exception:
+            deliveries = []
+        try:
+            raw_cache_refs = row["cache_refs_json"]
+        except (KeyError, IndexError, TypeError):
+            raw_cache_refs = None
+        cache_refs = cls._parse_cache_refs(raw_cache_refs)
+        out = {
+            "id": row["id"],
+            "runId": row["run_id"],
+            "ruleId": row["rule_id"],
+            "ruleName": row["rule_name"],
+            "scheduleId": row["schedule_id"],
+            "triggerSource": row["trigger_source"] or "manual",
+            "nodeId": row["node_id"],
+            "datasetName": row["dataset_name"],
+            "recordIndex": int(row["record_index"] or 0),
+            "previewText": row["preview_text"] or "",
+            "deliveries": deliveries,
+            "hasDeliveryError": bool(row["has_delivery_error"]),
+            "emittedAt": row["emitted_at"],
+            "cacheRefs": cache_refs,
+        }
+        if include_payload:
+            out["payload"] = payload
+        return out
+
+    def insert_emitted_records(
+        self,
+        *,
+        run_id: str,
+        rule_id: str,
+        rule_name: str,
+        schedule_id: str | None = None,
+        trigger_source: str = "manual",
+        node_id: str,
+        dataset_name: str,
+        items: list[Any],
+        deliveries: list[dict[str, Any]] | None = None,
+        emitted_at: str | None = None,
+        cache_refs_per_item: list[list[dict[str, Any]]] | None = None,
+    ) -> list[str]:
+        if not items:
+            return []
+        ts = emitted_at or utc_now_iso()
+        deliveries_list = [d for d in (deliveries or []) if isinstance(d, dict)]
+        has_err = self._compute_has_delivery_error(deliveries_list)
+        deliveries_raw = json.dumps(deliveries_list, ensure_ascii=False, default=str)
+        clean_rule = (rule_name or rule_id or "未命名流程")[:240]
+        clean_ds = (dataset_name or "default")[:180]
+        clean_src = (trigger_source or "manual")[:48]
+        t_rec = self._db.t("emitted_records")
+        rows_to_insert: list[tuple[Any, ...]] = []
+        record_ids: list[str] = []
+        for idx, item in enumerate(items):
+            rec_id = f"rec_{uuid.uuid4().hex[:12]}"
+            record_ids.append(rec_id)
+            item_refs = (
+                cache_refs_per_item[idx]
+                if cache_refs_per_item is not None and idx < len(cache_refs_per_item)
+                else []
+            )
+            refs_clean = [r for r in item_refs if isinstance(r, dict) and r.get("key")]
+            rows_to_insert.append(
+                (
+                    rec_id,
+                    run_id,
+                    rule_id,
+                    clean_rule,
+                    schedule_id,
+                    clean_src,
+                    node_id,
+                    clean_ds,
+                    idx,
+                    json.dumps(item, ensure_ascii=False, default=str),
+                    self._summarize_record_payload(item),
+                    deliveries_raw,
+                    has_err,
+                    ts,
+                    json.dumps(refs_clean, ensure_ascii=False, default=str),
+                )
+            )
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.executemany(
+                f"""
+                INSERT INTO {t_rec} (
+                    id, run_id, rule_id, rule_name, schedule_id, trigger_source,
+                    node_id, dataset_name, record_index, payload_json, preview_text,
+                    deliveries_json, has_delivery_error, emitted_at, cache_refs_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows_to_insert,
+            )
+        return record_ids
+
+    def attach_emitted_record_cache_refs(self, updates: dict[str, list[dict[str, Any]]]) -> int:
+        if not updates:
+            return 0
+        t_rec = self._db.t("emitted_records")
+        updated = 0
+        with self._lock, closing(self._connect()) as conn, conn:
+            for record_id, extra_refs in updates.items():
+                if not extra_refs:
+                    continue
+                row = conn.execute(f"SELECT cache_refs_json FROM {t_rec} WHERE id = ?", (record_id,)).fetchone()
+                if row is None:
+                    continue
+                existing = self._parse_cache_refs(row["cache_refs_json"])
+                merged: list[dict[str, Any]] = []
+                seen: set[tuple[str, str]] = set()
+                for ref in [*existing, *extra_refs]:
+                    if not isinstance(ref, dict):
+                        continue
+                    key = str(ref.get("key") or "").strip()
+                    if not key:
+                        continue
+                    pid = str(ref.get("profileId") or "").strip()
+                    pair = (pid, key)
+                    if pair in seen:
+                        continue
+                    seen.add(pair)
+                    merged.append(ref)
+                if len(merged) != len(existing):
+                    conn.execute(
+                        f"UPDATE {t_rec} SET cache_refs_json = ? WHERE id = ?",
+                        (json.dumps(merged, ensure_ascii=False, default=str), record_id),
+                    )
+                    updated += 1
+        return updated
+
+    @staticmethod
+    def _parse_date_bound(raw: str | None, *, end_of_day: bool = False) -> str | None:
+        if not raw or not str(raw).strip():
+            return None
+        val = str(raw).strip()
+        try:
+            if len(val) == 10 and val[4] == "-" and val[7] == "-":
+                dt = datetime.strptime(val, "%Y-%m-%d")
+                if end_of_day:
+                    dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+                return dt.astimezone().astimezone(timezone.utc).isoformat()
+            parsed = datetime.fromisoformat(val.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.astimezone()
+            return parsed.astimezone(timezone.utc).isoformat()
+        except ValueError:
+            return val
+
+    def _build_emitted_where(
+        self,
+        *,
+        query: str = "",
+        rule_id: str | None = None,
+        dataset_name: str | None = None,
+        run_id: str | None = None,
+        trigger_source: str | None = None,
+        has_delivery_error: bool | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+    ) -> tuple[str, list[Any]]:
+        criteria: list[str] = []
+        params: list[Any] = []
+        if rule_id and rule_id != "all":
+            criteria.append("rule_id = ?")
+            params.append(rule_id)
+        if dataset_name and dataset_name != "all":
+            criteria.append("dataset_name = ?")
+            params.append(dataset_name)
+        if run_id:
+            criteria.append("run_id = ?")
+            params.append(run_id)
+        if trigger_source and trigger_source != "all":
+            criteria.append("trigger_source = ?")
+            params.append(trigger_source)
+        if has_delivery_error is True:
+            criteria.append("has_delivery_error = 1")
+        elif has_delivery_error is False:
+            criteria.append("has_delivery_error = 0")
+        bound_from = self._parse_date_bound(date_from, end_of_day=False)
+        bound_to = self._parse_date_bound(date_to, end_of_day=True)
+        if bound_from:
+            criteria.append("emitted_at >= ?")
+            params.append(bound_from)
+        if bound_to:
+            criteria.append("emitted_at <= ?")
+            params.append(bound_to)
+        q = query.strip()
+        if q:
+            like_q = self._db.escape_like(q)
+            criteria.append(
+                f"({self._db.like_expr('preview_text')} OR {self._db.like_expr('payload_json')} "
+                f"OR {self._db.like_expr('rule_name')} OR {self._db.like_expr('dataset_name')} "
+                f"OR {self._db.like_expr('run_id')})"
+            )
+            params.extend((like_q, like_q, like_q, like_q, like_q))
+        where = f"WHERE {' AND '.join(criteria)}" if criteria else ""
+        return where, params
+
+    def query_emitted_records(
+        self,
+        *,
+        query: str = "",
+        rule_id: str | None = None,
+        dataset_name: str | None = None,
+        run_id: str | None = None,
+        trigger_source: str | None = None,
+        has_delivery_error: bool | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        t_rec = self._db.t("emitted_records")
+        where, params = self._build_emitted_where(
+            query=query,
+            rule_id=rule_id,
+            dataset_name=dataset_name,
+            run_id=run_id,
+            trigger_source=trigger_source,
+            has_delivery_error=has_delivery_error,
+            date_from=date_from,
+            date_to=date_to,
+        )
+        local_today_utc = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
+        with self._lock, closing(self._connect()) as conn:
+            stats_row = conn.execute(
+                f"""
+                SELECT count(*) AS total_records,
+                       coalesce(sum(case when emitted_at >= ? then 1 else 0 end), 0) AS today_records,
+                       coalesce(sum(case when has_delivery_error = 1 then 1 else 0 end), 0) AS delivery_errors
+                FROM {t_rec}
+                """,
+                (local_today_utc,),
+            ).fetchone()
+            ds_count_row = conn.execute(
+                f"SELECT count(*) AS cnt FROM (SELECT rule_id, dataset_name FROM {t_rec} GROUP BY rule_id, dataset_name) AS ds"
+            ).fetchone()
+            rule_rows = conn.execute(
+                f"""
+                SELECT rule_id, max(rule_name) AS rule_name, count(*) AS cnt
+                FROM {t_rec}
+                GROUP BY rule_id
+                ORDER BY cnt DESC, rule_name ASC
+                """
+            ).fetchall()
+            ds_rows = conn.execute(
+                f"""
+                SELECT dataset_name, rule_id, count(*) AS cnt
+                FROM {t_rec}
+                GROUP BY dataset_name, rule_id
+                ORDER BY cnt DESC, dataset_name ASC
+                """
+            ).fetchall()
+            total_row = conn.execute(f"SELECT count(*) AS cnt FROM {t_rec} {where}", params).fetchone()
+            page_rows = conn.execute(
+                f"""
+                SELECT * FROM {t_rec}
+                {where}
+                ORDER BY emitted_at DESC, record_index DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, max(1, min(200, int(limit))), max(0, int(offset))],
+            ).fetchall()
+
+            columns: list[str] = []
+            if rule_id or dataset_name:
+                sample_rows = page_rows[:100]
+                seen_cols: set[str] = set()
+                for row in sample_rows:
+                    try:
+                        parsed = json.loads(row["payload_json"] or "null")
+                    except Exception:
+                        parsed = None
+                    if isinstance(parsed, dict):
+                        for k in parsed.keys():
+                            key_str = str(k)
+                            if key_str not in seen_cols:
+                                seen_cols.add(key_str)
+                                columns.append(key_str)
+                                if len(columns) >= 24:
+                                    break
+                    if len(columns) >= 24:
+                        break
+
+        return {
+            "records": [self._row_to_emitted_record(r, include_payload=True) for r in page_rows],
+            "total": int(total_row["cnt"] or 0),
+            "columns": columns,
+            "stats": {
+                "totalRecords": int(stats_row["total_records"] or 0),
+                "todayRecords": int(stats_row["today_records"] or 0),
+                "datasetCount": int(ds_count_row["cnt"] or 0),
+                "deliveryErrorCount": int(stats_row["delivery_errors"] or 0),
+                "storageEngine": self._db.engine,
+                "storageSummary": describe_storage_engine(self._db.config),
+            },
+            "ruleOptions": [
+                {"ruleId": r["rule_id"], "ruleName": r["rule_name"], "count": int(r["cnt"] or 0)}
+                for r in rule_rows
+            ],
+            "datasetOptions": [
+                {"datasetName": r["dataset_name"], "ruleId": r["rule_id"], "count": int(r["cnt"] or 0)}
+                for r in ds_rows
+            ],
+        }
+
+    def get_emitted_record(self, record_id: str) -> dict[str, Any]:
+        t_rec = self._db.t("emitted_records")
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(f"SELECT * FROM {t_rec} WHERE id = ?", (record_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"Record '{record_id}' not found.")
+        return self._row_to_emitted_record(row, include_payload=True)
+
+    def select_emitted_records(
+        self,
+        *,
+        record_ids: list[str] | None = None,
+        query: str = "",
+        rule_id: str | None = None,
+        dataset_name: str | None = None,
+        run_id: str | None = None,
+        trigger_source: str | None = None,
+        has_delivery_error: bool | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        max_rows: int = 50000,
+    ) -> list[dict[str, Any]]:
+        t_rec = self._db.t("emitted_records")
+        with self._lock, closing(self._connect()) as conn:
+            if record_ids is not None:
+                cleaned = [str(rid).strip() for rid in record_ids if str(rid).strip()]
+                if not cleaned:
+                    return []
+                out: list[dict[str, Any]] = []
+                for start in range(0, len(cleaned), 400):
+                    chunk = cleaned[start:start + 400]
+                    placeholders = ", ".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"SELECT * FROM {t_rec} WHERE id IN ({placeholders}) ORDER BY emitted_at DESC, record_index ASC",
+                        chunk,
+                    ).fetchall()
+                    out.extend(self._row_to_emitted_record(r, include_payload=True) for r in rows)
+                return out[:max_rows]
+            where, params = self._build_emitted_where(
+                query=query,
+                rule_id=rule_id,
+                dataset_name=dataset_name,
+                run_id=run_id,
+                trigger_source=trigger_source,
+                has_delivery_error=has_delivery_error,
+                date_from=date_from,
+                date_to=date_to,
+            )
+            rows = conn.execute(
+                f"SELECT * FROM {t_rec} {where} ORDER BY emitted_at DESC, record_index ASC LIMIT ?",
+                [*params, max(1, int(max_rows))],
+            ).fetchall()
+            return [self._row_to_emitted_record(r, include_payload=True) for r in rows]
+
+    def delete_emitted_records(
+        self,
+        *,
+        record_ids: list[str] | None = None,
+        query: str = "",
+        rule_id: str | None = None,
+        dataset_name: str | None = None,
+        run_id: str | None = None,
+        trigger_source: str | None = None,
+        has_delivery_error: bool | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+    ) -> int:
+        t_rec = self._db.t("emitted_records")
+        with self._lock, closing(self._connect()) as conn, conn:
+            if record_ids is not None:
+                cleaned = [str(rid).strip() for rid in record_ids if str(rid).strip()]
+                if not cleaned:
+                    return 0
+                deleted = 0
+                for start in range(0, len(cleaned), 400):
+                    chunk = cleaned[start:start + 400]
+                    placeholders = ", ".join("?" for _ in chunk)
+                    cur = conn.execute(f"DELETE FROM {t_rec} WHERE id IN ({placeholders})", chunk)
+                    deleted += int(cur.rowcount or 0)
+                return deleted
+            where, params = self._build_emitted_where(
+                query=query,
+                rule_id=rule_id,
+                dataset_name=dataset_name,
+                run_id=run_id,
+                trigger_source=trigger_source,
+                has_delivery_error=has_delivery_error,
+                date_from=date_from,
+                date_to=date_to,
+            )
+            cur = conn.execute(f"DELETE FROM {t_rec} {where}", params)
+            return int(cur.rowcount or 0)
+
+    def append_record_delivery(self, record_id: str, receipt: dict[str, Any]) -> dict[str, Any]:
+        t_rec = self._db.t("emitted_records")
+        with self._lock, closing(self._connect()) as conn, conn:
+            row = conn.execute(f"SELECT deliveries_json FROM {t_rec} WHERE id = ?", (record_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Record '{record_id}' not found.")
+            try:
+                deliveries = json.loads(row["deliveries_json"] or "[]")
+                if not isinstance(deliveries, list):
+                    deliveries = []
+            except Exception:
+                deliveries = []
+            deliveries.append(dict(receipt))
+            has_err = self._compute_has_delivery_error(deliveries)
+            conn.execute(
+                f"UPDATE {t_rec} SET deliveries_json = ?, has_delivery_error = ? WHERE id = ?",
+                (json.dumps(deliveries, ensure_ascii=False, default=str), has_err, record_id),
+            )
+        return self.get_emitted_record(record_id)
+
+    # ── Storage Engine Configuration & Migration ─────────────────────────────
+
+    def storage_status(self) -> dict[str, Any]:
+        table_counts: dict[str, int] = {}
+        with self._lock, closing(self._connect()) as conn:
+            for tbl in MIGRATION_TABLES:
+                row = conn.execute(f"SELECT count(*) AS cnt FROM {self._db.t(tbl)}").fetchone()
+                table_counts[tbl] = int(row["cnt"] or 0) if row else 0
+        return {
+            "config": mask_storage_config(self._configured_storage),
+            "activeEngine": self._db.engine,
+            "activeSummary": describe_storage_engine(self._db.config),
+            "warning": self.storage_warning,
+            "tableCounts": table_counts,
+            "dbPath": str(self.db_path) if self._db.engine == "sqlite" else None,
+        }
+
+    def reconfigure_storage(
+        self,
+        new_config: dict[str, Any],
+        *,
+        migrate_data: bool = True,
+    ) -> dict[str, Any]:
+        from backend.db_adapter import normalize_storage_config
+
+        table_pks: dict[str, tuple[str, ...]] = {
+            "schema_meta": ("meta_key",),
+            "runtime_profiles": ("id",),
+            "rules": ("id",),
+            "task_runs": ("run_id",),
+            "desktop_settings": ("key",),
+            "desktop_preferences": ("key",),
+            "agent_conversations": ("rule_id", "id"),
+            "scheduled_jobs": ("id",),
+            "missed_schedule_alerts": ("schedule_id",),
+            "output_target_profiles": ("id",),
+            "emitted_records": ("id",),
+            "proxy_profiles": ("id",),
+        }
+
+        existing = load_storage_config(self.data_dir)
+        fallback_pw = (
+            existing.get("password", "")
+            if new_config.get("engine") == existing.get("engine")
+            and new_config.get("host", existing.get("host")) == existing.get("host")
+            and new_config.get("username", existing.get("username")) == existing.get("username")
+            else ""
+        )
+        normalized = normalize_storage_config(new_config, fallback_password=fallback_pw)
+        DatabaseAdapter.test_connection(normalized, self.data_dir)
+
+        new_adapter = DatabaseAdapter(self.data_dir, normalized)
+        self._ensure_schema_on(new_adapter, seed_if_empty=not migrate_data)
+
+        migrated_counts: dict[str, int] = {}
+        with self._lock:
+            if migrate_data:
+                with closing(self._connect()) as src_conn, closing(new_adapter.connect()) as dst_conn:
+                    with dst_conn:
+                        for tbl in MIGRATION_TABLES:
+                            pks = table_pks[tbl]
+                            src_tbl = self._db.t(tbl)
+                            rows = src_conn.execute(f"SELECT * FROM {src_tbl}").fetchall()
+                            count = 0
+                            for r in rows:
+                                cols = list(r.keys())
+                                payload = {c: r[c] for c in cols}
+                                new_adapter.upsert(dst_conn, tbl, pks, payload)
+                                count += 1
+                            migrated_counts[tbl] = count
+
+            saved = save_storage_config(self.data_dir, normalized)
+            self._configured_storage = dict(saved)
+            self._db = DatabaseAdapter(self.data_dir, saved)
+            self.db_path = self._db.db_path
+            self.storage_warning = None
+
+        status = self.storage_status()
+        status["migratedCounts"] = migrated_counts
+        return status

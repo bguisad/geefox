@@ -1370,7 +1370,10 @@ def test_task_step_screenshots_setting_default_toggle_and_execution(tmp_path: Pa
             # Backward compatibility: updating maxParallel alone must keep captureStepScreenshots intact
             put_parallel = client.put("/desktop/tasks/settings", json={"maxParallel": 4})
             assert put_parallel.status_code == 200
-            assert put_parallel.json() == {"maxParallel": 4, "captureStepScreenshots": True}
+            put_parallel_body = put_parallel.json()
+            assert put_parallel_body["maxParallel"] == 4
+            assert put_parallel_body["captureStepScreenshots"] is True
+            assert "schedulerSettings" in put_parallel_body
 
             workflow = {
                 "version": "1.0",
@@ -1405,7 +1408,9 @@ def test_task_step_screenshots_setting_default_toggle_and_execution(tmp_path: Pa
             # Disable step screenshots and run a real task
             put_off = client.put("/desktop/tasks/settings", json={"captureStepScreenshots": False})
             assert put_off.status_code == 200
-            assert put_off.json() == {"maxParallel": 4, "captureStepScreenshots": False}
+            put_off_body = put_off.json()
+            assert put_off_body["maxParallel"] == 4
+            assert put_off_body["captureStepScreenshots"] is False
             assert client.get("/desktop/bootstrap").json()["taskCaptureStepScreenshots"] is False
 
             run_off = client.post("/desktop/tasks/run", json={"ruleId": "rule_step_shots", "headless": True})
@@ -1432,3 +1437,920 @@ def test_task_step_screenshots_setting_default_toggle_and_execution(tmp_path: Pa
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_scheduler_modes_preview_cron_vixie_and_subsecond_stability() -> None:
+    from datetime import datetime, timezone
+    from backend.scheduler import CronSchedule, compute_next_run, compute_preview_runs, describe_schedule
+
+    now_utc = datetime(2026, 12, 1, 8, 0, 30, tzinfo=timezone.utc)
+
+    # 1. Single-shot (`once`)
+    once_preview = compute_preview_runs(
+        "once", {"runAt": "2026-12-01T10:30:00Z"}, timezone_name="UTC", now=now_utc
+    )
+    assert once_preview["nextRuns"] == ["2026-12-01T10:30:00Z"]
+    assert once_preview["summary"].startswith("单次")
+    assert compute_next_run(
+        "once", {"runAt": "2026-12-01T10:30:00Z"}, after=datetime(2026, 12, 1, 10, 30, 0, tzinfo=timezone.utc), timezone_name="UTC"
+    ) is None
+
+    # 2. Interval with sub-second anchor stability (never double-fire on same minute)
+    anchor_dt = datetime(2026, 12, 1, 10, 0, 0, 800000, tzinfo=timezone.utc)
+    fire_check_dt = datetime(2026, 12, 1, 10, 1, 0, 200000, tzinfo=timezone.utc)
+    nxt_interval = compute_next_run(
+        "interval", {"every": 1, "unit": "minutes", "jitterSec": 0}, after=fire_check_dt, timezone_name="UTC", anchor=anchor_dt
+    )
+    assert nxt_interval == datetime(2026, 12, 1, 10, 2, 0, tzinfo=timezone.utc)
+
+    iv_preview = compute_preview_runs(
+        "interval",
+        {"every": 2, "unit": "hours", "startAt": "2026-12-01T09:00:00Z", "endAt": "2026-12-01T13:30:00Z"},
+        timezone_name="UTC",
+        count=5,
+        now=now_utc,
+    )
+    assert iv_preview["nextRuns"] == [
+        "2026-12-01T09:00:00Z",
+        "2026-12-01T11:00:00Z",
+        "2026-12-01T13:00:00Z",
+    ]
+
+    # 3. Date + Time Window Interval (`window_interval`)
+    # 2026-12-01 is Tuesday; weekdays=[1,3,5] matches Mon/Wed/Fri -> starts Wed 2026-12-02
+    win_preview = compute_preview_runs(
+        "window_interval",
+        {
+            "startDate": "2026-12-01",
+            "endDate": "2026-12-05",
+            "weekdays": [1, 3, 5],
+            "timeWindows": [
+                {"start": "09:00", "end": "10:00"},
+                {"start": "14:00", "end": "14:30"},
+            ],
+            "every": 30,
+            "unit": "minutes",
+        },
+        timezone_name="UTC",
+        count=5,
+        now=now_utc,
+    )
+    assert win_preview["nextRuns"] == [
+        "2026-12-02T09:00:00Z",
+        "2026-12-02T09:30:00Z",
+        "2026-12-02T10:00:00Z",
+        "2026-12-02T14:00:00Z",
+        "2026-12-02T14:30:00Z",
+    ]
+    assert "09:00–10:00 / 14:00–14:30" in win_preview["summary"]
+
+    with pytest.raises(ValueError, match="结束时间必须晚于开始时间"):
+        compute_preview_runs(
+            "window_interval",
+            {"every": 30, "unit": "minutes", "timeWindows": [{"start": "18:00", "end": "09:00"}]},
+            timezone_name="UTC",
+        )
+
+    # 4. Cron parsing, Chinese summary & Vixie DOM/DOW OR semantics
+    cron_preview = compute_preview_runs("cron", {"expression": "0 9 * * 1-5"}, timezone_name="UTC", count=5, now=now_utc)
+    assert cron_preview["summary"] == "工作日 09:00"
+    assert cron_preview["nextRuns"] == [
+        "2026-12-01T09:00:00Z",  # Tue
+        "2026-12-02T09:00:00Z",  # Wed
+        "2026-12-03T09:00:00Z",  # Thu
+        "2026-12-04T09:00:00Z",  # Fri
+        "2026-12-07T09:00:00Z",  # Mon
+    ]
+    vixie = CronSchedule("0 12 15 * 1")  # 15th OR Monday
+    from datetime import date
+    assert vixie.matches_day(date(2026, 12, 7))   # Monday (not 15th)
+    assert vixie.matches_day(date(2026, 12, 15))  # 15th (Tuesday)
+    assert not vixie.matches_day(date(2026, 12, 16))
+    assert describe_schedule("cron", {"expression": "*/15 * * * *"}) == "每 15 分钟"
+
+    with pytest.raises(ValueError):
+        CronSchedule("0 9 * *")
+    with pytest.raises(ValueError, match="2 月 31 日"):
+        CronSchedule("0 9 31 2 *")
+
+
+def test_schedule_api_crud_overlap_skip_misfire_and_cascade(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+    from backend.scheduler import _to_utc_iso
+
+    app = create_desktop_app(data_dir=tmp_path / "data", dist_dir=tmp_path / "dist-web")
+    with TestClient(app) as client:
+        store: DesktopStore = app.state.desktop_store
+        scheduler = app.state.desktop_scheduler
+
+        boot = client.get("/desktop/bootstrap").json()
+        assert boot["schedules"] == []
+        assert boot["scheduleStats"]["total"] == 0
+
+        template_wf = boot["rules"][0]["workflow"]
+        simple_wf = {
+            "version": "1.0",
+            "id": "rule_sched_main",
+            "name": "计划测试流程",
+            "description": "",
+            "inputs": [{"name": "tag", "type": "string", "required": True, "default": "daily"}],
+            "stateSchema": [],
+            "nodes": [
+                {"id": "st", "slug": "start", "type": "flow.start", "label": "入口"},
+                {
+                    "id": "em",
+                    "slug": "emit",
+                    "type": "output.emit",
+                    "label": "输出",
+                    "config": {"datasetName": "rows", "source": [{"tag": "{{ $inputs.tag }}"}], "exportFormat": "none"},
+                },
+            ],
+            "edges": [{"id": "e1", "source": "st", "target": "em", "sourceHandle": "out", "targetHandle": "in"}],
+        }
+        # Invalid Cron returns 422
+        bad_prev = client.post("/desktop/schedules/preview", json={"mode": "cron", "config": {"expression": "* * *"}})
+        assert bad_prev.status_code == 422
+
+        # Create schedule with inline workflow auto-upsert (simulating direct Agent creation before debounce save)
+        create_resp = client.post(
+            "/desktop/schedules",
+            json={
+                "name": "每30分钟窗口抓数",
+                "ruleId": "rule_sched_main",
+                "workflow": simple_wf,
+                "enabled": True,
+                "mode": "window_interval",
+                "config": {
+                    "every": 30,
+                    "unit": "minutes",
+                    "weekdays": [1, 2, 3, 4, 5, 6, 7],
+                    "timeWindows": [{"start": "00:00", "end": "23:59"}],
+                    "jitterSec": 0,
+                },
+                "overlapPolicy": "skip",
+                "inputs": {"tag": "auto"},
+                "headless": True,
+                "createdBy": "agent",
+            },
+        )
+        assert create_resp.status_code == 201, create_resp.text
+        sch = create_resp.json()
+        sch_id = sch["id"]
+        assert sch["overlapPolicy"] == "skip"
+        assert sch["createdBy"] == "agent"
+        assert len(sch["previewRuns"]) == 5
+
+        rule_after = client.get("/desktop/rules/rule_sched_main").json()
+        assert rule_after["activeScheduleCount"] == 1
+        assert rule_after["totalScheduleCount"] == 1
+        assert rule_after["nextScheduledRunAt"] == sch["nextRunAt"]
+
+        # Disable & re-enable
+        dis_resp = client.patch(f"/desktop/schedules/{sch_id}/enabled", json={"enabled": False})
+        assert dis_resp.status_code == 200
+        assert dis_resp.json()["enabled"] is False
+        assert dis_resp.json()["status"] == "paused"
+        assert dis_resp.json()["nextRunAt"] is None
+
+        en_resp = client.patch(f"/desktop/schedules/{sch_id}/enabled", json={"enabled": True})
+        assert en_resp.status_code == 200
+        assert en_resp.json()["enabled"] is True
+        assert en_resp.json()["nextRunAt"] is not None
+
+        # Trigger immediately via run-now and verify Task Center metadata (`triggerSource == 'schedule'`)
+        run_now_resp = client.post(f"/desktop/schedules/{sch_id}/run-now")
+        assert run_now_resp.status_code == 202, run_now_resp.text
+        triggered_task = run_now_resp.json()["task"]
+        assert triggered_task["triggerSource"] == "schedule"
+        assert triggered_task["scheduleId"] == sch_id
+        assert triggered_task["scheduleName"] == "每30分钟窗口抓数"
+        wait_until(lambda: client.get(f"/desktop/tasks/{triggered_task['runId']}").json()["status"] == "completed", timeout=15)
+        tasks_list = client.get("/desktop/tasks").json()["tasks"]
+        row = next(t for t in tasks_list if t["runId"] == triggered_task["runId"])
+        assert row["triggerSource"] == "schedule"
+        assert row["scheduleName"] == "每30分钟窗口抓数"
+
+        # Overlap policy `skip`: simulate active run for schedule + past next_run_at
+        active_run_id = "run_overlap_active"
+        store.create_task_run(
+            run_id=active_run_id,
+            rule_id="rule_sched_main",
+            rule_name="计划测试流程",
+            runtime_id="rt_local_chrome",
+            runtime_name="Google Chrome",
+            workflow_snapshot=simple_wf,
+            queued_request=None,
+            trigger_source="schedule",
+            schedule_id=sch_id,
+            schedule_name="每30分钟窗口抓数",
+        )
+        past_iso = _to_utc_iso(datetime.now(timezone.utc) - timedelta(minutes=2))
+        store.update_schedule_next_run(sch_id, next_run_at=past_iso, status="active", enabled=True)
+
+        # Also add a broken schedule whose rule no longer exists to verify dispatch isolation
+        broken_sch = store.create_schedule(
+            name="损坏的计划",
+            rule_id="rule_missing_404",
+            enabled=True,
+            status="active",
+            mode="interval",
+            config={"every": 5, "unit": "minutes", "jitterSec": 0},
+            summary="每 5 分钟",
+            next_run_at=past_iso,
+        )
+
+        # Add a valid second schedule with a different rule to prove it dispatches even if broken_sch fails
+        wf2 = {
+            **simple_wf,
+            "id": "rule_sch_2",
+            "name": "第二流程",
+            "inputs": [],
+            "nodes": [
+                {"id": "st2", "slug": "start", "type": "flow.start", "label": "入口"},
+                {
+                    "id": "em2",
+                    "slug": "emit",
+                    "type": "output.emit",
+                    "label": "输出",
+                    "config": {"datasetName": "rows", "source": [{"tag": "ok"}], "exportFormat": "none"},
+                },
+            ],
+            "edges": [{"id": "e2", "source": "st2", "target": "em2", "sourceHandle": "out", "targetHandle": "in"}],
+        }
+        client.post("/desktop/rules", json={"workflow": wf2})
+        sch2 = client.post(
+            "/desktop/schedules",
+            json={
+                "name": "正常周期计划",
+                "ruleId": "rule_sch_2",
+                "enabled": True,
+                "mode": "interval",
+                "config": {"every": 5, "unit": "minutes", "jitterSec": 0},
+                "headless": True,
+            },
+        ).json()
+        store.update_schedule_next_run(sch2["id"], next_run_at=past_iso, status="active", enabled=True)
+
+        scheduler.notify()
+        wait_until(
+            lambda: (
+                client.get(f"/desktop/schedules/{sch_id}").json().get("skipCount", 0) >= 1
+                and client.get(f"/desktop/schedules/{broken_sch['id']}").json().get("lastTriggerStatus") == "error"
+                and client.get(f"/desktop/schedules/{sch2['id']}").json().get("runCount", 0) >= 1
+            ),
+            timeout=10,
+        )
+
+        sch_after_skip = client.get(f"/desktop/schedules/{sch_id}").json()
+        assert sch_after_skip["lastTriggerStatus"] == "skipped_overlap"
+        assert sch_after_skip["skipCount"] == 1
+        assert sch_after_skip["nextRunAt"] > past_iso
+
+        broken_after = client.get(f"/desktop/schedules/{broken_sch['id']}").json()
+        assert broken_after["lastTriggerStatus"] == "error"
+        assert broken_after["enabled"] is False
+
+        sch2_after = client.get(f"/desktop/schedules/{sch2['id']}").json()
+        assert sch2_after["runCount"] == 1
+
+        # Clean up simulated active task before TestClient shutdown
+        store.finalize_task_run(
+            active_run_id, rule_id="rule_sched_main", status="completed", duration_ms=10, traces=[], datasets={}
+        )
+        wait_until(lambda: not store.has_active_run_for_schedule(sch2["id"]), timeout=15)
+
+        # Startup misfire reconciliation: expired `once` transitions to `missed`
+        past_once = store.create_schedule(
+            name="过期单次",
+            rule_id="rule_sched_main",
+            enabled=True,
+            status="active",
+            mode="once",
+            config={"runAt": _to_utc_iso(datetime.now(timezone.utc) - timedelta(hours=2))},
+            summary="单次",
+            misfire_policy="skip",
+            misfire_grace_sec=1800,
+            next_run_at=_to_utc_iso(datetime.now(timezone.utc) - timedelta(hours=2)),
+        )
+        scheduler.reconcile_on_startup()
+        past_once_after = client.get(f"/desktop/schedules/{past_once['id']}").json()
+        assert past_once_after["status"] == "missed"
+        assert past_once_after["enabled"] is False
+
+        # Rule deletion cascades to scheduled_jobs
+        del_rule = client.delete("/desktop/rules/rule_sched_main")
+        assert del_rule.status_code == 200
+        assert client.get(f"/desktop/schedules/{sch_id}").status_code == 404
+        assert client.get(f"/desktop/schedules/{past_once['id']}").status_code == 404
+
+
+def test_scheduler_settings_defaults_and_offline_misfire_policies(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+    import time as py_time
+    from backend.scheduler import _to_utc_iso, compute_missed_window
+
+    app = create_desktop_app(data_dir=tmp_path / "data", dist_dir=tmp_path / "dist-web")
+    with TestClient(app) as client:
+        store: DesktopStore = app.state.desktop_store
+        scheduler = app.state.desktop_scheduler
+
+        boot = client.get("/desktop/bootstrap").json()
+        assert boot["schedulerSettings"] == {
+            "recurringMisfirePolicy": "skip",
+            "misfireGraceMinutes": 30,
+            "detectSleepWakeMisfire": False,
+            "startupCatchupDelaySec": 0,
+        }
+        assert boot["missedSchedules"] == []
+
+        # Persist decomposed scheduler settings cleanly while preserving existing task settings
+        bad_res = client.put("/desktop/tasks/settings", json={"schedulerSettings": {"recurringMisfirePolicy": "bogus"}})
+        assert bad_res.status_code == 422
+        bad_grace = client.put("/desktop/tasks/settings", json={"schedulerSettings": {"misfireGraceMinutes": -5}})
+        assert bad_grace.status_code == 422
+
+        save_res = client.put(
+            "/desktop/tasks/settings",
+            json={
+                "maxParallel": 4,
+                "schedulerSettings": {
+                    "recurringMisfirePolicy": "run_once_if_within",
+                    "misfireGraceMinutes": 120,
+                    "detectSleepWakeMisfire": True,
+                    "startupCatchupDelaySec": 15,
+                },
+            },
+        )
+        assert save_res.status_code == 200
+        assert save_res.json()["maxParallel"] == 4
+        assert save_res.json()["schedulerSettings"] == {
+            "recurringMisfirePolicy": "run_once_if_within",
+            "misfireGraceMinutes": 120,
+            "detectSleepWakeMisfire": True,
+            "startupCatchupDelaySec": 15,
+        }
+        assert client.get("/desktop/bootstrap").json()["schedulerSettings"] == save_res.json()["schedulerSettings"]
+
+        # compute_missed_window fast coverage across modes
+        ref_now = datetime(2026, 12, 10, 9, 40, 0, tzinfo=timezone.utc)
+        latest_iv, count_iv = compute_missed_window(
+            "interval",
+            {"every": 30, "unit": "minutes", "jitterSec": 0},
+            first_due=datetime(2026, 12, 10, 7, 30, 0, tzinfo=timezone.utc),
+            now=ref_now,
+            timezone_name="UTC",
+        )
+        assert latest_iv == datetime(2026, 12, 10, 9, 30, 0, tzinfo=timezone.utc)
+        assert count_iv == 5
+
+        latest_cron, count_cron = compute_missed_window(
+            "cron",
+            {"expression": "* * * * *", "jitterSec": 0},
+            first_due=ref_now - timedelta(days=5),
+            now=ref_now,
+            timezone_name="UTC",
+        )
+        assert latest_cron == datetime(2026, 12, 10, 9, 40, 0, tzinfo=timezone.utc)
+        assert count_cron == 100
+
+        latest_win, count_win = compute_missed_window(
+            "window_interval",
+            {"every": 60, "unit": "minutes", "weekdays": [1, 2, 3, 4, 5, 6, 7], "timeWindows": [{"start": "09:00", "end": "12:00"}]},
+            first_due=datetime(2026, 12, 9, 9, 0, 0, tzinfo=timezone.utc),
+            now=ref_now,
+            timezone_name="UTC",
+        )
+        assert latest_win == datetime(2026, 12, 10, 9, 0, 0, tzinfo=timezone.utc)
+        assert count_win == 5
+
+        wf = {
+            "version": "1.0",
+            "id": "rule_sched_misfire",
+            "name": "离线补跑测试流程",
+            "description": "离线补跑单元测试",
+            "inputs": [],
+            "stateSchema": [],
+            "nodes": [
+                {"id": "st", "slug": "start", "type": "flow.start", "label": "入口", "config": {"browserMode": "none"}},
+                {
+                    "id": "em",
+                    "slug": "emit",
+                    "type": "output.emit",
+                    "label": "输出",
+                    "config": {"datasetName": "items", "source": [{"ok": True}], "exportFormat": "none"},
+                },
+            ],
+            "edges": [{"id": "e1", "source": "st", "target": "em", "sourceHandle": "out", "targetHandle": "in"}],
+        }
+        assert client.post("/desktop/rules", json={"workflow": wf}).status_code == 200
+
+        # Periodic coalesce <= 1 within grace + startupCatchupDelaySec gating
+        client.put(
+            "/desktop/tasks/settings",
+            json={"schedulerSettings": {"recurringMisfirePolicy": "run_once_if_within", "misfireGraceMinutes": 120, "startupCatchupDelaySec": 10}},
+        )
+        cron_within = store.create_schedule(
+            name="宽限内定时",
+            rule_id="rule_sched_misfire",
+            enabled=True,
+            status="active",
+            mode="cron",
+            config={"expression": "0 9 * * *", "jitterSec": 0},
+            summary="每天 09:00",
+            timezone_name="UTC",
+            next_run_at=_to_utc_iso(datetime(2026, 12, 8, 9, 0, 0, tzinfo=timezone.utc)),
+        )
+        cron_stale = store.create_schedule(
+            name="超限定时",
+            rule_id="rule_sched_misfire",
+            enabled=True,
+            status="active",
+            mode="cron",
+            config={"expression": "0 4 * * *", "jitterSec": 0},
+            summary="每天 04:00",
+            timezone_name="UTC",
+            next_run_at=_to_utc_iso(datetime(2026, 12, 9, 4, 0, 0, tzinfo=timezone.utc)),
+        )
+        scheduler.reconcile_on_startup(now=ref_now)
+        # Buffered by startupCatchupDelaySec=10: zero dispatched immediately
+        assert scheduler._dispatch_due_once(now=ref_now, kick=True) == 0
+        assert len(scheduler._pending_catchups) == 1
+        assert scheduler._pending_catchups[0][1] == cron_within["id"]
+        # Advance ready timestamp cleanly to dispatch coalesced catch-up (exactly 1 run)
+        scheduler._pending_catchups = [(py_time.monotonic() - 0.1, cron_within["id"], False)]
+        assert scheduler._dispatch_due_once(now=ref_now, kick=True) == 1
+        wait_until(lambda: store.get_schedule(cron_within["id"])["runCount"] == 1, timeout=15)
+        wait_until(lambda: not store.has_active_run_for_schedule(cron_within["id"]), timeout=15)
+        stale_after = store.get_schedule(cron_stale["id"])
+        assert stale_after["runCount"] == 0
+        assert stale_after["lastTriggerStatus"] == "missed"
+
+        # Unlimited grace (misfireGraceMinutes=0) catches up 1 run even after 3 days offline
+        client.put(
+            "/desktop/tasks/settings",
+            json={"schedulerSettings": {"misfireGraceMinutes": 0, "startupCatchupDelaySec": 0}},
+        )
+        old_cron = store.create_schedule(
+            name="三天未开定时",
+            rule_id="rule_sched_misfire",
+            enabled=True,
+            status="active",
+            mode="cron",
+            config={"expression": "0 4 * * *", "jitterSec": 0},
+            summary="每天 04:00",
+            timezone_name="UTC",
+            next_run_at=_to_utc_iso(datetime(2026, 12, 7, 4, 0, 0, tzinfo=timezone.utc)),
+        )
+        scheduler.reconcile_on_startup(now=ref_now)
+        assert scheduler._dispatch_due_once(now=ref_now, kick=True) == 1
+        wait_until(lambda: store.get_schedule(old_cron["id"])["runCount"] == 1, timeout=15)
+        wait_until(lambda: not store.has_active_run_for_schedule(old_cron["id"]), timeout=15)
+
+        # Policy 'ask' creates persistent alerts, including sleep_wake lateness detection, and API run/dismiss works
+        client.put(
+            "/desktop/tasks/settings",
+            json={"schedulerSettings": {"recurringMisfirePolicy": "ask", "detectSleepWakeMisfire": True}},
+        )
+        ask_cron = store.create_schedule(
+            name="待确认补跑计划",
+            rule_id="rule_sched_misfire",
+            enabled=True,
+            status="active",
+            mode="cron",
+            config={"expression": "0 8 * * *", "jitterSec": 0},
+            summary="每天 08:00",
+            timezone_name="UTC",
+            next_run_at=_to_utc_iso(datetime(2026, 12, 10, 8, 0, 0, tzinfo=timezone.utc)),
+        )
+        ask_once = store.create_schedule(
+            name="待确认单次",
+            rule_id="rule_sched_misfire",
+            enabled=True,
+            status="active",
+            mode="once",
+            config={"runAt": _to_utc_iso(datetime(2026, 12, 10, 8, 30, 0, tzinfo=timezone.utc))},
+            summary="单次",
+            timezone_name="UTC",
+            misfire_policy="ask",
+            next_run_at=_to_utc_iso(datetime(2026, 12, 10, 8, 30, 0, tzinfo=timezone.utc)),
+        )
+        # Simulate waking from sleep >60s late: _dispatch_due_once intercepts via ask instead of firing blindly
+        assert scheduler._dispatch_due_once(now=ref_now, kick=True) == 0
+        alerts = client.get("/desktop/schedules").json()["missedSchedules"]
+        alert_map = {a["scheduleId"]: a for a in alerts}
+        assert ask_cron["id"] in alert_map and alert_map[ask_cron["id"]]["reason"] == "sleep_wake"
+        assert ask_once["id"] in alert_map and store.get_schedule(ask_once["id"])["status"] == "missed"
+
+        # Dismiss one alert, manually run the other
+        dismiss_res = client.post("/desktop/schedules/missed/dismiss", json={"scheduleIds": [ask_cron["id"]]})
+        assert dismiss_res.status_code == 200
+        assert [a["scheduleId"] for a in dismiss_res.json()["missedSchedules"]] == [ask_once["id"]]
+
+        run_missed_res = client.post("/desktop/schedules/missed/run", json={})
+        assert run_missed_res.status_code == 202
+        body = run_missed_res.json()
+        assert len(body["dispatched"]) == 1 and body["dispatched"][0]["scheduleId"] == ask_once["id"]
+        assert body["missedSchedules"] == []
+        wait_until(lambda: not store.has_active_run_for_schedule(ask_once["id"]), timeout=15)
+        ask_once_after = store.get_schedule(ask_once["id"])
+        assert ask_once_after["status"] == "completed"
+        assert ask_once_after["runCount"] == 1
+
+
+def test_data_center_emit_records_query_export_delete_and_studio_guards(tmp_path: Path, monkeypatch) -> None:
+    import io
+    from openpyxl import load_workbook
+
+    monkeypatch.setattr(DesktopChromiumProvider, "validate", lambda self: None)
+    app = create_desktop_app(data_dir=tmp_path)
+    wf = {
+        "version": "1.0",
+        "id": "rule_dc_test",
+        "name": "数据中心采集测试",
+        "description": "验证全量持久化与试跑拦截",
+        "inputs": [],
+        "stateSchema": [],
+        "nodes": [
+            {
+                "id": "n_emit",
+                "slug": "emit_items",
+                "type": "output.emit",
+                "label": "标准结果输出",
+                "position": {"x": 160, "y": 120},
+                "parentId": None,
+                "disabled": False,
+                "config": {
+                    "source": {
+                        "$kind": "literal",
+                        "value": [
+                            {"title": "文章A", "score": 95, "tags": ["ai", "web"]},
+                            {"title": "文章B", "score": 82, "tags": ["data"]},
+                        ],
+                    },
+                    "datasetName": "dc_articles",
+                    "outputTargets": ["local_db"],
+                },
+                "policy": {"timeoutMs": 15000, "retryCount": 0, "retryBackoffMs": 500, "jitterDelayMs": [0, 0], "onError": "fail"},
+            }
+        ],
+        "edges": [],
+    }
+
+    with TestClient(app) as client:
+        store: DesktopStore = app.state.desktop_store
+        boot = client.get("/desktop/bootstrap").json()
+        assert "storageStatus" in boot and "outputTargets" in boot and "dataStats" in boot
+        assert boot["storageStatus"]["activeEngine"] == "sqlite"
+
+        save_res = client.post("/desktop/rules", json={"workflow": wf})
+        assert save_res.status_code == 200
+
+        # 1. Studio 样本试跑 (sampleLimit=1) 不入库
+        sample_res = client.post("/runs", json={"workflow": wf, "sampleLimit": 1, "captureStepFrames": False})
+        assert sample_res.status_code == 200
+        sample_body = sample_res.json()
+        assert sample_body["status"] == "completed"
+        assert len(sample_body["datasets"]["dc_articles"]) == 1
+        assert sample_body["nodeOutputs"]["emit_items"]["deliverySkipped"] is True
+        assert client.get("/desktop/data/records").json()["total"] == 0
+
+        # 2. Studio 单步试跑不入库
+        step_res = client.post(
+            "/sessions/dc_step_sess/step",
+            json={"workflow": wf, "nodeId": "n_emit", "captureStepScreenshots": False},
+        )
+        assert step_res.status_code == 200
+        assert step_res.json()["trace"]["status"] == "success"
+        assert step_res.json()["trace"]["output"]["deliverySkipped"] is True
+        assert client.get("/desktop/data/records").json()["total"] == 0
+
+        # 3. Studio 全量运行 (sampleLimit=None) 写入数据中心 (triggerSource=studio)
+        full_res = client.post("/runs", json={"workflow": wf, "captureStepFrames": False})
+        assert full_res.status_code == 200
+        full_body = full_res.json()
+        assert full_body["status"] == "completed"
+        assert full_body["nodeOutputs"]["emit_items"]["persistedCount"] == 2
+        studio_list = client.get("/desktop/data/records", params={"ruleId": "rule_dc_test", "datasetName": "dc_articles"}).json()
+        assert studio_list["total"] == 2
+        assert studio_list["columns"] == ["title", "score", "tags"]
+        assert all(r["triggerSource"] == "studio" for r in studio_list["records"])
+
+        # 4. 任务中心运行也写入数据中心 (triggerSource=manual)
+        task_res = client.post("/desktop/tasks/run", json={"ruleId": "rule_dc_test", "headless": True})
+        assert task_res.status_code == 202
+        task_run_id = task_res.json()["runId"]
+        wait_until(lambda: store.get_task(task_run_id)["status"] == "completed", timeout=10)
+
+        all_data = client.get("/desktop/data/records").json()
+        assert all_data["total"] == 4
+        assert all_data["columns"] == []
+        assert all_data["stats"]["totalRecords"] == 4
+        assert all_data["stats"]["datasetCount"] == 1
+        manual_rows = client.get("/desktop/data/records", params={"triggerSource": "manual", "query": "文章A"}).json()
+        assert manual_rows["total"] == 1
+        rec_id = manual_rows["records"][0]["id"]
+        detail = client.get(f"/desktop/data/records/{rec_id}").json()["record"]
+        assert detail["payload"]["title"] == "文章A"
+        assert detail["payload"]["score"] == 95
+
+        # 5. 多格式导出 (xlsx / csv BOM / json / jsonl)
+        xlsx_res = client.post("/desktop/data/records/export", json={"format": "xlsx", "ruleId": "rule_dc_test"})
+        assert xlsx_res.status_code == 200
+        assert "spreadsheetml" in xlsx_res.headers["content-type"]
+        wb = load_workbook(io.BytesIO(xlsx_res.content))
+        ws = wb.active
+        rows = list(ws.iter_rows(values_only=True))
+        assert rows[0][:3] == ("title", "score", "tags")
+        assert len(rows) == 5
+
+        csv_res = client.post("/desktop/data/records/export", json={"format": "csv", "ids": [rec_id]})
+        assert csv_res.status_code == 200
+        assert csv_res.content.startswith(b"\xef\xbb\xbf")
+        assert "文章A" in csv_res.content.decode("utf-8-sig")
+
+        json_res = client.post("/desktop/data/records/export", json={"format": "json", "ids": [rec_id]})
+        assert json_res.status_code == 200 and len(json.loads(json_res.content)) == 1
+
+        jsonl_res = client.post("/desktop/data/records/export", json={"format": "jsonl", "ids": [rec_id]})
+        assert jsonl_res.status_code == 200 and len(jsonl_res.content.decode("utf-8").splitlines()) == 1
+
+        # 6. 删除数据中心记录不影响任务执行历史
+        del_res = client.post("/desktop/data/records/delete", json={"ids": [r["id"] for r in studio_list["records"]]})
+        assert del_res.status_code == 200 and del_res.json()["deleted"] == 2
+        assert client.get("/desktop/data/records").json()["total"] == 2
+        assert client.get(f"/desktop/tasks/{task_run_id}").json()["status"] == "completed"
+
+
+def test_output_target_profiles_and_mq_sinks_dispatch(tmp_path: Path, monkeypatch) -> None:
+    import geefox_actuator.engine.output_sinks as sinks_mod
+
+    app = create_desktop_app(data_dir=tmp_path)
+    sent_calls: list[tuple[str, dict, list]] = []
+
+    async def fake_kafka(cfg, items, **kwargs):
+        sent_calls.append(("kafka", dict(cfg), list(items)))
+        return cfg.get("topic") or "default_topic"
+
+    async def fake_rabbitmq(cfg, items, **kwargs):
+        sent_calls.append(("rabbitmq", dict(cfg), list(items)))
+        return cfg.get("queue") or cfg.get("routingKey") or "default_q"
+
+    async def fake_redis(cfg, items, **kwargs):
+        sent_calls.append(("redis_stream", dict(cfg), list(items)))
+        return cfg.get("streamKey") or "default_stream"
+
+    async def fake_webhook(cfg, items, **kwargs):
+        sent_calls.append(("webhook", dict(cfg), list(items)))
+        return cfg["url"]
+
+    monkeypatch.setattr(sinks_mod, "deliver_kafka", fake_kafka)
+    monkeypatch.setattr(sinks_mod, "deliver_rabbitmq", fake_rabbitmq)
+    monkeypatch.setattr(sinks_mod, "deliver_redis_stream", fake_redis)
+    monkeypatch.setattr(sinks_mod, "deliver_webhook", fake_webhook)
+
+    with TestClient(app) as client:
+        # 1. 创建与密钥脱敏/保留测试
+        k1 = client.post(
+            "/desktop/output-targets",
+            json={
+                "name": "主 Kafka 集群",
+                "kind": "kafka",
+                "config": {
+                    "bootstrapServers": "10.0.0.10:9092",
+                    "topic": "raw_items",
+                    "securityProtocol": "SASL_PLAINTEXT",
+                    "saslUsername": "producer",
+                    "saslPassword": "secret_kafka_pw",
+                },
+            },
+        )
+        assert k1.status_code == 201
+        k_id = k1.json()["target"]["id"]
+        assert k1.json()["target"]["isDefault"] is True
+        assert k1.json()["target"]["config"]["saslPassword"] == ""
+        assert k1.json()["target"]["config"]["hasSaslPassword"] is True
+
+        # 更新但不重传密码应保留原密码
+        upd = client.put(
+            f"/desktop/output-targets/{k_id}",
+            json={
+                "name": "主 Kafka",
+                "config": {"bootstrapServers": "10.0.0.11:9092", "topic": "raw_items", "securityProtocol": "SASL_PLAINTEXT", "saslUsername": "producer"},
+            },
+        )
+        assert upd.status_code == 200
+        assert app.state.desktop_store.get_output_target(k_id, include_secrets=True)["config"]["saslPassword"] == "secret_kafka_pw"
+
+        rb = client.post(
+            "/desktop/output-targets",
+            json={"name": "默认 RabbitMQ", "kind": "rabbitmq", "config": {"host": "10.0.0.12", "queue": "crawl_q", "password": "rb_pw"}},
+        ).json()["target"]
+        rd = client.post(
+            "/desktop/output-targets",
+            json={"name": "默认 Redis", "kind": "redis_stream", "config": {"host": "10.0.0.13", "streamKey": "crawl:stream"}},
+        ).json()["target"]
+        wh = client.post(
+            "/desktop/output-targets",
+            json={"name": "业务 Webhook", "kind": "webhook", "config": {"url": "https://example.invalid/hook", "authType": "bearer", "authToken": "tok_1"}},
+        ).json()["target"]
+
+        wf = {
+            "version": "1.0",
+            "id": "rule_multi_sink",
+            "name": "多目标输出测试",
+            "inputs": [],
+            "stateSchema": [],
+            "nodes": [
+                {
+                    "id": "n_emit",
+                    "slug": "emit_multi",
+                    "type": "output.emit",
+                    "label": "标准结果输出",
+                    "position": {"x": 120, "y": 100},
+                    "config": {
+                        "source": {"$kind": "literal", "value": [{"k": "v1"}, {"k": "v2"}]},
+                        "datasetName": "multi_ds",
+                        "outputTargets": ["local_db", "kafka", "rabbitmq", "redis_stream", "webhook", "local_file"],
+                        "exportFormat": "xlsx",
+                        "kafkaTargetId": k_id,
+                        "kafkaTopic": "override_topic",
+                        "rabbitmqTargetId": rb["id"],
+                        "redisTargetId": rd["id"],
+                        "webhookTargetId": wh["id"],
+                    },
+                }
+            ],
+            "edges": [],
+        }
+
+        res = client.post("/runs", json={"workflow": wf, "captureStepFrames": False})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["status"] == "completed"
+        emit_out = body["nodeOutputs"]["emit_multi"]
+        assert emit_out["persistedCount"] == 2
+        assert emit_out["exportFile"].endswith(".xlsx")
+        kinds_sent = [call[0] for call in sent_calls]
+        assert kinds_sent == ["kafka", "rabbitmq", "redis_stream", "webhook"]
+        assert sent_calls[0][1]["topic"] == "override_topic"
+        assert sent_calls[0][1]["saslPassword"] == "secret_kafka_pw"
+
+        # 2. Kafka 失败 + continue_and_log -> 入库但标记推送异常 -> 补推后清除异常
+        async def broken_kafka(*args, **kwargs):
+            raise RuntimeError("kafka broker unreachable")
+
+        monkeypatch.setattr(sinks_mod, "deliver_kafka", broken_kafka)
+        wf["nodes"][0]["config"]["outputTargets"] = ["local_db", "kafka"]
+        wf["nodes"][0]["config"]["onTargetError"] = "continue_and_log"
+        res_err = client.post("/runs", json={"workflow": wf, "captureStepFrames": False}).json()
+        assert res_err["status"] == "completed"
+        err_rows = client.get("/desktop/data/records", params={"hasDeliveryError": "true"}).json()
+        assert err_rows["total"] == 2
+
+        monkeypatch.setattr(sinks_mod, "deliver_kafka", fake_kafka)
+        redeliver = client.post(
+            "/desktop/data/records/redeliver",
+            json={"ids": [r["id"] for r in err_rows["records"]], "targetId": k_id},
+        )
+        assert redeliver.status_code == 200
+        assert redeliver.json()["succeeded"] == 2
+        assert client.get("/desktop/data/records", params={"hasDeliveryError": "true"}).json()["total"] == 0
+
+        # 3. fail_task 策略下外部推送失败会导致运行失败
+        monkeypatch.setattr(sinks_mod, "deliver_kafka", broken_kafka)
+        wf["nodes"][0]["config"]["onTargetError"] = "fail_task"
+        res_fail = client.post("/runs", json={"workflow": wf, "captureStepFrames": False}).json()
+        assert res_fail["status"] == "failed" and "broker unreachable" in (res_fail.get("error") or "")
+
+        # 删除默认连接器会触发其余连接器自动继承默认标记或完整删除
+        assert client.delete(f"/desktop/output-targets/{k_id}").json()["deleted"] is True
+
+
+def test_storage_engine_adapter_dialects_config_and_fallback(tmp_path: Path) -> None:
+    from backend.db_adapter import DBRow, DatabaseAdapter, translate_placeholders
+
+    assert translate_placeholders("SELECT * FROM t WHERE a = 'what?' AND b = ? AND c = ?", "mysql") == (
+        "SELECT * FROM t WHERE a = 'what?' AND b = %s AND c = %s"
+    )
+    row = DBRow(["totalRuns", "Rule_Name"], (9, "Demo"))
+    assert row["totalRuns"] == 9 and row["totalruns"] == 9 and row["rule_name"] == "Demo"
+
+    pg_adapter = DatabaseAdapter(
+        tmp_path,
+        {"engine": "postgresql", "host": "db.internal", "port": 5432, "database": "gx", "username": "u", "tablePrefix": "gf_"},
+    )
+    assert pg_adapter.t("emitted_records") == "gf_emitted_records"
+    assert pg_adapter._ident("key") == '"key"'
+    assert pg_adapter.escape_like("100%_!x") == "%100!%!_!!x%"
+
+    mysql_adapter = DatabaseAdapter(
+        tmp_path,
+        {"engine": "mysql", "host": "db.internal", "port": 3306, "database": "gx", "username": "u", "tablePrefix": "m_"},
+    )
+    assert mysql_adapter._ident("key") == "`key`" and mysql_adapter.long_text == "LONGTEXT"
+
+    # 坏的远程库配置写盘时，DesktopStore 自动回退 SQLite 且暴露 storage_warning
+    bad_dir = tmp_path / "fallback_case"
+    bad_dir.mkdir(parents=True, exist_ok=True)
+    (bad_dir / "storage-config.json").write_text(
+        json.dumps({"engine": "postgresql", "host": "127.0.0.1", "port": 1, "database": "none", "username": "bad"}),
+        encoding="utf-8",
+    )
+    fallback_store = DesktopStore(bad_dir)
+    assert fallback_store.engine == "sqlite"
+    assert fallback_store.storage_warning and "SQLite" in fallback_store.storage_warning
+
+    # 存储配置测试与表前缀迁移
+    work_dir = tmp_path / "migrate_case"
+    app = create_desktop_app(data_dir=work_dir)
+    with TestClient(app) as client:
+        store: DesktopStore = app.state.desktop_store
+        store.create_output_target(name="Wh", kind="webhook", config={"url": "https://example.invalid/wh"})
+        store.insert_emitted_records(
+            run_id="run_mig_1",
+            rule_id="rule_hn_hot",
+            rule_name="HN",
+            node_id="n_emit",
+            dataset_name="hn_articles",
+            items=[{"title": "Migrated Item"}],
+        )
+        ok_test = client.post("/desktop/storage/test", json={"engine": "sqlite"}).json()
+        assert ok_test["ok"] is True
+
+        bad_test = client.post(
+            "/desktop/storage/test",
+            json={"engine": "mysql", "host": "127.0.0.1", "port": 1, "database": "gx", "username": "u"},
+        )
+        assert bad_test.status_code == 400
+
+        sw = client.put("/desktop/storage", json={"engine": "sqlite", "tablePrefix": "gf2_", "migrateData": True})
+        assert sw.status_code == 200
+        sw_body = sw.json()
+        assert sw_body["config"]["tablePrefix"] == "gf2_"
+        assert sw_body["migratedCounts"]["emitted_records"] == 1
+        assert client.get("/desktop/data/records").json()["total"] == 1
+
+
+def test_export_xlsx_splits_sheets_by_dataset(tmp_path: Path) -> None:
+    import io
+    from openpyxl import load_workbook
+
+    app = create_desktop_app(data_dir=tmp_path)
+    with TestClient(app) as client:
+        store: DesktopStore = app.state.desktop_store
+        store.insert_emitted_records(
+            run_id="run_art_1",
+            rule_id="rule_a",
+            rule_name="文章抓取",
+            node_id="n1",
+            dataset_name="articles",
+            items=[
+                {"title": "文章1", "score": 99},
+                {"title": "文章2", "score": 88},
+            ],
+        )
+        store.insert_emitted_records(
+            run_id="run_prod_1",
+            rule_id="rule_p",
+            rule_name="商品抓取",
+            node_id="n2",
+            dataset_name="products",
+            items=[{"sku": "SKU-100", "price": 49.5}],
+        )
+        long_bad_name = "orders:2026/Q4*very_long_dataset_name_exceeding_31_chars"
+        store.insert_emitted_records(
+            run_id="run_ord_1",
+            rule_id="rule_o",
+            rule_name="订单抓取",
+            node_id="n3",
+            dataset_name=long_bad_name,
+            items=[{"orderId": "ORD-1"}],
+        )
+
+        resp = client.post("/desktop/data/records/export", json={"format": "xlsx"})
+        assert resp.status_code == 200
+        assert resp.headers["X-Export-Sheets"] == "3"
+
+        wb = load_workbook(io.BytesIO(resp.content))
+        assert len(wb.sheetnames) == 3
+        assert "articles" in wb.sheetnames
+        assert "products" in wb.sheetnames
+        third_sheet = [name for name in wb.sheetnames if name not in ("articles", "products")][0]
+        assert len(third_sheet) <= 31
+        assert not any(ch in third_sheet for ch in "[]:*?/\\")
+
+        art_rows = list(wb["articles"].iter_rows(values_only=True))
+        assert art_rows[0][:2] == ("title", "score")
+        assert "sku" not in art_rows[0]
+        assert len(art_rows) == 3
+
+        prod_rows = list(wb["products"].iter_rows(values_only=True))
+        assert prod_rows[0][:2] == ("sku", "price")
+        assert "title" not in prod_rows[0]
+        assert len(prod_rows) == 2
+        assert prod_rows[1][:2] == ("SKU-100", 49.5)
+
+        ord_rows = list(wb[third_sheet].iter_rows(values_only=True))
+        assert ord_rows[0][0] == "orderId"
+        assert ord_rows[1][0] == "ORD-1"
+

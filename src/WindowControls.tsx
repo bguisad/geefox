@@ -9,6 +9,7 @@ declare global {
       getBackendPort?: () => number;
       setCloseBehavior?: (behavior: "minimize" | "quit") => void;
       setGpuAcceleration?: (enabled: boolean) => void;
+      setLaunchOnStartup?: (enabled: boolean) => Promise<{ ok: true; enabled: boolean } | { error: string }>;
       notifySplashPainted?: () => void;
       notifyShutdownPainted?: () => void;
       onShutdownProgress?: (listener: (payload: { pct: number; label: string }) => void) => () => void;

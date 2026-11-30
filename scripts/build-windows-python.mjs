@@ -64,7 +64,7 @@ try {
     "--output-file", requirements], core, "ignore");
   run("uv", ["pip", "install", "--python", python, "--target", packages, "--only-binary", ":all:",
     "--require-hashes", "--no-deps", "--requirement", requirements]);
-  run(python, ["-X", "utf8", "-B", "-c", "import fastapi, httpx, jmespath, openai, playwright.async_api, sqlite3, uvicorn, websockets"]);
+  run(python, ["-X", "utf8", "-B", "-c", "import fastapi, httpx, jmespath, openai, playwright.async_api, socksio, sqlite3, uvicorn, websockets"]);
 
   removeBuildDirectory(output);
   fs.renameSync(bundle, output);

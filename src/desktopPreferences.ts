@@ -1,6 +1,6 @@
 import { readPreference, savePreference } from "@/engine/appearance";
 
-export type DesktopPage = "rules" | "tasks" | "runtime" | "settings";
+export type DesktopPage = "rules" | "tasks" | "schedules" | "data" | "runtime" | "proxies" | "settings";
 export type DesktopTheme = "system" | "light" | "dark";
 export type DesktopMenuPosition = "left" | "top";
 export type DesktopCloseBehavior = "minimize" | "quit";
@@ -12,6 +12,8 @@ export interface DesktopGeneralSettings {
   startupPage: DesktopPage | "last";
   rememberMenu: boolean;
   closeBehavior: DesktopCloseBehavior;
+  launchOnStartup: boolean;
+  autoSaveWorkflow: boolean;
 }
 
 const GENERAL_SETTINGS_KEY = "desktop.general";
@@ -52,6 +54,8 @@ export function readDesktopGeneralSettings(): DesktopGeneralSettings {
     startupPage: saved?.startupPage === "last" ? "last" : normalizeDesktopPage(saved?.startupPage),
     rememberMenu: saved?.rememberMenu === true,
     closeBehavior: saved?.closeBehavior === "quit" ? "quit" : "minimize",
+    launchOnStartup: saved?.launchOnStartup === true,
+    autoSaveWorkflow: saved?.autoSaveWorkflow !== false,
   };
 }
 
@@ -66,5 +70,5 @@ export function readLastDesktopPage(): DesktopPage {
 }
 
 function normalizeDesktopPage(page: unknown): DesktopPage {
-  return page === "tasks" || page === "runtime" || page === "settings" ? page : "rules";
+  return page === "tasks" || page === "schedules" || page === "data" || page === "runtime" || page === "proxies" || page === "settings" ? page : "rules";
 }

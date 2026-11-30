@@ -1,6 +1,6 @@
 appId: com.geefox.desktop
 productName: GeeFox Desktop
-copyright: Copyright © 2026 GeeFox
+copyright: Copyright © 2026 geefox.org
 asar: true
 afterPack: ./scripts/after-pack.mjs
 
@@ -91,7 +91,10 @@ mac:
 linux:
   icon: build/icon.png
   category: Development
-  synopsis: "GeeFox Desktop Visual Playwright Crawler Workbench"
+  maintainer: "geefox.org <feedback@geefox.org>"
+  vendor: "geefox.org"
+  synopsis: "Visual Crawler"
+  description: "Visual Crawler"
   target:
     - target: AppImage
       arch:

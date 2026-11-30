@@ -13,12 +13,18 @@ import argparse
 import asyncio
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+import csv
+from datetime import datetime
 from hmac import compare_digest, digest
+import io
+import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 from typing import Any, Callable, Literal
+from urllib.parse import quote
 import uuid
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -43,12 +49,31 @@ import uvicorn
 
 from backend.cloakbrowser_installer import CloakBrowserInstaller
 from backend.runtime_providers import DesktopBrowserPool, DesktopChromiumProvider, bind_desktop_runtime_hook, create_provider_from_profile
+from backend.scheduler import (
+    DesktopScheduler,
+    _parse_dt,
+    _resolve_tz,
+    _to_utc_iso,
+    compute_next_run,
+    compute_preview_runs,
+    normalize_schedule_config,
+)
+from backend.db_adapter import DatabaseAdapter
 from backend.sidecar_ports import bind_sidecar_socket, read_sidecar_port, write_sidecar_status
 from backend.store import DesktopStore, MAX_TASK_PARALLELISM
 from backend.task_queue import DesktopTaskQueue, TaskExecution, own_task_queue
 from backend.windows_sidecars import contain_sidecar
+from geefox_actuator.browser.proxy import (
+    ProxyResolverContext,
+    ProxySpec,
+    normalize_proxy_protocol,
+    parse_proxy_url,
+    test_proxy_egress,
+)
 from geefox_actuator.browser.session import BrowserSession
 from geefox_actuator.engine.kernel import ActuatorRunner
+from geefox_actuator.engine.nodes.cache_nodes import delete_cache_refs, derive_cache_refs_from_workflow
+from geefox_actuator.engine.output_sinks import OutputEmitContext, deliver_to_profile, test_output_target
 from geefox_actuator.models.events import ActuatorEvent, StepTrace
 from geefox_actuator.models.ir import GFlowWorkflow
 from geefox_actuator.node_packages import NodeRegistry, validate_output
@@ -66,6 +91,8 @@ class TaskTriggerRequest(BaseModel):
     runtimeId: str | None = None
     inputs: dict[str, Any] = Field(default_factory=dict)
     headless: bool | None = None
+    proxyMode: Literal["inherit", "default", "profile", "direct"] = "inherit"
+    proxyId: str | None = None
 
 
 class RuntimeUpdateRequest(BaseModel):
@@ -82,9 +109,21 @@ class RuntimeProbeRequest(BaseModel):
     liveLaunch: bool = False
 
 
+class SchedulerSettingsPatch(BaseModel):
+    recurringMisfirePolicy: Literal["skip", "run_once_if_within", "ask"] | None = None
+    misfireGraceMinutes: int | None = Field(default=None, strict=True, ge=0, le=10080)
+    detectSleepWakeMisfire: bool | None = None
+    startupCatchupDelaySec: int | None = Field(default=None, strict=True, ge=0, le=300)
+
+
 class TaskSettingsRequest(BaseModel):
     maxParallel: int | None = Field(default=None, strict=True, ge=1, le=MAX_TASK_PARALLELISM)
     captureStepScreenshots: bool | None = None
+    schedulerSettings: SchedulerSettingsPatch | None = None
+
+
+class MissedScheduleActionRequest(BaseModel):
+    scheduleIds: list[str] | None = None
 
 
 class AgentThreadSaveRequest(BaseModel):
@@ -92,6 +131,268 @@ class AgentThreadSaveRequest(BaseModel):
     messages: list[dict[str, Any]] = Field(default_factory=list)
     lastStatus: str = "idle"
     preview: str = ""
+
+
+class SchedulePreviewRequest(BaseModel):
+    mode: str
+    config: dict[str, Any] = Field(default_factory=dict)
+    timezone: str = "local"
+    count: int = Field(default=5, ge=1, le=20)
+
+
+class ScheduleUpsertRequest(BaseModel):
+    name: str | None = None
+    ruleId: str
+    workflow: dict[str, Any] | None = None
+    enabled: bool = True
+    mode: str
+    config: dict[str, Any] = Field(default_factory=dict)
+    timezone: str = "local"
+    runtimeId: str | None = None
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    headless: bool | None = None
+    overlapPolicy: Literal["skip", "queue"] = "skip"
+    misfirePolicy: Literal["skip", "run_once_if_within", "ask"] = "skip"
+    misfireGraceSec: int = Field(default=1800, ge=0, le=86400)
+    proxyMode: Literal["inherit", "default", "profile", "direct"] = "inherit"
+    proxyId: str | None = None
+    createdBy: str = "user"
+
+
+class ProxySaveRequest(BaseModel):
+    name: str = ""
+    protocol: Literal["http", "https", "socks5", "socks5h", "socks4"] = "http"
+    host: str = Field(min_length=1, max_length=240)
+    port: int = Field(ge=1, le=65535)
+    username: str = ""
+    password: str | None = None
+    clearPassword: bool = False
+    bypass: str = ""
+    groupName: str = ""
+    enabled: bool = True
+    isDefault: bool = False
+
+
+class ProxyUpdateRequest(BaseModel):
+    name: str | None = None
+    protocol: Literal["http", "https", "socks5", "socks5h", "socks4"] | None = None
+    host: str | None = None
+    port: int | None = Field(default=None, ge=1, le=65535)
+    username: str | None = None
+    password: str | None = None
+    clearPassword: bool = False
+    bypass: str | None = None
+    groupName: str | None = None
+    enabled: bool | None = None
+    isDefault: bool | None = None
+
+
+class ProxyImportRequest(BaseModel):
+    text: str = Field(min_length=1)
+    defaultProtocol: Literal["http", "https", "socks5", "socks5h", "socks4"] = "http"
+    groupName: str = ""
+    enabled: bool = True
+
+
+class ProxyTestRequest(BaseModel):
+    proxyId: str | None = None
+    rawLine: str | None = None
+    protocol: Literal["http", "https", "socks5", "socks5h", "socks4"] = "http"
+    host: str = ""
+    port: int = 0
+    username: str = ""
+    password: str | None = None
+    clearPassword: bool = False
+
+
+class ProxyBatchIdsRequest(BaseModel):
+    ids: list[str] = Field(min_length=1)
+
+
+class ProxyBatchEnabledRequest(ProxyBatchIdsRequest):
+    enabled: bool
+
+
+class ScheduleEnabledRequest(BaseModel):
+    enabled: bool
+
+
+class StorageConfigRequest(BaseModel):
+    engine: Literal["sqlite", "mysql", "postgresql"]
+    host: str = "127.0.0.1"
+    port: int = 3306
+    database: str = "geefox"
+    username: str = ""
+    password: str | None = None
+    clearPassword: bool = False
+    ssl: bool = False
+    tablePrefix: str = ""
+    migrateData: bool = True
+
+
+class OutputTargetSaveRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=240)
+    kind: Literal["kafka", "rabbitmq", "redis_stream", "webhook"]
+    config: dict[str, Any] = Field(default_factory=dict)
+    isDefault: bool = False
+
+
+class OutputTargetUpdateRequest(BaseModel):
+    name: str | None = None
+    config: dict[str, Any] | None = None
+    isDefault: bool | None = None
+
+
+class OutputTargetTestRequest(BaseModel):
+    kind: Literal["kafka", "rabbitmq", "redis_stream", "webhook"]
+    targetId: str | None = None
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class DataRecordsFilterPayload(BaseModel):
+    ids: list[str] | None = None
+    query: str = ""
+    ruleId: str | None = None
+    datasetName: str | None = None
+    runId: str | None = None
+    triggerSource: str | None = None
+    hasDeliveryError: bool | None = None
+    dateFrom: str | None = None
+    dateTo: str | None = None
+
+
+class DataRecordsDeleteRequest(DataRecordsFilterPayload):
+    deleteCache: bool = True
+
+
+class DataRecordsExportRequest(DataRecordsFilterPayload):
+    format: Literal["xlsx", "csv", "json", "jsonl"] = "xlsx"
+
+
+class DataRecordsRedeliverRequest(DataRecordsFilterPayload):
+    targetId: str
+    overrides: dict[str, Any] = Field(default_factory=dict)
+    deliveryMode: Literal["per_record", "batch"] = "per_record"
+    wrapEnvelope: bool = True
+
+
+_ILLEGAL_XLSX_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_ILLEGAL_SHEET_TITLE_RE = re.compile(r"[\[\]:*?/\\]")
+
+
+def _sanitize_excel_sheet_title(raw_name: str, used_lower: set[str]) -> str:
+    cleaned = _ILLEGAL_XLSX_RE.sub("", str(raw_name or ""))
+    cleaned = _ILLEGAL_SHEET_TITLE_RE.sub("_", cleaned).strip(" '")
+    base = (cleaned or "数据表")[:31].rstrip(" '") or "数据表"
+    candidate = base
+    idx = 2
+    while candidate.lower() in used_lower:
+        suffix = f"_{idx}"
+        prefix = base[: max(1, 31 - len(suffix))].rstrip(" '") or "sheet"
+        candidate = f"{prefix}{suffix}"
+        idx += 1
+    used_lower.add(candidate.lower())
+    return candidate
+
+
+def _build_tabular_columns(rows: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    payload_cols: list[str] = []
+    seen_cols: set[str] = set()
+    has_scalar = False
+    for r in rows:
+        p = r.get("payload")
+        if isinstance(p, dict):
+            for k in p.keys():
+                ks = str(k)
+                if ks not in seen_cols:
+                    seen_cols.add(ks)
+                    payload_cols.append(ks)
+        else:
+            has_scalar = True
+    if has_scalar and "value" not in seen_cols:
+        payload_cols.append("value")
+        seen_cols.add("value")
+    meta_cols = [c for c in ("_dataset", "_ruleName", "_runId", "_emittedAt") if c not in seen_cols]
+    return payload_cols, meta_cols
+
+
+def _make_emit_context(
+    store: DesktopStore,
+    *,
+    run_id: str | None,
+    rule_id: str,
+    rule_name: str,
+    schedule_id: str | None = None,
+    trigger_source: str = "manual",
+) -> OutputEmitContext:
+    return OutputEmitContext(
+        run_id=run_id,
+        rule_id=rule_id,
+        rule_name=rule_name,
+        schedule_id=schedule_id,
+        trigger_source=trigger_source,
+        persist_records=store.insert_emitted_records,
+        attach_cache_refs=store.attach_emitted_record_cache_refs,
+        resolve_target=store.resolve_output_target,
+        storage_summary=lambda: store.storage_status()["activeSummary"],
+    )
+
+
+def _resolve_dispatch_proxy(
+    store: DesktopStore,
+    proxy_mode: str | None,
+    proxy_id: str | None,
+) -> tuple[str, str | None, str | None]:
+    pm = str(proxy_mode or "inherit").strip().lower()
+    if pm not in ("inherit", "default", "profile", "direct"):
+        raise ValueError("代理策略无效。")
+    if pm == "direct":
+        return "direct", None, "强制直连"
+    if pm == "default":
+        prof = store.resolve_proxy("__default__")
+        if not prof:
+            raise ValueError("当前未设置默认代理，或默认代理已被停用。")
+        return "default", None, f"默认 · {prof['name']}"
+    if pm == "profile":
+        pid = str(proxy_id or "").strip()
+        if not pid:
+            raise ValueError("请选择具体代理网络配置。")
+        prof = store.resolve_proxy(pid)
+        if not prof:
+            raise ValueError("所选代理网络不存在或已被停用。")
+        return "profile", prof["id"], prof["name"]
+    return "inherit", None, None
+
+
+def _make_proxy_context(
+    store: DesktopStore,
+    request_override: dict[str, Any] | None = None,
+) -> ProxyResolverContext:
+    default_override: dict[str, Any] | None = None
+    if isinstance(request_override, dict) and request_override:
+        if request_override.get("direct") is True:
+            default_override = {"direct": True}
+        elif request_override.get("server") or request_override.get("host"):
+            default_override = dict(request_override)
+        else:
+            pm = str(request_override.get("proxyMode") or "inherit").strip().lower()
+            if pm == "direct":
+                default_override = {"direct": True}
+            elif pm == "default":
+                prof = store.resolve_proxy("__default__")
+                if not prof:
+                    raise RuntimeError("任务指定的默认代理不存在或已被停用。")
+                default_override = prof
+            elif pm == "profile":
+                prof = store.resolve_proxy(request_override.get("proxyId"))
+                if not prof:
+                    raise RuntimeError("任务指定的代理网络不存在或已被停用。")
+                default_override = prof
+    return ProxyResolverContext(
+        resolve_profile=store.resolve_proxy,
+        list_enabled_profiles=store.list_enabled_proxies_internal,
+        default_override=default_override,
+    )
 
 
 _editor_run = ContextVar("desktop_editor_run", default=False)
@@ -293,6 +594,16 @@ async def execute_desktop_task(
         node_packages=registry.packages,
         node_manager=node_manager,
         human_checkpoints=hub.human_checkpoints,
+        allow_output_delivery=True,
+        emit_context=_make_emit_context(
+            store,
+            run_id=run_id,
+            rule_id=record["ruleId"],
+            rule_name=record["ruleName"],
+            schedule_id=record.get("scheduleId"),
+            trigger_source=record.get("triggerSource") or "manual",
+        ),
+        proxy_context=_make_proxy_context(store, execution.request),
     )
 
     execution.session_id = session_id
@@ -348,6 +659,8 @@ def create_desktop_router(
     queue: DesktopTaskQueue,
     browsers: DesktopBrowserPool,
     cloak_installer: CloakBrowserInstaller | None = None,
+    scheduler: DesktopScheduler | None = None,
+    node_manager: Any = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/desktop", tags=["desktop"])
     installer = cloak_installer if cloak_installer is not None else CloakBrowserInstaller()
@@ -399,6 +712,7 @@ def create_desktop_router(
         await asyncio.to_thread(store.refresh_browser_installations)
         runtimes = store.list_runtimes()
         task_page = _enrich_task_page(store.task_page())
+        schedule_data = store.list_schedules()
         active_rt = next((r for r in runtimes if r["isDefault"]), runtimes[0] if runtimes else None)
         return {
             "status": "ok",
@@ -409,7 +723,15 @@ def create_desktop_router(
             "taskTotal": task_page["total"],
             "taskMaxParallel": task_page["maxParallel"],
             "taskCaptureStepScreenshots": task_page["captureStepScreenshots"],
+            "schedulerSettings": store.scheduler_settings(),
+            "missedSchedules": store.list_missed_alerts(),
             "pendingCheckpoints": task_page["pendingCheckpoints"],
+            "schedules": schedule_data["schedules"],
+            "scheduleStats": schedule_data["stats"],
+            "storageStatus": store.storage_status(),
+            "outputTargets": store.list_output_targets(),
+            "proxies": store.list_proxies(),
+            "dataStats": store.query_emitted_records(limit=1)["stats"],
             "runtimes": runtimes,
             "activeRuntime": active_rt,
         }
@@ -491,16 +813,29 @@ def create_desktop_router(
 
     @router.put("/tasks/settings")
     async def update_task_settings(req: TaskSettingsRequest) -> dict[str, Any]:
-        if req.maxParallel is None and req.captureStepScreenshots is None:
+        scheduler_patch = (
+            req.schedulerSettings.model_dump(exclude_none=True)
+            if req.schedulerSettings is not None
+            else {}
+        )
+        if req.maxParallel is None and req.captureStepScreenshots is None and not scheduler_patch:
             raise HTTPException(status_code=422, detail="请至少提供一项需要更新的任务设置。")
         if req.maxParallel is not None:
             store.set_max_parallel_tasks(req.maxParallel)
             queue.kick()
         if req.captureStepScreenshots is not None:
             store.set_capture_step_screenshots(req.captureStepScreenshots)
+        if scheduler_patch:
+            try:
+                store.set_scheduler_settings(scheduler_patch)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if scheduler is not None:
+                scheduler.notify()
         return {
             "maxParallel": store.max_parallel_tasks(),
             "captureStepScreenshots": store.capture_step_screenshots(),
+            "schedulerSettings": store.scheduler_settings(),
         }
 
     @router.get("/tasks/{run_id}")
@@ -535,6 +870,7 @@ def create_desktop_router(
                 validate_output(value, field, field.name)
             provider = create_provider_from_profile(runtime, pool=browsers)
             provider.validate()
+            pm, pid, pname = _resolve_dispatch_proxy(store, req.proxyMode, req.proxyId)
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail="流程结构无效，请在编排器检查后再运行。") from exc
         except ValueError as exc:
@@ -544,7 +880,15 @@ def create_desktop_router(
         task_record = store.create_task_run(
             run_id=run_id, rule_id=rule["id"], rule_name=rule["name"],
             runtime_id=runtime["id"], runtime_name=runtime["name"], workflow_snapshot=workflow_snapshot,
-            queued_request={"inputs": req.inputs, "headless": req.headless},
+            queued_request={
+                "inputs": req.inputs,
+                "headless": req.headless,
+                "proxyMode": pm,
+                "proxyId": pid,
+            },
+            proxy_mode=pm,
+            proxy_id=pid,
+            proxy_name=pname,
         )
         queue.kick()
         return task_record
@@ -573,6 +917,230 @@ def create_desktop_router(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="找不到该任务执行记录。") from exc
         return {"deleted": run_id}
+
+    def _prepare_schedule_payload(req: ScheduleUpsertRequest) -> dict[str, Any]:
+        if req.workflow is not None:
+            wf = {**req.workflow, "id": req.ruleId}
+            rule = save_workflow(wf, None)
+        else:
+            try:
+                rule = store.get_rule(req.ruleId)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail="找不到关联的采集流程。") from exc
+
+        runtime_id = req.runtimeId or None
+        if runtime_id is not None:
+            try:
+                store.get_runtime(runtime_id)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail="所选浏览器运行环境不存在。") from exc
+
+        try:
+            pm, pid, _pname = _resolve_dispatch_proxy(store, req.proxyMode, req.proxyId)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        try:
+            workflow = GFlowWorkflow.model_validate(rule["workflow"])
+            for field in workflow.inputs:
+                value = req.inputs.get(field.name, field.default)
+                if field.required and isinstance(value, str) and not value.strip():
+                    value = None
+                validate_output(value, field, field.name)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail="流程结构无效，请在编排器检查后再配置计划。") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        try:
+            normalized_config = normalize_schedule_config(req.mode, req.config, timezone_name=req.timezone)
+            preview = compute_preview_runs(req.mode, normalized_config, timezone_name=req.timezone, count=5)
+            next_dt = (
+                compute_next_run(req.mode, normalized_config, timezone_name=req.timezone, apply_jitter=True)
+                if req.enabled
+                else None
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        if req.enabled and next_dt is None:
+            raise HTTPException(status_code=422, detail="计划任务的下一次触发时间已过，请调整时间范围后再启用。")
+
+        summary = preview["summary"]
+        name = (req.name or "").strip() or f"{rule['name']} · {summary}"
+        if len(name) > 120:
+            name = name[:117] + "..."
+        return {
+            "name": name,
+            "rule_id": rule["id"],
+            "enabled": req.enabled,
+            "status": "active" if req.enabled else "paused",
+            "mode": req.mode,
+            "config": normalized_config,
+            "summary": summary,
+            "timezone_name": req.timezone or "local",
+            "runtime_id": runtime_id,
+            "inputs": req.inputs,
+            "headless": req.headless,
+            "overlap_policy": req.overlapPolicy,
+            "misfire_policy": req.misfirePolicy,
+            "misfire_grace_sec": req.misfireGraceSec,
+            "next_run_at": _to_utc_iso(next_dt) if next_dt is not None else None,
+            "created_by": req.createdBy or "user",
+            "proxy_mode": pm,
+            "proxy_id": pid,
+            "previewRuns": preview["nextRuns"],
+        }
+
+    @router.post("/schedules/preview")
+    async def preview_schedule(req: SchedulePreviewRequest) -> dict[str, Any]:
+        try:
+            return compute_preview_runs(req.mode, req.config, timezone_name=req.timezone, count=req.count)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.get("/schedules")
+    async def list_schedules(
+        rule_id: str | None = None,
+        status: Literal["all", "active", "paused", "completed", "missed"] | None = None,
+        q: str = Query("", max_length=200),
+    ) -> dict[str, Any]:
+        data = store.list_schedules(rule_id=rule_id, status=status, query=q)
+        data["missedSchedules"] = store.list_missed_alerts()
+        return data
+
+    @router.get("/schedules/{schedule_id}")
+    async def get_schedule(schedule_id: str) -> dict[str, Any]:
+        try:
+            return store.get_schedule(schedule_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="找不到指定的计划任务。") from exc
+
+    @router.post("/schedules", status_code=201)
+    async def create_schedule(req: ScheduleUpsertRequest) -> dict[str, Any]:
+        prepared = _prepare_schedule_payload(req)
+        preview_runs = prepared.pop("previewRuns")
+        created = store.create_schedule(**prepared)
+        if scheduler is not None:
+            scheduler.notify()
+        return {**created, "previewRuns": preview_runs}
+
+    @router.put("/schedules/{schedule_id}")
+    async def update_schedule(schedule_id: str, req: ScheduleUpsertRequest) -> dict[str, Any]:
+        prepared = _prepare_schedule_payload(req)
+        preview_runs = prepared.pop("previewRuns")
+        prepared.pop("created_by", None)
+        try:
+            updated = store.update_schedule(schedule_id, **prepared)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="找不到指定的计划任务。") from exc
+        if scheduler is not None:
+            scheduler.notify()
+        return {**updated, "previewRuns": preview_runs}
+
+    @router.patch("/schedules/{schedule_id}/enabled")
+    async def set_schedule_enabled(schedule_id: str, req: ScheduleEnabledRequest) -> dict[str, Any]:
+        try:
+            current = store.get_schedule(schedule_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="找不到指定的计划任务。") from exc
+
+        if req.enabled:
+            try:
+                anchor = _parse_dt(current["createdAt"], _resolve_tz(current.get("timezone")))
+            except Exception:
+                anchor = None
+            try:
+                next_dt = compute_next_run(
+                    current["mode"],
+                    current["config"],
+                    timezone_name=current.get("timezone") or "local",
+                    anchor=anchor,
+                    apply_jitter=True,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if next_dt is None:
+                raise HTTPException(status_code=422, detail="该计划任务的触发时间已过期，请编辑时间配置后再启用。")
+            updated = store.set_schedule_enabled(
+                schedule_id,
+                True,
+                status="active",
+                next_run_at=_to_utc_iso(next_dt),
+            )
+        else:
+            updated = store.set_schedule_enabled(
+                schedule_id,
+                False,
+                status="paused",
+                next_run_at=None,
+            )
+
+        if scheduler is not None:
+            scheduler.notify()
+        return updated
+
+    @router.post("/schedules/{schedule_id}/run-now", status_code=202)
+    async def run_schedule_now(schedule_id: str) -> dict[str, Any]:
+        if scheduler is None or not queue.accepting:
+            raise HTTPException(status_code=503, detail="任务调度器暂时不可用，请稍后重试。")
+        try:
+            return await scheduler.trigger_now(schedule_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="找不到指定的计划任务。") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @router.post("/schedules/missed/run", status_code=202)
+    async def run_missed_schedules(req: MissedScheduleActionRequest) -> dict[str, Any]:
+        if scheduler is None or not queue.accepting:
+            raise HTTPException(status_code=503, detail="任务调度器暂时不可用，请稍后重试。")
+        alerts = store.list_missed_alerts()
+        if req.scheduleIds is not None:
+            target_set = set(req.scheduleIds)
+            targets = [item for item in alerts if item["scheduleId"] in target_set]
+        else:
+            targets = alerts
+
+        dispatched: list[dict[str, Any]] = []
+        errors: list[dict[str, str]] = []
+        for item in targets:
+            sid = item["scheduleId"]
+            try:
+                res = await scheduler.trigger_now(sid)
+                task = res["task"]
+                dispatched.append(
+                    {
+                        "scheduleId": sid,
+                        "scheduleName": item["scheduleName"],
+                        "runId": task["runId"],
+                    }
+                )
+            except (KeyError, ValueError, RuntimeError) as exc:
+                errors.append({"scheduleId": sid, "error": str(exc)})
+        return {
+            "dispatched": dispatched,
+            "errors": errors,
+            "missedSchedules": store.list_missed_alerts(),
+        }
+
+    @router.post("/schedules/missed/dismiss")
+    async def dismiss_missed_schedules(req: MissedScheduleActionRequest) -> dict[str, Any]:
+        dismissed = store.dismiss_missed_alerts(req.scheduleIds)
+        return {
+            "dismissed": dismissed,
+            "missedSchedules": store.list_missed_alerts(),
+        }
+
+    @router.delete("/schedules/{schedule_id}")
+    async def delete_schedule(schedule_id: str) -> dict[str, str]:
+        if not store.delete_schedule(schedule_id):
+            raise HTTPException(status_code=404, detail="找不到要删除的计划任务。")
+        if scheduler is not None:
+            scheduler.notify()
+        return {"deleted": schedule_id}
 
     @router.get("/runtimes")
     async def list_runtimes() -> dict[str, Any]:
@@ -650,6 +1218,584 @@ def create_desktop_router(
         shutdown()
         return {"shuttingDown": True}
 
+    # ── Storage Engine & Connector Profiles ──────────────────────────────────
+
+    @router.get("/storage")
+    async def get_storage_status() -> dict[str, Any]:
+        return store.storage_status()
+
+    @router.post("/storage/test")
+    async def test_storage_connection(req: StorageConfigRequest) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(
+                DatabaseAdapter.test_connection,
+                req.model_dump(exclude={"migrateData"}),
+                store.data_dir,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.put("/storage")
+    async def update_storage_engine(req: StorageConfigRequest) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(
+                store.reconfigure_storage,
+                req.model_dump(exclude={"migrateData"}),
+                migrate_data=req.migrateData,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/output-targets")
+    async def list_output_targets(kind: str | None = Query(default=None)) -> dict[str, Any]:
+        return {"targets": store.list_output_targets(kind=kind)}
+
+    @router.post("/output-targets", status_code=201)
+    async def create_output_target(req: OutputTargetSaveRequest) -> dict[str, Any]:
+        try:
+            target = store.create_output_target(
+                name=req.name,
+                kind=req.kind,
+                config=req.config,
+                is_default=req.isDefault,
+            )
+            return {"target": target}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.put("/output-targets/{target_id}")
+    async def update_output_target(target_id: str, req: OutputTargetUpdateRequest) -> dict[str, Any]:
+        try:
+            target = store.update_output_target(
+                target_id,
+                name=req.name,
+                config=req.config,
+                is_default=req.isDefault,
+            )
+            return {"target": target}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.delete("/output-targets/{target_id}")
+    async def delete_output_target(target_id: str) -> dict[str, Any]:
+        if not store.delete_output_target(target_id):
+            raise HTTPException(status_code=404, detail=f"未找到输出连接器 '{target_id}'。")
+        return {"deleted": True, "id": target_id}
+
+    @router.post("/output-targets/test")
+    async def test_output_target_profile(req: OutputTargetTestRequest) -> dict[str, Any]:
+        try:
+            existing_cfg: dict[str, Any] | None = None
+            if req.targetId:
+                saved = store.get_output_target(req.targetId, include_secrets=True)
+                if saved["kind"] != req.kind:
+                    raise ValueError("连接器类型与已保存配置不一致。")
+                existing_cfg = saved["config"]
+            cfg = store._normalize_output_target_config(req.kind, req.config, existing=existing_cfg)
+            return await test_output_target(req.kind, cfg)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # ── Data Center ──────────────────────────────────────────────────────────
+
+    @router.get("/data/records")
+    async def list_data_records(
+        query: str = Query(default=""),
+        ruleId: str | None = Query(default=None),
+        datasetName: str | None = Query(default=None),
+        runId: str | None = Query(default=None),
+        triggerSource: str | None = Query(default=None),
+        hasDeliveryError: bool | None = Query(default=None),
+        dateFrom: str | None = Query(default=None),
+        dateTo: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        return store.query_emitted_records(
+            query=query,
+            rule_id=ruleId,
+            dataset_name=datasetName,
+            run_id=runId,
+            trigger_source=triggerSource,
+            has_delivery_error=hasDeliveryError,
+            date_from=dateFrom,
+            date_to=dateTo,
+            limit=limit,
+            offset=offset,
+        )
+
+    @router.get("/data/records/{record_id}")
+    async def get_data_record(record_id: str) -> dict[str, Any]:
+        try:
+            return {"record": store.get_emitted_record(record_id)}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/data/records/export")
+    async def export_data_records(req: DataRecordsExportRequest) -> Response:
+        records = store.select_emitted_records(
+            record_ids=req.ids,
+            query=req.query,
+            rule_id=req.ruleId,
+            dataset_name=req.datasetName,
+            run_id=req.runId,
+            trigger_source=req.triggerSource,
+            has_delivery_error=req.hasDeliveryError,
+            date_from=req.dateFrom,
+            date_to=req.dateTo,
+        )
+        if not records:
+            raise HTTPException(status_code=400, detail="没有可导出的采集数据。")
+
+        ext = req.format
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        ds_part = re.sub(r"[^a-zA-Z0-9_-]+", "_", (req.datasetName or "geefox_data"))[:32].strip("_") or "geefox_data"
+        ascii_filename = f"{ds_part}_{stamp}.{ext}"
+        utf8_filename = f"{(req.datasetName or 'geefox_data')}_{stamp}.{ext}".replace("/", "_").replace("\\", "_")
+
+        if ext in ("json", "jsonl"):
+            export_items = [
+                {
+                    "id": r["id"],
+                    "ruleId": r["ruleId"],
+                    "ruleName": r["ruleName"],
+                    "datasetName": r["datasetName"],
+                    "runId": r["runId"],
+                    "triggerSource": r["triggerSource"],
+                    "emittedAt": r["emittedAt"],
+                    "payload": r["payload"],
+                }
+                for r in records
+            ]
+            if ext == "jsonl":
+                content = "\n".join(json.dumps(item, ensure_ascii=False, default=str) for item in export_items).encode("utf-8")
+                mime = "application/x-ndjson; charset=utf-8"
+            else:
+                content = json.dumps(export_items, ensure_ascii=False, indent=2, default=str).encode("utf-8")
+                mime = "application/json; charset=utf-8"
+        else:
+            def _cell_str(v: Any) -> str:
+                if v is None:
+                    return ""
+                if isinstance(v, (dict, list)):
+                    raw_s = json.dumps(v, ensure_ascii=False, default=str)
+                else:
+                    raw_s = str(v)
+                return _ILLEGAL_XLSX_RE.sub("", raw_s)
+
+            if ext == "csv":
+                payload_cols, meta_cols = _build_tabular_columns(records)
+                headers = [*payload_cols, *meta_cols]
+                buf = io.StringIO()
+                writer = csv.DictWriter(buf, fieldnames=headers)
+                writer.writeheader()
+                for r in records:
+                    p = r.get("payload")
+                    row_dict: dict[str, Any] = {}
+                    if isinstance(p, dict):
+                        for c in payload_cols:
+                            if c == "value" and c not in p:
+                                row_dict[c] = ""
+                            else:
+                                v = p.get(c)
+                                row_dict[c] = json.dumps(v, ensure_ascii=False, default=str) if isinstance(v, (dict, list)) else v
+                    else:
+                        row_dict["value"] = json.dumps(p, ensure_ascii=False, default=str) if isinstance(p, (dict, list)) else p
+                    if "_dataset" in meta_cols:
+                        row_dict["_dataset"] = r["datasetName"]
+                    if "_ruleName" in meta_cols:
+                        row_dict["_ruleName"] = r["ruleName"]
+                    if "_runId" in meta_cols:
+                        row_dict["_runId"] = r["runId"]
+                    if "_emittedAt" in meta_cols:
+                        row_dict["_emittedAt"] = r["emittedAt"]
+                    writer.writerow(row_dict)
+                content = buf.getvalue().encode("utf-8-sig")
+                mime = "text/csv; charset=utf-8"
+            else:
+                from openpyxl import Workbook
+
+                grouped: dict[str, list[dict[str, Any]]] = {}
+                for r in records:
+                    ds_key = str(r.get("datasetName") or "").strip() or "default"
+                    grouped.setdefault(ds_key, []).append(r)
+
+                wb = Workbook(write_only=True)
+                used_titles: set[str] = set()
+                for ds_name, group_rows in grouped.items():
+                    group_payload_cols, group_meta_cols = _build_tabular_columns(group_rows)
+                    group_headers = [*group_payload_cols, *group_meta_cols]
+                    ws = wb.create_sheet(title=_sanitize_excel_sheet_title(ds_name, used_titles))
+                    ws.append([_ILLEGAL_XLSX_RE.sub("", h) for h in group_headers])
+                    for r in group_rows:
+                        p = r.get("payload")
+                        vals: list[Any] = []
+                        for c in group_payload_cols:
+                            if isinstance(p, dict):
+                                v = p.get(c)
+                            elif c == "value":
+                                v = p
+                            else:
+                                v = None
+                            if v is None or isinstance(v, (int, float, bool)):
+                                vals.append(v)
+                            else:
+                                vals.append(_cell_str(v))
+                        for mc in group_meta_cols:
+                            if mc == "_dataset":
+                                vals.append(_cell_str(r["datasetName"]))
+                            elif mc == "_ruleName":
+                                vals.append(_cell_str(r["ruleName"]))
+                            elif mc == "_runId":
+                                vals.append(_cell_str(r["runId"]))
+                            elif mc == "_emittedAt":
+                                vals.append(_cell_str(r["emittedAt"]))
+                        ws.append(vals)
+                out_buf = io.BytesIO()
+                wb.save(out_buf)
+                content = out_buf.getvalue()
+                mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                sheet_count = len(grouped)
+
+        resp_headers = {
+            "Content-Disposition": f'attachment; filename="{ascii_filename}"; filename*=UTF-8\'\'{quote(utf8_filename)}',
+            "X-Export-Count": str(len(records)),
+        }
+        if ext == "xlsx":
+            resp_headers["X-Export-Sheets"] = str(sheet_count)
+
+        return Response(
+            content=content,
+            media_type=mime,
+            headers=resp_headers,
+        )
+
+    @router.post("/data/records/delete")
+    async def delete_data_records(req: DataRecordsDeleteRequest) -> dict[str, Any]:
+        max_snapshot = 50000
+        records = store.select_emitted_records(
+            record_ids=req.ids,
+            query=req.query,
+            rule_id=req.ruleId,
+            dataset_name=req.datasetName,
+            run_id=req.runId,
+            trigger_source=req.triggerSource,
+            has_delivery_error=req.hasDeliveryError,
+            date_from=req.dateFrom,
+            date_to=req.dateTo,
+            max_rows=max_snapshot,
+        )
+        if not records:
+            return {
+                "deleted": 0,
+                "cacheDeleted": 0,
+                "cacheAttempted": 0,
+                "cacheErrors": [],
+                "stats": store.query_emitted_records(limit=1)["stats"],
+            }
+
+        if req.ids is None and len(records) >= max_snapshot:
+            deleted = store.delete_emitted_records(
+                query=req.query,
+                rule_id=req.ruleId,
+                dataset_name=req.datasetName,
+                run_id=req.runId,
+                trigger_source=req.triggerSource,
+                has_delivery_error=req.hasDeliveryError,
+                date_from=req.dateFrom,
+                date_to=req.dateTo,
+            )
+        else:
+            deleted = store.delete_emitted_records(record_ids=[str(r["id"]) for r in records])
+
+        cache_res: dict[str, Any] = {"attempted": 0, "deleted": 0, "errors": []}
+        if req.deleteCache and node_manager is not None:
+            all_refs: list[dict[str, Any]] = []
+            rules_cache: dict[str, dict[str, Any] | None] = {}
+            for rec in records:
+                stored_refs = rec.get("cacheRefs") or []
+                if stored_refs:
+                    all_refs.extend(stored_refs)
+                    continue
+                rid = str(rec.get("ruleId") or "").strip()
+                if not rid:
+                    continue
+                if rid not in rules_cache:
+                    try:
+                        rules_cache[rid] = store.get_rule(rid)
+                    except KeyError:
+                        rules_cache[rid] = None
+                rule_rec = rules_cache[rid]
+                wf = (rule_rec or {}).get("workflow") if isinstance(rule_rec, dict) else None
+                if isinstance(wf, dict):
+                    all_refs.extend(derive_cache_refs_from_workflow(wf, rec.get("payload"), node_manager))
+            if all_refs:
+                cache_res = await delete_cache_refs(node_manager, all_refs)
+
+        return {
+            "deleted": deleted,
+            "cacheDeleted": int(cache_res.get("deleted") or 0),
+            "cacheAttempted": int(cache_res.get("attempted") or 0),
+            "cacheErrors": list(cache_res.get("errors") or []),
+            "stats": store.query_emitted_records(limit=1)["stats"],
+        }
+
+    @router.post("/data/records/redeliver")
+    async def redeliver_data_records(req: DataRecordsRedeliverRequest) -> dict[str, Any]:
+        try:
+            profile = store.get_output_target(req.targetId, include_secrets=True)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        records = store.select_emitted_records(
+            record_ids=req.ids,
+            query=req.query,
+            rule_id=req.ruleId,
+            dataset_name=req.datasetName,
+            run_id=req.runId,
+            trigger_source=req.triggerSource,
+            has_delivery_error=req.hasDeliveryError,
+            date_from=req.dateFrom,
+            date_to=req.dateTo,
+            max_rows=5000,
+        )
+        if not records:
+            raise HTTPException(status_code=400, detail="没有符合条件的待补推数据。")
+
+        groups: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = {}
+        for rec in records:
+            key = (
+                str(rec["ruleId"]),
+                str(rec["ruleName"]),
+                str(rec["datasetName"]),
+                str(rec["runId"]),
+                str(rec["nodeId"]),
+            )
+            groups.setdefault(key, []).append(rec)
+
+        succeeded = 0
+        failed = 0
+        summary_receipts: list[dict[str, Any]] = []
+        for (rule_id, rule_name, dataset_name, run_id, node_id), grp in groups.items():
+            ctx = _make_emit_context(
+                store,
+                run_id=run_id,
+                rule_id=rule_id,
+                rule_name=rule_name,
+                schedule_id=grp[0].get("scheduleId"),
+                trigger_source=grp[0].get("triggerSource") or "manual",
+            )
+            receipt = await deliver_to_profile(
+                profile,
+                [item["payload"] for item in grp],
+                context=ctx,
+                run_id=run_id,
+                dataset_name=dataset_name,
+                node_id=node_id,
+                overrides=req.overrides,
+                delivery_mode=req.deliveryMode,
+                wrap_envelope=req.wrapEnvelope,
+            )
+            summary_receipts.append(receipt)
+            is_ok = receipt.get("status") == "ok"
+            if is_ok:
+                succeeded += len(grp)
+            else:
+                failed += len(grp)
+            per_rec_receipt = {
+                **receipt,
+                "count": 1 if is_ok else 0,
+                "redelivery": True,
+            }
+            for item in grp:
+                store.append_record_delivery(item["id"], per_rec_receipt)
+
+        return {
+            "attempted": len(records),
+            "succeeded": succeeded,
+            "failed": failed,
+            "receipts": summary_receipts,
+        }
+
+    # ── Proxy Network Profiles ────────────────────────────────────────────────
+
+    @router.get("/proxies")
+    async def list_proxies(
+        enabledOnly: bool = False,
+        groupName: str | None = None,
+        q: str = Query("", max_length=200),
+    ) -> dict[str, Any]:
+        return {
+            "proxies": store.list_proxies(
+                enabled_only=enabledOnly,
+                group_name=groupName,
+                query=q,
+            )
+        }
+
+    @router.post("/proxies", status_code=201)
+    async def create_proxy(req: ProxySaveRequest) -> dict[str, Any]:
+        try:
+            proxy = store.create_proxy(
+                name=req.name,
+                protocol=req.protocol,
+                host=req.host,
+                port=req.port,
+                username=req.username,
+                password="" if req.clearPassword else (req.password or ""),
+                bypass=req.bypass,
+                group_name=req.groupName,
+                enabled=req.enabled,
+                is_default=req.isDefault,
+            )
+            return {"proxy": proxy, "proxies": store.list_proxies()}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/proxies/import", status_code=201)
+    async def import_proxies(req: ProxyImportRequest) -> dict[str, Any]:
+        try:
+            return store.bulk_create_proxies(
+                req.text,
+                default_protocol=req.defaultProtocol,
+                group_name=req.groupName,
+                enabled=req.enabled,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/proxies/test")
+    async def test_proxy_draft(req: ProxyTestRequest) -> dict[str, Any]:
+        try:
+            if req.rawLine and req.rawLine.strip():
+                spec = parse_proxy_url(req.rawLine.strip(), default_protocol=req.protocol)
+            else:
+                existing_pw = ""
+                if req.proxyId:
+                    try:
+                        saved = store.get_proxy(req.proxyId, include_secrets=True)
+                        existing_pw = str(saved.get("password") or "")
+                    except KeyError as exc:
+                        raise HTTPException(status_code=404, detail=f"找不到代理网络 '{req.proxyId}'。") from exc
+                pw = "" if req.clearPassword else (req.password if req.password not in (None, "") else existing_pw)
+                host = req.host.strip()
+                if not host or not (1 <= int(req.port) <= 65535):
+                    raise ValueError("请填写有效的代理主机和端口（1–65535）。")
+                spec = ProxySpec(
+                    protocol=normalize_proxy_protocol(req.protocol),
+                    host=host,
+                    port=int(req.port),
+                    username=req.username.strip(),
+                    password=pw,
+                )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        result = await test_proxy_egress(spec)
+        return {"result": result}
+
+    @router.post("/proxies/test-all")
+    async def test_all_proxies() -> dict[str, Any]:
+        saved_list = store.list_proxies(include_secrets=True)
+        sem = asyncio.Semaphore(5)
+
+        async def _probe(item: dict[str, Any]) -> None:
+            async with sem:
+                res = await test_proxy_egress(ProxySpec.from_dict(item))
+                store.save_proxy_test_result(item["id"], res)
+
+        await asyncio.gather(*(_probe(item) for item in saved_list), return_exceptions=True)
+        return {"proxies": store.list_proxies()}
+
+    @router.post("/proxies/batch/enabled")
+    async def batch_set_proxies_enabled(req: ProxyBatchEnabledRequest) -> dict[str, Any]:
+        updated = store.bulk_set_proxies_enabled(req.ids, req.enabled)
+        return {"updated": updated, "enabled": req.enabled, "proxies": store.list_proxies()}
+
+    @router.post("/proxies/batch/delete")
+    async def batch_delete_proxies(req: ProxyBatchIdsRequest) -> dict[str, Any]:
+        deleted = store.bulk_delete_proxies(req.ids)
+        return {"deleted": deleted, "proxies": store.list_proxies()}
+
+    @router.post("/proxies/batch/test")
+    async def batch_test_proxies(req: ProxyBatchIdsRequest) -> dict[str, Any]:
+        id_set = {str(pid).strip() for pid in req.ids if str(pid).strip()}
+        saved_list = [p for p in store.list_proxies(include_secrets=True) if p["id"] in id_set]
+        sem = asyncio.Semaphore(5)
+        ok_count = 0
+        failed_count = 0
+
+        async def _probe(item: dict[str, Any]) -> None:
+            nonlocal ok_count, failed_count
+            async with sem:
+                try:
+                    res = await test_proxy_egress(ProxySpec.from_dict(item))
+                except Exception as exc:
+                    res = {"ok": False, "error": str(exc)}
+                store.save_proxy_test_result(item["id"], res)
+                if res.get("ok"):
+                    ok_count += 1
+                else:
+                    failed_count += 1
+
+        await asyncio.gather(*(_probe(item) for item in saved_list), return_exceptions=True)
+        return {
+            "tested": len(saved_list),
+            "okCount": ok_count,
+            "failedCount": failed_count,
+            "proxies": store.list_proxies(),
+        }
+
+    @router.put("/proxies/{proxy_id}")
+    async def update_proxy(proxy_id: str, req: ProxyUpdateRequest) -> dict[str, Any]:
+        try:
+            proxy = store.update_proxy(
+                proxy_id,
+                name=req.name,
+                protocol=req.protocol,
+                host=req.host,
+                port=req.port,
+                username=req.username,
+                password=req.password,
+                clear_password=req.clearPassword,
+                bypass=req.bypass,
+                group_name=req.groupName,
+                enabled=req.enabled,
+                is_default=req.isDefault,
+            )
+            return {"proxy": proxy, "proxies": store.list_proxies()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"找不到代理网络 '{proxy_id}'。") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.delete("/proxies/{proxy_id}")
+    async def delete_proxy(proxy_id: str) -> dict[str, Any]:
+        if not store.delete_proxy(proxy_id):
+            raise HTTPException(status_code=404, detail=f"找不到代理网络 '{proxy_id}'。")
+        return {"deleted": True, "id": proxy_id, "proxies": store.list_proxies()}
+
+    @router.post("/proxies/{proxy_id}/default")
+    async def set_default_proxy(proxy_id: str) -> dict[str, Any]:
+        try:
+            proxies = store.set_default_proxy(proxy_id)
+            return {"proxies": proxies}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"找不到代理网络 '{proxy_id}'。") from exc
+
+    @router.post("/proxies/{proxy_id}/test")
+    async def test_saved_proxy(proxy_id: str) -> dict[str, Any]:
+        try:
+            saved = store.get_proxy(proxy_id, include_secrets=True)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"找不到代理网络 '{proxy_id}'。") from exc
+        result = await test_proxy_egress(ProxySpec.from_dict(saved))
+        updated = store.save_proxy_test_result(proxy_id, result)
+        return {"proxy": updated, "result": result}
+
     return router
 
 
@@ -676,12 +1822,22 @@ def create_desktop_app(
     core_app = create_actuator_app(
         artifact_dir=str(resolved_data / "artifacts"),
         default_capture_step_screenshots=store.capture_step_screenshots,
+        emit_context_factory=lambda wf, src: _make_emit_context(
+            store,
+            run_id=None,
+            rule_id=wf.id,
+            rule_name=wf.name,
+            schedule_id=None,
+            trigger_source=src,
+        ),
+        proxy_context_factory=lambda override=None: _make_proxy_context(store, override),
     )
     hub: SessionHub = core_app.state.hub
     bind_editor_runtime(hub, store, browsers)
     registry = core_app.state.registry
     node_manager = core_app.state.node_manager
     queue = DesktopTaskQueue(store, lambda execution: execute_desktop_task(execution, store, hub, registry, browsers, node_manager=node_manager))
+    scheduler = DesktopScheduler(store, queue, browsers)
     core_lifespan = core_app.router.lifespan_context
 
     @asynccontextmanager
@@ -691,16 +1847,26 @@ def create_desktop_app(
             store.recover_interrupted_tasks()
             async with core_lifespan(app):
                 queue.start()
+                scheduler.start()
                 try:
                     yield
                 finally:
                     cloak_installer.cancel()
+                    await scheduler.close()
                     await queue.close()
 
     core_app.router.lifespan_context = desktop_lifespan
-    desktop_router = create_desktop_router(store=store, queue=queue, browsers=browsers, cloak_installer=cloak_installer)
+    desktop_router = create_desktop_router(
+        store=store,
+        queue=queue,
+        browsers=browsers,
+        cloak_installer=cloak_installer,
+        scheduler=scheduler,
+        node_manager=node_manager,
+    )
     core_app.include_router(desktop_router)
     core_app.state.desktop_store = store
+    core_app.state.desktop_scheduler = scheduler
 
     # Discover the owned Agent's bound port; do not forward requests to an unrelated listener.
     @core_app.api_route("/api/agent/{subpath:path}", methods=["GET", "POST", "PUT", "DELETE"])

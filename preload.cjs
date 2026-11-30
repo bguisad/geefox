@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld("geefoxDesktop", {
   getBackendPort: () => ipcRenderer.sendSync("geefox:backend-port"),
   setCloseBehavior: (behavior) => ipcRenderer.send("geefox:close-behavior", behavior),
   setGpuAcceleration: (enabled) => ipcRenderer.send("geefox:gpu-acceleration", enabled),
+  setLaunchOnStartup: (enabled) => ipcRenderer.invoke("geefox:set-launch-on-startup", enabled),
   notifySplashPainted: () => ipcRenderer.send("geefox:splash-painted"),
   notifyShutdownPainted: () => ipcRenderer.send("geefox:shutdown-painted"),
   onShutdownProgress: (listener) => {

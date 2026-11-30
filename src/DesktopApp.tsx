@@ -1,6 +1,6 @@
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "@arco-design/web-react";
-import { ArrowLeft, ChevronsRight, ListChecks, LoaderCircle, MonitorCog, Moon, Play, Settings, ShieldAlert, Sun, Waypoints } from "lucide-react";
+import { ArrowLeft, CalendarClock, ChevronsRight, Database, Globe, ListChecks, LoaderCircle, MonitorCog, Moon, Play, Settings, ShieldAlert, Sun, Waypoints } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
 import { StudioTooltipLayer } from "@/components/ui/StudioTooltipLayer";
@@ -33,8 +33,34 @@ import { copyWorkflow, createWorkflow, parseWorkflow } from "@/engine/workflowDr
 import { readPreference, savePreference } from "@/engine/appearance";
 import { useAgentChatStore } from "@/store/useAgentChatStore";
 import { useWorkflowStore, type NodeExecStatus } from "@/store/useWorkflowStore";
-import type { FieldSchema, GFlowWorkflow } from "@/protocol/types";
+import type { FieldSchema, GFlowWorkflow, WorkflowOperation, WorkflowOperationResult } from "@/protocol/types";
 import type { InitialBootstrapPayload } from "./boot";
+import { ScheduleEditorModal } from "./ScheduleEditorModal";
+import { ScheduleManagerView } from "./ScheduleManagerView";
+import { DataCenterView } from "./DataCenterView";
+import { OutputTargetsModal } from "./OutputTargetsModal";
+import { ProxyManagerView } from "./ProxyManagerView";
+import {
+  PROXY_DISPATCH_MODE_OPTIONS,
+  type DesktopProxyProfile,
+  type ProxyDispatchMode,
+} from "./proxyTypes";
+import {
+  EMPTY_DATA_STATS,
+  type DataCenterStats,
+  type OutputTargetKind,
+  type OutputTargetProfile,
+  type StorageStatus,
+} from "./dataCenterTypes";
+import {
+  DEFAULT_SCHEDULER_SETTINGS,
+  EMPTY_SCHEDULE_STATS,
+  type DesktopScheduleRecord,
+  type DesktopScheduleStats,
+  type DesktopSchedulerSettings,
+  type MissedScheduleAlert,
+  type ScheduleDraftInput,
+} from "./scheduleTypes";
 
 // Load secondary workbench pages only when opened.
 const CoreStudioHost = lazy(() => import("./CoreStudioHost"));
@@ -44,7 +70,10 @@ type DesktopNavTab = DesktopPage | "studio-edit" | "studio-readonly";
 const DESKTOP_NAV_ITEMS = [
   { id: "rules", label: "流程管理", Icon: Waypoints },
   { id: "tasks", label: "任务中心", Icon: ListChecks },
+  { id: "schedules", label: "计划任务", Icon: CalendarClock },
+  { id: "data", label: "数据中心", Icon: Database },
   { id: "runtime", label: "运行环境", Icon: MonitorCog },
+  { id: "proxies", label: "代理网络", Icon: Globe },
   { id: "settings", label: "设置", Icon: Settings },
 ] as const;
 const TASK_PAGE_SIZE = 30;
@@ -159,12 +188,16 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   const agentOnline = useWorkflowStore((s) => s.agentOnline);
   const activeWorkflowId = useWorkflowStore((s) => s.workflow.id);
   const currentWorkflow = useWorkflowStore((s) => s.workflow);
+  const activeAgentWorkflowIds = useWorkflowStore((s) => s.activeAgentWorkflowIds);
+  const liveAgentWorkflows = useAgentChatStore((s) => s.liveWorkflowsById);
   const [migrationNotice] = useState(readDataMigrationNotice);
   const [generalSettings, setGeneralSettings] = useState(readDesktopGeneralSettings);
   const [navTab, setNavTab] = useState<DesktopNavTab>(() => {
     if (migrationNotice) return "settings";
     return generalSettings.startupPage === "last" ? readLastDesktopPage() : generalSettings.startupPage;
   });
+  const navTabRef = useRef(navTab);
+  navTabRef.current = navTab;
   const [menuExpanded, setMenuExpanded] = useState(() =>
     generalSettings.rememberMenu && readPreference("desktop.menu-expanded") === "true");
   const menuToggle = useRef<HTMLButtonElement>(null);
@@ -194,6 +227,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   const [rules, setRules] = useState<DesktopRuleRecord[]>(
     () => (initialBootstrap?.rules as DesktopRuleRecord[] | undefined) ?? [],
   );
+  const rulesRef = useRef(rules);
+  rulesRef.current = rules;
   const [taskResult, setTaskResult] = useState<DesktopTaskPage>(() => ({
     tasks: initialBootstrap?.tasks ?? [], stats: initialBootstrap?.taskStats ?? EMPTY_TASK_STATS,
     total: initialBootstrap?.taskTotal ?? 0, page: 1, pageSize: TASK_PAGE_SIZE,
@@ -201,7 +236,37 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     captureStepScreenshots: initialBootstrap?.taskCaptureStepScreenshots ?? true,
     pendingCheckpoints: initialBootstrap?.pendingCheckpoints ?? [],
   }));
-  const [settingsTabRequest, setSettingsTabRequest] = useState<{ tab: "general" | "task" | "agent"; seq: number } | null>(null);
+  const [settingsTabRequest, setSettingsTabRequest] = useState<{ tab: "general" | "editor" | "task" | "storage" | "agent"; seq: number } | null>(null);
+  const [storageStatus, setStorageStatus] = useState<StorageStatus | null>(
+    () => initialBootstrap?.storageStatus ?? null,
+  );
+  const [outputTargets, setOutputTargets] = useState<OutputTargetProfile[]>(
+    () => initialBootstrap?.outputTargets ?? [],
+  );
+  const [proxies, setProxies] = useState<DesktopProxyProfile[]>(
+    () => initialBootstrap?.proxies ?? [],
+  );
+  const [dataStats, setDataStats] = useState<DataCenterStats>(
+    () => initialBootstrap?.dataStats ?? EMPTY_DATA_STATS,
+  );
+  const [outputTargetsModal, setOutputTargetsModal] = useState<{ open: boolean; kind?: OutputTargetKind }>({
+    open: false,
+  });
+  useEffect(() => {
+    const onOpenTargets = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ kind?: OutputTargetKind }>).detail;
+      setOutputTargetsModal({ open: true, kind: detail?.kind });
+    };
+    const onOpenProxies = () => {
+      setNavTab("proxies");
+    };
+    window.addEventListener("geefox:open-output-targets", onOpenTargets);
+    window.addEventListener("geefox:open-proxies", onOpenProxies);
+    return () => {
+      window.removeEventListener("geefox:open-output-targets", onOpenTargets);
+      window.removeEventListener("geefox:open-proxies", onOpenProxies);
+    };
+  }, []);
   const [taskPage, setTaskPage] = useState(1);
   const [taskQuery, setTaskQuery] = useState("");
   const [taskStatus, setTaskStatus] = useState<DesktopTaskStatusFilter>("all");
@@ -214,6 +279,28 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   const taskLimitEpoch = useRef(0);
   const [pendingRuleDelete, setPendingRuleDelete] = useState<DesktopRuleRecord | null>(null);
   const [deletingRule, setDeletingRule] = useState(false);
+  const [schedules, setSchedules] = useState<DesktopScheduleRecord[]>(
+    () => initialBootstrap?.schedules ?? [],
+  );
+  const [scheduleStats, setScheduleStats] = useState<DesktopScheduleStats>(
+    () => initialBootstrap?.scheduleStats ?? EMPTY_SCHEDULE_STATS,
+  );
+  const [schedulerSettings, setSchedulerSettings] = useState<DesktopSchedulerSettings>(
+    () => initialBootstrap?.schedulerSettings ?? DEFAULT_SCHEDULER_SETTINGS,
+  );
+  const [missedSchedules, setMissedSchedules] = useState<MissedScheduleAlert[]>(
+    () => initialBootstrap?.missedSchedules ?? [],
+  );
+  const [missedActionBusy, setMissedActionBusy] = useState(false);
+  const [scheduleLoading, setScheduleLoading] = useState(false);
+  const [pendingScheduleActionId, setPendingScheduleActionId] = useState<string | null>(null);
+  const [pendingScheduleDelete, setPendingScheduleDelete] = useState<DesktopScheduleRecord | null>(null);
+  const [deletingSchedule, setDeletingSchedule] = useState(false);
+  const [scheduleModal, setScheduleModal] = useState<{
+    editing?: DesktopScheduleRecord | null;
+    ruleId?: string | null;
+    initialDraft?: ScheduleDraftInput | null;
+  } | null>(null);
   const replayRequest = useRef(0);
   const ruleWriteEpoch = useRef(0);
   useLayoutEffect(() => {
@@ -232,6 +319,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   const [taskRule, setTaskRule] = useState<DesktopRuleRecord | null>(null);
   const [taskPickerOpen, setTaskPickerOpen] = useState(false);
   const [taskRuntimeId, setTaskRuntimeId] = useState("");
+  const [taskProxyMode, setTaskProxyMode] = useState<ProxyDispatchMode>("inherit");
+  const [taskProxyId, setTaskProxyId] = useState("");
   const [taskInputs, setTaskInputs] = useState<Record<string, string>>({});
   const [submittingTask, setSubmittingTask] = useState(false);
   const taskSubmission = useRef(false);
@@ -327,6 +416,16 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
           : current.captureStepScreenshots,
       }));
       if (typeof data.dataDir === "string") setDataDir(data.dataDir);
+      if (Array.isArray(data.schedules)) setSchedules(data.schedules);
+      if (data.scheduleStats) setScheduleStats(data.scheduleStats);
+      if (limitEpoch === taskLimitEpoch.current && data.schedulerSettings) {
+        setSchedulerSettings(data.schedulerSettings);
+      }
+      if (Array.isArray(data.missedSchedules)) setMissedSchedules(data.missedSchedules);
+      if (data.storageStatus) setStorageStatus(data.storageStatus);
+      if (Array.isArray(data.outputTargets)) setOutputTargets(data.outputTargets);
+      if (Array.isArray(data.proxies)) setProxies(data.proxies);
+      if (data.dataStats) setDataStats(data.dataStats);
       setRuntimes(data.runtimes ?? []);
       setActiveRuntime(data.activeRuntime ?? data.runtimes?.[0] ?? null);
       if (!fromCache) {
@@ -452,8 +551,9 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   const openRuleInEditor = (rule: DesktopRuleRecord) => {
     const state = useWorkflowStore.getState();
     const fromTaskView = navTab === "studio-readonly" || state.sessionId.startsWith("task_");
+    const latestWorkflow = useAgentChatStore.getState().liveWorkflowsById[rule.id] ?? rule.workflow;
     if (state.workflow.id !== rule.id || fromTaskView) {
-      state.loadWorkflow(rule.workflow, false);
+      state.loadWorkflow(latestWorkflow, false);
     }
     setNavTab("studio-edit");
   };
@@ -492,29 +592,45 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   }, []);
 
   useEffect(() => {
-    if (navTab === "studio-edit") return;
-    let pending: GFlowWorkflow | null = null;
-    let timer = 0;
-    const flush = () => {
-      if (pending) {
-        const wf = pending;
-        pending = null;
+    const pendingMap = new Map<string, { wf: GFlowWorkflow; timer: number }>();
+    const flushOne = (workflowId: string) => {
+      const entry = pendingMap.get(workflowId);
+      if (!entry) return;
+      window.clearTimeout(entry.timer);
+      pendingMap.delete(workflowId);
+      void writeRule(entry.wf);
+    };
+    const onAgentWorkflowUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ workflow?: GFlowWorkflow; immediate?: boolean }>).detail;
+      const wf = detail?.workflow;
+      if (!wf?.id) return;
+      ruleWriteEpoch.current += 1;
+      setRules((current) => {
+        if (!current.some((r) => r.id === wf.id)) return current;
+        return current.map((r) =>
+          r.id === wf.id
+            ? { ...r, name: wf.name, description: wf.description ?? r.description, nodeCount: wf.nodes.length, workflow: wf }
+            : r,
+        );
+      });
+      const prev = pendingMap.get(wf.id);
+      if (prev) window.clearTimeout(prev.timer);
+      if (detail?.immediate) {
+        pendingMap.delete(wf.id);
         void writeRule(wf);
+        return;
+      }
+      const timer = window.setTimeout(() => flushOne(wf.id), 350);
+      pendingMap.set(wf.id, { wf, timer });
+    };
+    window.addEventListener("geefox:agent-workflow-updated", onAgentWorkflowUpdated);
+    return () => {
+      window.removeEventListener("geefox:agent-workflow-updated", onAgentWorkflowUpdated);
+      for (const workflowId of Array.from(pendingMap.keys())) {
+        flushOne(workflowId);
       }
     };
-    const unsubscribe = useWorkflowStore.subscribe((current, previous) => {
-      if (current.workflow === previous.workflow) return;
-      if (current.agentWorkflowId !== current.workflow.id) return;
-      pending = current.workflow;
-      window.clearTimeout(timer);
-      timer = window.setTimeout(flush, 350);
-    });
-    return () => {
-      unsubscribe();
-      window.clearTimeout(timer);
-      flush();
-    };
-  }, [navTab, writeRule]);
+  }, [writeRule]);
 
   const handleImportRule = async (file: File) => {
     try {
@@ -544,6 +660,90 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       : { state: "error", title: "流程复制失败，请重试。" });
   };
 
+  const fetchSchedules = useCallback(async () => {
+    setScheduleLoading(true);
+    try {
+      const resp = await fetch("/api/actuator/desktop/schedules", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (Array.isArray(data.schedules)) setSchedules(data.schedules);
+      if (data.stats) setScheduleStats(data.stats);
+      if (Array.isArray(data.missedSchedules)) setMissedSchedules(data.missedSchedules);
+    } catch {
+      // Keep existing schedules on transient failure.
+    } finally {
+      setScheduleLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!bootstrapLive) return;
+    if (navTab !== "schedules" && scheduleStats.active === 0) return;
+    if (navTab === "schedules") void fetchSchedules();
+    const timer = window.setInterval(() => {
+      void fetchSchedules();
+      if (navTab === "rules") void fetchBootstrap();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [bootstrapLive, navTab, scheduleStats.active, fetchSchedules, fetchBootstrap]);
+
+  useEffect(() => {
+    const onSchedulesChanged = () => {
+      void fetchSchedules();
+      void fetchBootstrap();
+    };
+    const onNavigate = (event: Event) => {
+      const detail = (event as CustomEvent<{ page?: DesktopPage }>).detail;
+      if (detail?.page) setNavTab(detail.page);
+    };
+    const onOpenScheduleModal = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        scheduleId?: string;
+        ruleId?: string;
+        initialDraft?: ScheduleDraftInput;
+      }>).detail ?? {};
+      void (async () => {
+        const wfState = useWorkflowStore.getState();
+        if (detail.ruleId && wfState.workflow.id === detail.ruleId) {
+          await writeRule(wfState.workflow);
+        }
+        if (detail.scheduleId) {
+          let target = schedules.find((s) => s.id === detail.scheduleId) ?? null;
+          if (!target) {
+            try {
+              const resp = await fetch(`/api/actuator/desktop/schedules/${encodeURIComponent(detail.scheduleId)}`, {
+                cache: "no-store",
+              });
+              if (resp.ok) target = await resp.json();
+            } catch {
+              // ignore
+            }
+          }
+          if (target) {
+            setScheduleModal({ editing: target, ruleId: target.ruleId });
+            return;
+          }
+        }
+        setScheduleModal({
+          editing: null,
+          ruleId: detail.ruleId ?? wfState.workflow.id ?? null,
+          initialDraft: detail.initialDraft ?? null,
+        });
+      })();
+    };
+    window.addEventListener("geefox:schedules-changed", onSchedulesChanged);
+    window.addEventListener("geefox:navigate", onNavigate);
+    window.addEventListener("geefox:open-schedule-modal", onOpenScheduleModal);
+    return () => {
+      window.removeEventListener("geefox:schedules-changed", onSchedulesChanged);
+      window.removeEventListener("geefox:navigate", onNavigate);
+      window.removeEventListener("geefox:open-schedule-modal", onOpenScheduleModal);
+    };
+  }, [fetchSchedules, fetchBootstrap, schedules, writeRule]);
+
   const handleDeleteRule = useCallback((rule: DesktopRuleRecord) => {
     const pending = ruleWrites.current.then(async () => {
       try {
@@ -553,6 +753,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         void useAgentChatStore.getState().deleteWorkflowHistory(rule.id);
         useWorkflowStore.getState().clearWorkflowRunState(rule.id);
         setRules((current) => current.filter(({ id }) => id !== rule.id));
+        void fetchSchedules();
         setOperationNotice({ state: "success", title: `已删除「${rule.name}」。` });
         return true;
       } catch (error) {
@@ -562,36 +763,247 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     });
     ruleWrites.current = pending;
     return pending;
-  }, []);
+  }, [fetchSchedules]);
 
-  useEffect(() => {
-    if (navTab === "studio-edit") return;
-    let pending: GFlowWorkflow | null = null;
-    let timer = 0;
-    const flush = () => {
-      if (pending) {
-        const wf = pending;
-        pending = null;
-        void writeRule(wf);
+  const handleOpenScheduleForRule = useCallback((rule: DesktopRuleRecord) => {
+    const linked = schedules.filter((s) => s.ruleId === rule.id);
+    if (linked.length === 1) {
+      setScheduleModal({ editing: linked[0], ruleId: rule.id });
+    } else if (linked.length > 1) {
+      setNavTab("schedules");
+    } else {
+      setScheduleModal({ editing: null, ruleId: rule.id });
+    }
+  }, [schedules]);
+
+  const handleOpenScheduleForStudioWorkflow = useCallback((workflow: GFlowWorkflow) => {
+    void (async () => {
+      const ok = await writeRule(workflow);
+      if (!ok) {
+        setOperationNotice({ state: "error", title: "保存当前流程失败，无法打开计划任务配置。" });
+        return;
       }
-    };
-    const unsubscribe = useWorkflowStore.subscribe((current, previous) => {
-      if (current.workflow === previous.workflow) return;
-      if (current.agentWorkflowId !== current.workflow.id) return;
-      pending = current.workflow;
-      window.clearTimeout(timer);
-      timer = window.setTimeout(flush, 350);
-    });
-    return () => {
-      unsubscribe();
-      window.clearTimeout(timer);
-      flush();
-    };
-  }, [navTab, writeRule]);
+      const linked = schedules.filter((s) => s.ruleId === workflow.id);
+      if (linked.length === 1) {
+        setScheduleModal({ editing: linked[0], ruleId: workflow.id });
+      } else {
+        setScheduleModal({ editing: null, ruleId: workflow.id });
+      }
+    })();
+  }, [schedules, writeRule]);
+
+  const handleToggleSchedule = async (schedule: DesktopScheduleRecord, enabled: boolean) => {
+    if (pendingScheduleActionId) return;
+    setPendingScheduleActionId(schedule.id);
+    try {
+      const resp = await fetch(`/api/actuator/desktop/schedules/${encodeURIComponent(schedule.id)}/enabled`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      await requireSuccess(resp, enabled ? "启用计划任务失败" : "暂停计划任务失败");
+      await Promise.all([fetchSchedules(), fetchBootstrap()]);
+      setOperationNotice({ state: "success", title: enabled ? `已启用「${schedule.name}」。` : `已暂停「${schedule.name}」。` });
+    } catch (error) {
+      setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "更新计划状态失败" });
+    } finally {
+      setPendingScheduleActionId(null);
+    }
+  };
+
+  const handleRunScheduleNow = async (schedule: DesktopScheduleRecord) => {
+    if (pendingScheduleActionId) return;
+    setPendingScheduleActionId(schedule.id);
+    try {
+      const resp = await fetch(`/api/actuator/desktop/schedules/${encodeURIComponent(schedule.id)}/run-now`, {
+        method: "POST",
+      });
+      await requireSuccess(resp, "立即触发失败");
+      reloadTasks((revision) => revision + 1);
+      await Promise.all([fetchSchedules(), fetchBootstrap()]);
+      setOperationNotice({ state: "success", title: `已立即下发「${schedule.name}」，可在任务中心查看进度。` });
+    } catch (error) {
+      setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "立即触发失败" });
+    } finally {
+      setPendingScheduleActionId(null);
+    }
+  };
+
+  const handleDeleteSchedule = async (schedule: DesktopScheduleRecord) => {
+    if (deletingSchedule) return;
+    setDeletingSchedule(true);
+    try {
+      const resp = await fetch(`/api/actuator/desktop/schedules/${encodeURIComponent(schedule.id)}`, {
+        method: "DELETE",
+      });
+      await requireSuccess(resp, "删除计划任务失败");
+      setPendingScheduleDelete(null);
+      setSchedules((current) => current.filter((item) => item.id !== schedule.id));
+      setMissedSchedules((current) => current.filter((item) => item.scheduleId !== schedule.id));
+      await Promise.all([fetchSchedules(), fetchBootstrap()]);
+      setOperationNotice({ state: "success", title: `已删除计划「${schedule.name}」。` });
+    } catch (error) {
+      setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "删除计划任务失败" });
+    } finally {
+      setDeletingSchedule(false);
+    }
+  };
+
+  const handleRunMissedSchedules = async (scheduleIds?: string[]) => {
+    if (missedActionBusy) return;
+    setMissedActionBusy(true);
+    try {
+      const resp = await fetch("/api/actuator/desktop/schedules/missed/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(scheduleIds ? { scheduleIds } : {}),
+      });
+      await requireSuccess(resp, "补跑计划任务失败");
+      const data = await resp.json();
+      if (Array.isArray(data.missedSchedules)) setMissedSchedules(data.missedSchedules);
+      reloadTasks((revision) => revision + 1);
+      await Promise.all([fetchSchedules(), fetchBootstrap()]);
+      const count = Array.isArray(data.dispatched) ? data.dispatched.length : 0;
+      const errCount = Array.isArray(data.errors) ? data.errors.length : 0;
+      if (errCount > 0 && count === 0) {
+        setOperationNotice({
+          state: "error",
+          title: "补跑计划任务失败",
+          detail: data.errors[0]?.error,
+        });
+      } else {
+        setOperationNotice({
+          state: "success",
+          title: errCount > 0 ? `已补跑 ${count} 个计划（${errCount} 个失败）` : `已入队补跑 ${count} 个错过计划`,
+        });
+      }
+    } catch (error) {
+      setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "补跑计划任务失败" });
+    } finally {
+      setMissedActionBusy(false);
+    }
+  };
+
+  const handleDismissMissedSchedules = async (scheduleIds?: string[]) => {
+    if (missedActionBusy) return;
+    setMissedActionBusy(true);
+    try {
+      const resp = await fetch("/api/actuator/desktop/schedules/missed/dismiss", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(scheduleIds ? { scheduleIds } : {}),
+      });
+      await requireSuccess(resp, "忽略错过提醒失败");
+      const data = await resp.json();
+      if (Array.isArray(data.missedSchedules)) setMissedSchedules(data.missedSchedules);
+    } catch (error) {
+      setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "忽略错过提醒失败" });
+    } finally {
+      setMissedActionBusy(false);
+    }
+  };
+
+  const runDesktopWorkflowOperation = useCallback(
+    async (operation: WorkflowOperation, originWorkflowId: string): Promise<WorkflowOperationResult> => {
+      const state = useWorkflowStore.getState();
+      if (state.manualRunWorkflowId === originWorkflowId || (state.isRunning && state.workflow.id === originWorkflowId)) {
+        return { ok: false, error: "请等待当前流程运行结束。" };
+      }
+      const liveMap = useAgentChatStore.getState().liveWorkflowsById;
+      const resolveLatest = (rule: DesktopRuleRecord): GFlowWorkflow => {
+        if (liveMap[rule.id]) return liveMap[rule.id];
+        if (state.workflow.id === rule.id) return state.workflow;
+        return rule.workflow;
+      };
+      const summaryOf = (wf: GFlowWorkflow) => ({ id: wf.id, name: wf.name, nodeCount: wf.nodes.length });
+      const currentActive = state.workflow;
+      const currentRules = rulesRef.current;
+
+      if (operation.action === "list") {
+        return {
+          ok: true,
+          activeWorkflowId: originWorkflowId,
+          workflows: currentRules.map((rule) => summaryOf(resolveLatest(rule))),
+        };
+      }
+      if (operation.action === "create") {
+        const workflow = createWorkflow(operation.name?.trim() || undefined, true);
+        if (!await writeRule(workflow)) {
+          return { ok: false, error: "新流程保存失败，请重试。" };
+        }
+        const latestState = useWorkflowStore.getState();
+        if (navTabRef.current === "studio-edit" && latestState.workflow.id === originWorkflowId) {
+          latestState.loadWorkflow(workflow, false);
+          latestState.setCenterView("flow");
+        }
+        return { ok: true, activeWorkflowId: workflow.id, target: summaryOf(workflow), workflow };
+      }
+
+      const rule = currentRules.find(({ id }) => id === operation.workflowId);
+      if (!rule) return { ok: false, error: "没有找到指定流程，请重新查看流程列表。" };
+      const target = resolveLatest(rule);
+
+      if (operation.action === "open") {
+        if ((state.activeAgentWorkflowIds[target.id] && target.id !== originWorkflowId) || target.id === state.manualRunWorkflowId) {
+          return { ok: false, error: "目标流程当前正在编排或运行中，请稍后再试。" };
+        }
+        const latestState = useWorkflowStore.getState();
+        if (navTabRef.current === "studio-edit" && latestState.workflow.id === originWorkflowId) {
+          if (latestState.workflow.id !== target.id) {
+            latestState.loadWorkflow(target, false);
+          }
+          latestState.setCenterView("flow");
+        }
+        return { ok: true, activeWorkflowId: target.id, target: summaryOf(target), workflow: target };
+      }
+
+      if (operation.action === "rename") {
+        const name = operation.name.trim();
+        if (!name) return { ok: false, error: "请填写新的流程名称。" };
+        const renamed = { ...target, name };
+        if (!await writeRule(renamed)) return { ok: false, error: "流程重命名失败，请重试。" };
+        const latestState = useWorkflowStore.getState();
+        if (renamed.id === latestState.workflow.id) {
+          latestState.updateWorkflowMeta({ name });
+        }
+        if (liveMap[renamed.id]) {
+          useAgentChatStore.setState((s) => ({
+            liveWorkflowsById: { ...s.liveWorkflowsById, [renamed.id]: renamed },
+          }));
+        }
+        return { ok: true, activeWorkflowId: currentActive.id, target: summaryOf(renamed) };
+      }
+
+      if (rule.id === state.manualRunWorkflowId || (state.activeAgentWorkflowIds[rule.id] && rule.id !== originWorkflowId)) {
+        return { ok: false, error: "请等待目标流程编排或运行结束。" };
+      }
+      const deletingActive = rule.id === useWorkflowStore.getState().workflow.id && navTabRef.current === "studio-edit";
+      if (!await handleDeleteRule(rule)) {
+        return { ok: false, error: "流程删除失败，请重试。" };
+      }
+      if (deletingActive) {
+        const latestState = useWorkflowStore.getState();
+        const nextRule = rulesRef.current.find((entry) => entry.id !== rule.id);
+        if (nextRule) {
+          const nextWf = useAgentChatStore.getState().liveWorkflowsById[nextRule.id] ?? nextRule.workflow;
+          latestState.loadWorkflow(nextWf, false);
+          latestState.setCenterView("flow");
+        } else {
+          latestState.clearCanvas();
+          latestState.setCenterView("flow");
+        }
+      }
+      const replacement = useWorkflowStore.getState().workflow;
+      return { ok: true, activeWorkflowId: replacement.id, target: summaryOf(target), workflow: replacement };
+    },
+    [writeRule, handleDeleteRule],
+  );
 
   const chooseTaskRuntime = (rule: DesktopRuleRecord) => {
     setTaskPickerOpen(false);
     setTaskRuntimeId("");
+    setTaskProxyMode("inherit");
+    setTaskProxyId("");
     setTaskInputs(Object.fromEntries((rule.workflow.inputs ?? []).map((field) => [field.name,
       field.default == null ? "" : ["object", "array", "any"].includes(field.type)
         ? JSON.stringify(field.default) : String(field.default),
@@ -605,10 +1017,19 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     setSubmittingTask(true);
     try {
       const inputs = parseTaskInputs(taskRule.workflow.inputs ?? [], taskInputs);
+      if (taskProxyMode === "profile" && !taskProxyId) {
+        throw new Error("请选择要使用的代理网络配置。");
+      }
       const response = await fetch("/api/actuator/desktop/tasks/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ruleId: taskRule.id, runtimeId: taskRuntimeId || undefined, inputs }),
+        body: JSON.stringify({
+          ruleId: taskRule.id,
+          runtimeId: taskRuntimeId || undefined,
+          inputs,
+          proxyMode: taskProxyMode,
+          proxyId: taskProxyMode === "profile" ? taskProxyId : undefined,
+        }),
       });
       await requireSuccess(response, "任务发起失败");
       setTaskRule(null);
@@ -745,7 +1166,11 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     }
   };
 
-  const handleSaveTaskSettings = async (settings: { maxParallel?: number; captureStepScreenshots?: boolean }) => {
+  const handleSaveTaskSettings = async (settings: {
+    maxParallel?: number;
+    captureStepScreenshots?: boolean;
+    schedulerSettings?: Partial<DesktopSchedulerSettings>;
+  }) => {
     const response = await fetch("/api/actuator/desktop/tasks/settings", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -761,10 +1186,13 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         ? saved.captureStepScreenshots
         : current.captureStepScreenshots,
     }));
+    if (saved.schedulerSettings) {
+      setSchedulerSettings(saved.schedulerSettings);
+    }
     reloadTasks((revision) => revision + 1);
   };
 
-  const openSettingsPage = (tab: "general" | "task" | "agent" = "general") => {
+  const openSettingsPage = (tab: "general" | "editor" | "task" | "storage" | "agent" = "general") => {
     setSettingsTabRequest((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }));
     setNavTab("settings");
   };
@@ -828,10 +1256,29 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     : activeRuntime.installation?.installed ? "浏览器已安装" : "未检测到浏览器";
   const runtimeReady = runtimeAvailability === "已连接" || runtimeAvailability === "浏览器已安装";
 
+  const displayRules = useMemo(
+    () =>
+      rules.map((rule) => {
+        const live = liveAgentWorkflows[rule.id];
+        if (!live) return rule;
+        return {
+          ...rule,
+          name: live.name,
+          description: live.description ?? rule.description,
+          nodeCount: live.nodes.length,
+          workflow: live,
+        };
+      }),
+    [rules, liveAgentWorkflows],
+  );
+
   const pageSubtitle = {
     rules: "流程管理",
     tasks: "任务中心",
+    schedules: "计划任务",
+    data: "数据中心",
     runtime: "运行环境",
+    proxies: "代理网络",
     settings: "设置",
     "studio-edit": "流程编排",
     "studio-readonly": "任务执行详情",
@@ -899,16 +1346,19 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             onBack={() => {
               setNavTab(navTab === "studio-readonly" ? "tasks" : "rules");
             }}
-            rules={rules}
+            rules={displayRules}
             onSaveRule={writeRule}
             onDeleteRule={handleDeleteRule}
+            onWorkflowOperation={runDesktopWorkflowOperation}
             onNotice={setOperationNotice}
             onRunFeedback={setRunFeedback}
             onTaskAction={navTab === "studio-readonly" ? (task, action) => void handleTaskAction(task, action) : undefined}
             pendingTaskAction={pendingTaskAction}
             taskMeta={navTab === "studio-readonly" ? activeTaskDetail : null}
             stepScreenshotsEnabled={taskResult.captureStepScreenshots ?? true}
+            autoSaveWorkflow={generalSettings.autoSaveWorkflow}
             onOpenScreenshotSettings={() => openSettingsPage("task")}
+            onOpenScheduleForWorkflow={navTab === "studio-edit" ? handleOpenScheduleForStudioWorkflow : undefined}
             onOpenRuleEdit={
               navTab === "studio-readonly" && activeTaskDetail
                 ? () => {
@@ -973,11 +1423,18 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             <div id="desktop-nav-destinations" className="desktop-island-items">
               {DESKTOP_NAV_ITEMS.map(({ id, label, Icon }) => {
                 const hasTasks = id === "tasks" && activeTaskCount > 0;
+                const hasMissedSchedules = id === "schedules" && missedSchedules.length > 0;
+                const hasSchedules = id === "schedules" && (scheduleStats.active > 0 || hasMissedSchedules);
                 return <StudioButton key={id}
                   className="desktop-island-btn"
                   aria-label={label}
                   aria-current={navTab === id ? "page" : undefined}
-                  data-tooltip={hasTasks ? `${label} · ${taskCountHint}` : menuExpanded ? undefined : label}
+                  data-tooltip={
+                    hasTasks ? `${label} · ${taskCountHint}`
+                      : hasMissedSchedules ? `${label} · ${missedSchedules.length} 个待确认补跑`
+                        : hasSchedules ? `${label} · ${scheduleStats.active} 个生效中`
+                          : menuExpanded ? undefined : label
+                  }
                   onClick={() => {
                     if (id === "settings") setSettingsTabRequest(null);
                     setNavTab(id);
@@ -986,6 +1443,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                   <span className="desktop-island-icon" aria-hidden="true">
                     <Icon size={18} strokeWidth={1.75} />
                     {hasTasks && <span className="desktop-island-task-dot" data-attention={waitingHumanCount > 0 ? "human" : undefined} />}
+                    {hasSchedules && <span className="desktop-island-task-dot" data-attention={hasMissedSchedules ? "human" : "schedule"} />}
                   </span>
                   <span className="desktop-island-label" aria-hidden="true">{label}</span>
                 </StudioButton>;
@@ -1004,15 +1462,45 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
           <main className="studio-workspace desktop-shell">
             {navTab === "rules" && (
               <RulesManagerView
-                rules={rules}
+                rules={displayRules}
+                activeAgentWorkflowIds={activeAgentWorkflowIds}
                 onEditRule={openRuleInEditor}
                 onRunRule={chooseTaskRuntime}
+                onScheduleRule={handleOpenScheduleForRule}
                 onCreateRule={() => void handleCreateRule()}
                 onImportRule={(f) => void handleImportRule(f)}
                 onOpenNodeManager={() => openNodeManager({ workflowContext: null })}
                 onDuplicateRule={(r) => void handleDuplicateRule(r)}
                 onDeleteRule={setPendingRuleDelete}
                 onNotice={setOperationNotice}
+              />
+            )}
+
+            {navTab === "schedules" && (
+              <ScheduleManagerView
+                schedules={schedules}
+                stats={scheduleStats}
+                missedSchedules={missedSchedules}
+                loading={scheduleLoading}
+                closeBehavior={generalSettings.closeBehavior}
+                pendingActionId={pendingScheduleActionId}
+                missedActionBusy={missedActionBusy}
+                onCreateSchedule={() => {
+                  if (!rules.length) {
+                    setOperationNotice({ state: "error", title: "请先在流程管理中创建至少一个流程，再设置计划任务。" });
+                    return;
+                  }
+                  setScheduleModal({ editing: null, ruleId: rules[0]?.id ?? null });
+                }}
+                onEditSchedule={(sch) => setScheduleModal({ editing: sch, ruleId: sch.ruleId })}
+                onToggleEnabled={(sch, enabled) => void handleToggleSchedule(sch, enabled)}
+                onRunNow={(sch) => void handleRunScheduleNow(sch)}
+                onDeleteSchedule={setPendingScheduleDelete}
+                onRunMissedSchedules={(ids) => void handleRunMissedSchedules(ids)}
+                onDismissMissedSchedules={(ids) => void handleDismissMissedSchedules(ids)}
+                onOpenTaskDetail={(runId) => void openTaskReplayDetail(runId)}
+                onOpenGeneralSettings={() => openSettingsPage("general")}
+                onOpenScheduleSettings={() => openSettingsPage("task")}
               />
             )}
 
@@ -1033,6 +1521,17 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
               />
             )}
 
+            {navTab === "data" && (
+              <DataCenterView
+                initialStats={dataStats}
+                outputTargets={outputTargets}
+                onOpenTaskDetail={(runId) => void openTaskReplayDetail(runId)}
+                onOpenOutputTargets={(kind) => setOutputTargetsModal({ open: true, kind })}
+                onStatsChange={setDataStats}
+                onNotice={setOperationNotice}
+              />
+            )}
+
             {navTab === "runtime" && (
               <RuntimeEnvView
                 runtimes={runtimes}
@@ -1040,6 +1539,14 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                 onSetDefault={handleSetDefaultRuntime}
                 onUpdateRuntime={handleUpdateRuntime}
                 onProbeRuntime={handleProbeRuntime}
+                onRefreshBootstrap={fetchBootstrap}
+                onNotice={setOperationNotice}
+              />
+            )}
+            {navTab === "proxies" && (
+              <ProxyManagerView
+                proxies={proxies}
+                onProxiesChange={setProxies}
                 onRefreshBootstrap={fetchBootstrap}
                 onNotice={setOperationNotice}
               />
@@ -1056,8 +1563,16 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                 <DesktopSettingsView general={generalSettings} startupMenus={DESKTOP_NAV_ITEMS} dataDir={dataDir}
                   maxParallel={taskResult.maxParallel}
                   captureStepScreenshots={taskResult.captureStepScreenshots ?? true}
+                  schedulerSettings={schedulerSettings}
+                  storageStatus={storageStatus}
+                  outputTargets={outputTargets}
                   initialTab={settingsTabRequest}
                   onSaveGeneral={handleSaveGeneral} onSaveTaskSettings={handleSaveTaskSettings} onPreviewTheme={setThemePreview}
+                  onStorageUpdated={(nextStatus) => {
+                    setStorageStatus(nextStatus);
+                    void fetchBootstrap();
+                  }}
+                  onOpenOutputTargets={(kind) => setOutputTargetsModal({ open: true, kind })}
                   onNotice={setOperationNotice} />
               </Suspense>
             )}
@@ -1098,6 +1613,45 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             {runtimes.map((runtime) => <StudioSelect.Option value={runtime.id} key={runtime.id}>{runtime.name}</StudioSelect.Option>)}
           </StudioSelect>
         </div>
+        <div className="space-y-1.5 mt-3">
+          <label className="block" htmlFor="desktop-task-proxy-mode">本次代理网络策略</label>
+          <StudioSelect
+            id="desktop-task-proxy-mode"
+            aria-label="本次代理网络策略"
+            value={taskProxyMode}
+            onChange={(val: ProxyDispatchMode) => {
+              setTaskProxyMode(val);
+              if (val !== "profile") setTaskProxyId("");
+            }}
+            disabled={submittingTask}
+            style={{ width: "100%" }}
+          >
+            {PROXY_DISPATCH_MODE_OPTIONS.map((opt) => (
+              <StudioSelect.Option key={opt.value} value={opt.value}>{opt.label}</StudioSelect.Option>
+            ))}
+          </StudioSelect>
+        </div>
+        {taskProxyMode === "profile" && (
+          <div className="space-y-1.5 mt-2">
+            <label className="block" htmlFor="desktop-task-proxy-profile">选择代理配置 *</label>
+            <StudioSelect
+              id="desktop-task-proxy-profile"
+              aria-label="选择代理配置"
+              value={taskProxyId || undefined}
+              placeholder="请选择已启用的代理网络"
+              onChange={setTaskProxyId}
+              disabled={submittingTask}
+              showSearch
+              style={{ width: "100%" }}
+            >
+              {proxies.filter((p) => p.enabled).map((p) => (
+                <StudioSelect.Option key={p.id} value={p.id}>
+                  {p.name} ({p.protocol.toUpperCase()} {p.host}:{p.port}){p.isDefault ? " · 默认" : ""}
+                </StudioSelect.Option>
+              ))}
+            </StudioSelect>
+          </div>
+        )}
         {(taskRule.workflow.inputs?.length ?? 0) > 0 && <div className="desktop-task-inputs">
           <h3>流程输入</h3>
           {taskRule.workflow.inputs.map((field, index) => {
@@ -1139,23 +1693,62 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         onCancel={() => { if (!deletingRule) setPendingRuleDelete(null); }} focusLock autoFocus
         footer={<div className="workflow-delete-actions">
           <StudioButton className="studio-button" disabled={deletingRule} onClick={() => setPendingRuleDelete(null)}>取消</StudioButton>
-          <StudioButton className="studio-button workflow-delete-confirm" disabled={deletingRule} onClick={async () => {
+          <StudioButton className="studio-button workflow-delete-confirm" disabled={deletingRule || Boolean(activeAgentWorkflowIds[pendingRuleDelete.id])} onClick={async () => {
+            if (activeAgentWorkflowIds[pendingRuleDelete.id]) return;
             setDeletingRule(true);
             await handleDeleteRule(pendingRuleDelete);
             setDeletingRule(false);
             setPendingRuleDelete(null);
           }}>{deletingRule ? "删除中…" : "删除流程"}</StudioButton>
         </div>}>
-        <p className="break-words">确认删除「{pendingRuleDelete.name}」？已提交的任务和历史记录会保留。</p>
+        <p className="break-words">
+          确认删除「{pendingRuleDelete.name}」？
+          {(pendingRuleDelete.totalScheduleCount ?? 0) > 0
+            ? `关联的 ${pendingRuleDelete.totalScheduleCount} 个计划任务也将一并删除；`
+            : ""}
+          已提交的任务和历史记录会保留。
+        </p>
       </Modal>}
+      {pendingScheduleDelete && <Modal visible title="删除计划任务" className="workbench-modal workflow-delete-dialog"
+        onCancel={() => { if (!deletingSchedule) setPendingScheduleDelete(null); }} focusLock autoFocus
+        footer={<div className="workflow-delete-actions">
+          <StudioButton className="studio-button" disabled={deletingSchedule} onClick={() => setPendingScheduleDelete(null)}>取消</StudioButton>
+          <StudioButton className="studio-button workflow-delete-confirm" disabled={deletingSchedule}
+            onClick={() => void handleDeleteSchedule(pendingScheduleDelete)}>
+            {deletingSchedule ? "删除中…" : "删除计划"}
+          </StudioButton>
+        </div>}>
+        <p className="break-words">确认删除计划任务「{pendingScheduleDelete.name}」？后续将不再按此计划自动下发，已产生的历史执行记录会保留。</p>
+      </Modal>}
+      <ScheduleEditorModal
+        visible={Boolean(scheduleModal)}
+        rules={rules}
+        runtimes={runtimes}
+        activeRuntime={activeRuntime}
+        proxies={proxies}
+        editingSchedule={scheduleModal?.editing ?? null}
+        initialRuleId={scheduleModal?.ruleId ?? null}
+        initialDraft={scheduleModal?.initialDraft ?? null}
+        misfireGraceMinutes={schedulerSettings.misfireGraceMinutes}
+        onCancel={() => setScheduleModal(null)}
+        onSaved={(record, created) => {
+          setScheduleModal(null);
+          void fetchSchedules();
+          void fetchBootstrap();
+          setOperationNotice({
+            state: "success",
+            title: created ? `已创建计划「${record.name}」。` : `已更新计划「${record.name}」。`,
+          });
+        }}
+      />
       {(operationNotice || runFeedback || retryMessage) && <div className="desktop-notice-stack"
         data-menu-position={inStudio ? undefined : generalSettings.menuPosition}>
         {operationNotice && <DesktopNotice feedback={operationNotice} onDismiss={() => setOperationNotice(null)} />}
         {runFeedback && <DesktopNotice feedback={runFeedback} onDismiss={() => setRunFeedback(null)} />}
         {retryMessage && <DesktopNotice feedback={{ state: "error", title: retryMessage }} />}
       </div>}
-      {visibleHumanAlerts.length > 0 && (
-        <div className="desktop-human-alert-stack" data-in-studio={inStudio ? "true" : undefined} role="region" aria-label="人工介入提醒">
+      {(visibleHumanAlerts.length > 0 || (missedSchedules.length > 0 && navTab !== "schedules")) && (
+        <div className="desktop-human-alert-stack" data-in-studio={inStudio ? "true" : undefined} role="region" aria-label="桌面运行提醒">
           {visibleHumanAlerts.map((item) => (
             <div key={`${item.runId}:${item.checkpoint.checkpointId}`} className="desktop-human-alert-card" role="alert">
               <div className="desktop-human-alert-copy">
@@ -1175,8 +1768,42 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
               </StudioButton>
             </div>
           ))}
+          {missedSchedules.length > 0 && navTab !== "schedules" && (
+            <div className="desktop-human-alert-card" role="status">
+              <div className="desktop-human-alert-copy">
+                <CalendarClock size={16} className="shrink-0 text-[var(--warning)] mt-0.5" />
+                <div className="min-w-0">
+                  <strong>离线期间有 {missedSchedules.length} 个计划错过触发</strong>
+                  <span title={missedSchedules[0]?.scheduleName}>
+                    {missedSchedules[0]?.scheduleName}
+                    {missedSchedules.length > 1 ? ` 等 ${missedSchedules.length} 项` : ""}
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <StudioButton className="studio-button" disabled={missedActionBusy} onClick={() => setNavTab("schedules")}>
+                  <span>查看</span>
+                </StudioButton>
+                <StudioButton
+                  className="studio-button primary-button"
+                  disabled={missedActionBusy}
+                  onClick={() => void handleRunMissedSchedules()}
+                >
+                  <span>{missedActionBusy ? "处理中" : "补跑"}</span>
+                </StudioButton>
+              </div>
+            </div>
+          )}
         </div>
       )}
+      <OutputTargetsModal
+        visible={outputTargetsModal.open}
+        initialKind={outputTargetsModal.kind}
+        targets={outputTargets}
+        onClose={() => setOutputTargetsModal({ open: false })}
+        onTargetsChange={setOutputTargets}
+        onNotice={setOperationNotice}
+      />
       <NodeManagerModal
         workflowContext={navTab === "studio-edit" || navTab === "studio-readonly" ? currentWorkflow : null}
         actuatorOnline={actuatorOnline}

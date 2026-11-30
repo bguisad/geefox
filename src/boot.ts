@@ -3,6 +3,14 @@
  */
 
 import type { DesktopRuntimeProfile, DesktopTaskStats, DesktopTaskSummary, PendingTaskCheckpoint } from "./DesktopViews";
+import type {
+  DesktopScheduleRecord,
+  DesktopScheduleStats,
+  DesktopSchedulerSettings,
+  MissedScheduleAlert,
+} from "./scheduleTypes";
+import type { DataCenterStats, OutputTargetProfile, StorageStatus } from "./dataCenterTypes";
+import type { DesktopProxyProfile } from "./proxyTypes";
 
 export interface InitialBootstrapPayload {
   dataDir?: string;
@@ -12,7 +20,15 @@ export interface InitialBootstrapPayload {
   taskTotal?: number;
   taskMaxParallel?: number;
   taskCaptureStepScreenshots?: boolean;
+  schedulerSettings?: DesktopSchedulerSettings;
+  missedSchedules?: MissedScheduleAlert[];
   pendingCheckpoints?: PendingTaskCheckpoint[];
+  schedules?: DesktopScheduleRecord[];
+  scheduleStats?: DesktopScheduleStats;
+  storageStatus?: StorageStatus;
+  outputTargets?: OutputTargetProfile[];
+  proxies?: DesktopProxyProfile[];
+  dataStats?: DataCenterStats;
   runtimes?: DesktopRuntimeProfile[];
   activeRuntime?: unknown;
   fromLive: boolean;

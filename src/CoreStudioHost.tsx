@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type CSSProperties } from "react";
 import { Input } from "@arco-design/web-react";
 import {
-  ArrowLeft, AudioLines, Check, CircleAlert, Focus, Info, LayoutDashboard, LoaderCircle, Lock,
+  ArrowLeft, AudioLines, CalendarClock, Check, CircleAlert, Focus, Info, LayoutDashboard, LoaderCircle, Lock,
   Monitor, Moon, PanelRight, Pause, Play, Plus, Redo2, Save, ScanLine, ShieldAlert, Sparkles, Square, Sun, Undo2, Waypoints, X,
 } from "lucide-react";
 import { AgentCopilotPanel } from "@/components/agent/AgentCopilotPanel";
@@ -11,6 +11,7 @@ import { BrowserPreview } from "@/components/debugger/BrowserPreview";
 import { CanvasRunPreview } from "@/components/debugger/CanvasRunPreview";
 import { HumanCheckpointOverlay } from "@/components/debugger/HumanCheckpointOverlay";
 import { StudioButton } from "@/components/ui/StudioButton";
+import { JsonViewer } from "@/components/ui/JsonViewer";
 import { NodeInspector } from "@/components/inspector/NodeInspector";
 import { NodePaletteSidebar } from "@/components/sidebar/NodePaletteSidebar";
 import { DesktopWorkflowFiles, type DesktopWorkflowFilesHandle } from "./DesktopWorkflowFiles";
@@ -40,6 +41,7 @@ export interface CoreStudioProps {
   rules: DesktopRuleRecord[];
   onSaveRule: (workflow: GFlowWorkflow) => Promise<boolean>;
   onDeleteRule: (rule: DesktopRuleRecord) => Promise<boolean>;
+  onWorkflowOperation: (operation: WorkflowOperation, originWorkflowId: string) => Promise<WorkflowOperationResult>;
   onNotice: (notice: OperationNotice) => void;
   onRunFeedback: (feedback: RunFeedback | null) => void;
   onTriggerTaskRun?: () => Promise<void>;
@@ -48,7 +50,9 @@ export interface CoreStudioProps {
   pendingTaskAction?: { runId: string; action: string } | null;
   taskMeta?: DesktopTaskDetail | null;
   stepScreenshotsEnabled?: boolean;
+  autoSaveWorkflow?: boolean;
   onOpenScreenshotSettings?: () => void;
+  onOpenScheduleForWorkflow?: (workflow: GFlowWorkflow) => void;
 }
 
 function ServiceStatus({ name, online }: { name: string; online: boolean }) {
@@ -108,6 +112,7 @@ function TaskReplayDetails({ task, onClose, onOpenBrowser }: {
         <dl>
           <div><dt>执行进度</dt><dd>{task.completedSteps} / {task.totalSteps} 步</dd></div>
           <div><dt>执行环境</dt><dd>{task.runtimeName || "—"}</dd></div>
+          <div><dt>代理网络</dt><dd>{task.proxyName || "跟随流程配置"}</dd></div>
           <div><dt>采集数据</dt><dd>{task.totalRows} 条</dd></div>
           <div><dt>耗时</dt><dd>{duration}</dd></div>
           {times.map(({ label, value }) => (
@@ -116,6 +121,9 @@ function TaskReplayDetails({ task, onClose, onOpenBrowser }: {
             </div>
           ))}
           <div><dt>任务编号</dt><dd><code>#{task.runId}</code></dd></div>
+          {task.triggerSource === "schedule" && (
+            <div><dt>触发来源</dt><dd>{task.scheduleName ? `计划 · ${task.scheduleName}` : "计划任务"}</dd></div>
+          )}
         </dl>
         {task.errorMessage && <div className="desktop-replay-details-error">
           <h3>错误信息</h3>
@@ -134,6 +142,7 @@ export default function CoreStudioHost({
   rules,
   onSaveRule,
   onDeleteRule,
+  onWorkflowOperation,
   onNotice,
   onRunFeedback,
   onTriggerTaskRun,
@@ -142,7 +151,9 @@ export default function CoreStudioHost({
   pendingTaskAction,
   taskMeta,
   stepScreenshotsEnabled = true,
+  autoSaveWorkflow = true,
   onOpenScreenshotSettings,
+  onOpenScheduleForWorkflow,
 }: CoreStudioProps) {
   const isReadOnly = mode === "readonly";
   const isTaskLive = isReadOnly && Boolean(taskMeta && isActiveTaskStatus(taskMeta.status));
@@ -159,8 +170,7 @@ export default function CoreStudioHost({
   const isRunning = useWorkflowStore((s) => s.isRunning);
   const switchingBlocked = useWorkflowStore((s) => s.isRunning && s.manualRunWorkflowId !== s.workflow.id);
   const agentEditing = useWorkflowStore(isAgentEditing);
-  const agentWorkflowId = useWorkflowStore((s) => s.agentWorkflowId);
-  const agentStreaming = useWorkflowStore((s) => s.agentStreaming);
+  const activeAgentWorkflowIds = useWorkflowStore((s) => s.activeAgentWorkflowIds);
   const canUndo = useWorkflowStore((s) => s.past.length > 0);
   const canRedo = useWorkflowStore((s) => s.future.length > 0);
   const catalog = useNodeCatalog();
@@ -430,8 +440,19 @@ export default function CoreStudioHost({
                 <ArrowLeft size={14} />
                 <span>返回流程管理</span>
               </StudioButton>
-              <DesktopWorkflowFiles rules={rules} theme={theme} busy={busy} agentWorkflowId={agentWorkflowId}
-                switchingBlocked={switchingBlocked} operationsRef={workflowFiles} onSave={persistWorkflow} onDelete={onDeleteRule} onNotice={onNotice} />
+              <DesktopWorkflowFiles rules={rules} theme={theme} busy={busy} activeAgentWorkflowIds={activeAgentWorkflowIds}
+                switchingBlocked={switchingBlocked} autoSave={autoSaveWorkflow} operationsRef={workflowFiles} onSave={persistWorkflow} onDelete={onDeleteRule} onNotice={onNotice} />
+              {onOpenScheduleForWorkflow && (
+                <StudioButton
+                  className="studio-button"
+                  disabled={busy}
+                  title="设置定时或周期执行此流程"
+                  onClick={() => onOpenScheduleForWorkflow(workflow)}
+                >
+                  <CalendarClock size={14} />
+                  <span>计划任务</span>
+                </StudioButton>
+              )}
               <WorkflowRunControls onFeedback={onRunFeedback} />
             </>
           )}
@@ -502,14 +523,13 @@ export default function CoreStudioHost({
                 changeAgentWidth(shownAgentWidth + (event.key === "ArrowLeft" ? 24 : -24));
               }} />
             <DesktopAgentPanel onCollapse={toggleAgent} onFailure={setAgentFailed}
-              onWorkflowOperation={async (operation) => workflowFiles.current?.runOperation(operation)
-                ?? { ok: false, error: "流程管理器尚未加载。" }} />
+              onWorkflowOperation={async (operation) => onWorkflowOperation(operation, workflow.id)} />
           </aside>
         )}
 
         {(!isReadOnly && !showAgent && !focused) && <StudioButton className="floating-panel panel-launcher agent-launcher"
           data-canvas-obstacle aria-controls="workflow-agent" aria-expanded={false} onClick={toggleAgent}>
-          <Sparkles size={17} aria-hidden="true" /> GeeFox Agent {agentStreaming ? <span className="agent-working" aria-label="运行中" />
+          <Sparkles size={17} aria-hidden="true" /> GeeFox Agent {agentEditing ? <span className="agent-working" aria-label="运行中" />
             : agentFailed && <span className="agent-working" data-failed aria-label="上次运行失败" />}
         </StudioButton>}
 
@@ -527,8 +547,8 @@ export default function CoreStudioHost({
               <div className="min-w-0"><h3>{selectedNode.label || selectedNode.slug}</h3><code>{selectedNode.type}</code></div>
               <StudioButton className="studio-icon-button" aria-label="关闭节点检查器" onClick={closeInspector}><X size={16} /></StudioButton>
             </header>
-            <details open><summary>节点参数</summary><pre>{JSON.stringify(selectedNode.config, null, 2)}</pre></details>
-            <details><summary>运行策略</summary><pre>{JSON.stringify(selectedNode.policy ?? {}, null, 2)}</pre></details>
+            <details open><summary>节点参数</summary><JsonViewer data={selectedNode.config} compact defaultExpandDepth={2} maxHeight={260} /></details>
+            <details><summary>运行策略</summary><JsonViewer data={selectedNode.policy ?? {}} compact defaultExpandDepth={2} maxHeight={260} /></details>
           </div> : <NodeInspector onClose={closeInspector} />}
         </aside>}
 

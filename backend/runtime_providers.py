@@ -498,6 +498,21 @@ class DesktopChromiumProvider(BrowserProvider):
         self._context: BrowserContext | None = None
         self._initial_storage: dict | None = None
         self._context_closed = False
+        self._proxy_bridge: Any = None
+
+    async def _resolve_runtime_playwright_proxy(self) -> dict[str, str] | None:
+        raw = str(self.proxy_url or "").strip()
+        if not raw:
+            return None
+        from geefox_actuator.browser.proxy import LocalProxyBridge, needs_local_socks_bridge, parse_proxy_url, proxy_spec_to_playwright_dict
+
+        spec = parse_proxy_url(raw, name="运行环境代理")
+        if needs_local_socks_bridge(spec):
+            if self._proxy_bridge is None:
+                self._proxy_bridge = LocalProxyBridge(spec)
+                await self._proxy_bridge.start()
+            return {"server": self._proxy_bridge.local_http_url}
+        return proxy_spec_to_playwright_dict(spec)
 
     def can_reuse_for(self, provider: DesktopChromiumProvider) -> bool:
         fields = ("mode", "headless", "channel", "executable_path", "cdp_endpoint", "user_data_dir", "proxy_url")
@@ -556,6 +571,15 @@ class DesktopChromiumProvider(BrowserProvider):
     async def new_context(self, **context_kwargs: Any) -> BrowserContext:
         if self._context is not None:
             return self._context
+        has_proxy_kwarg = "proxy" in context_kwargs
+        explicit_proxy = context_kwargs.pop("proxy", None)
+        if explicit_proxy is not None:
+            context_kwargs["proxy"] = explicit_proxy
+        elif not has_proxy_kwarg and self.proxy_url:
+            rt_proxy = await self._resolve_runtime_playwright_proxy()
+            if rt_proxy:
+                context_kwargs["proxy"] = rt_proxy
+
         if self.mode == "connect":
             browser = await self.start()
             try:
@@ -572,9 +596,6 @@ class DesktopChromiumProvider(BrowserProvider):
             options["executable_path"] = self.executable_path
         elif self.channel:
             options["channel"] = self.channel
-        if self.proxy_url:
-            options["proxy"] = {"server": self.proxy_url}
-            context_kwargs.setdefault("proxy", options["proxy"])
         self._profile = await self._pool.acquire(
             directory, self.mode, options,
             explicit_cdp_port=self.mode == "local-cdp" and self.channel in ("chrome", "msedge") and not self.headless,
@@ -590,6 +611,37 @@ class DesktopChromiumProvider(BrowserProvider):
             await self.close()
             raise
 
+    async def recreate_context(self, old_context: BrowserContext | None, **context_kwargs: Any) -> BrowserContext:
+        has_proxy_kwarg = "proxy" in context_kwargs
+        explicit_proxy = context_kwargs.pop("proxy", None)
+        if explicit_proxy is not None:
+            context_kwargs["proxy"] = explicit_proxy
+        elif not has_proxy_kwarg and self.proxy_url:
+            rt_proxy = await self._resolve_runtime_playwright_proxy()
+            if rt_proxy:
+                context_kwargs["proxy"] = rt_proxy
+
+        if old_context is not None:
+            with suppress(Exception):
+                await old_context.close()
+        self._context = None
+
+        if self.mode == "connect":
+            browser = await self.start()
+            if "storage_state" not in context_kwargs:
+                with suppress(Exception):
+                    context_kwargs["storage_state"] = await browser.contexts[0].storage_state(indexed_db=True)
+            return self._track_context(await browser.new_context(**context_kwargs))
+
+        if self._profile is None:
+            return await self.new_context(**context_kwargs)
+        browser = self._profile.cdp_browser or self._profile.context.browser
+        if browser is None:
+            raise RuntimeError("此 Chromium 浏览器无法重建独立的会话上下文。")
+        if "storage_state" not in context_kwargs and self._initial_storage is not None:
+            context_kwargs["storage_state"] = self._initial_storage
+        return self._track_context(await browser.new_context(**context_kwargs))
+
     def owns_context(self, context: BrowserContext) -> bool:
         # The provider snapshots storage before closing the isolated context.
         return False
@@ -597,8 +649,10 @@ class DesktopChromiumProvider(BrowserProvider):
     async def close(self) -> None:
         profile, directory = self._profile, self._directory
         playwright, context, initial = self._playwright, self._context, self._initial_storage
+        bridge = self._proxy_bridge
         self._profile = self._directory = self._playwright = self._browser = None
         self._context = self._initial_storage = None
+        self._proxy_bridge = None
         try:
             if context is not None:
                 try:
@@ -611,6 +665,9 @@ class DesktopChromiumProvider(BrowserProvider):
                     with suppress(Exception):
                         await context.close()
         finally:
+            if bridge is not None:
+                with suppress(Exception):
+                    await bridge.close()
             if profile and directory:
                 await self._pool.release(directory, profile)
             if playwright:
