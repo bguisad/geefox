@@ -6,8 +6,8 @@
 
 **简体中文** | [English](./README.en.md)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-2563eb.svg)](#开源协议与版权)
-![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-475569.svg)
+[![License](https://img.shields.io/badge/License-Dual%20License-1d4ed8.svg)](#开源协议与版权)
+![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS%20(x64%20%2F%20arm64)-475569.svg)
 [![Website](https://img.shields.io/badge/Website-geefox.org-0f172a.svg)](https://geefox.org)
 
 </div>
@@ -18,7 +18,7 @@
 
 - [项目简介](#项目简介)
 - [核心特性](#核心特性)
-- [系统架构与仓库关系](#系统架构与仓库关系)
+- [模块结构与依赖关系](#模块结构与依赖关系)
 - [安装与使用](#安装与使用)
 - [本地开发与打包](#本地开发与打包)
 - [测试与质量检查](#测试与质量检查)
@@ -29,7 +29,7 @@
 
 ## 项目简介
 
-**GeeFox Desktop** 是基于 **Electron** 与 **GeeFox Core**（`geefox-orchestrator`、`geefox-actuator`、`geefox-agent`、`protocol`）构建的桌面端可视化采集工作台（Visual Crawler）。
+**GeeFox Desktop** 是统一仓库 **GeeFox** 下的桌面端可视化采集工作台（Visual Crawler），基于 **Electron** 与核心子包（`geefox-orchestrator`、`geefox-actuator`、`geefox-agent`、`protocol`）构建。
 
 它将可视化流程画布、AI Agent 自动探测与编排、多浏览器内核管理、任务并发调度、定时计划任务、数据存储投递以及代理网络池整合在同一桌面客户端中，适合构建、调试与长期运行结构化网页采集流程。
 
@@ -79,13 +79,13 @@
 
 ---
 
-## 系统架构与仓库关系
+## 模块结构与依赖关系
 
-`geefox-desktop` 作为桌面端集成层，在构建和运行时协同引用 `geefox-core` 根目录下的核心子包：
+`geefox-desktop/` 位于统一仓库根目录下，在构建和运行时协同引用同仓库内的核心子包：
 
 | 模块目录 | 职责说明 |
 | :--- | :--- |
-| `geefox-desktop/` | Electron 主进程与预加载桥接、桌面端管理 UI（React + Vite）、FastAPI 本地桌面后端、调度器与多平台打包脚本 |
+| `geefox-desktop/` | Electron 主进程与预加载桥接、桌面端管理 UI（React + Vite）、FastAPI 本地桌面后端、调度器与多平台安装包构建脚本 |
 | `geefox-orchestrator/` | 共享前端编排工作台组件库、FlowGram 画布编辑器、调试台与通用 UI 组件 |
 | `geefox-actuator/` | 基于 Playwright 的节点执行引擎、浏览器会话与代理控制、`.gfn` 节点包加载与缓存管理 |
 | `geefox-agent/` | 面向爬虫编排与探测的 AI Agent 服务与工具集 |
@@ -97,15 +97,17 @@
 
 ### 安装包说明
 
-| 目标平台 | 分发格式 | Python 运行时说明 |
-| :--- | :--- | :--- |
-| **Windows (x64)** | NSIS 安装包（`.exe`）、便携压缩包（`.zip`） | 已内置独立 Python `3.13` 运行时与全部核心依赖，安装后开箱即用 |
-| **Linux (x64)** | `AppImage`、`.deb`、`.zip` | 已内置独立 Python `3.13` 运行时与全部核心依赖，安装/解压后开箱即用 |
-| **macOS (Apple Silicon `arm64` / `x64`)** | `.dmg`、`.zip` | 已内置对应架构独立 Python `3.13` 运行时与全部核心依赖，安装后开箱即用 |
+所有发行版本统一仅分发**开箱即用原生安装包**（不分发便携包），均已内置独立 Python `3.13` 运行时与全部核心依赖：
+
+| 目标平台 | 支持架构 | 安装包格式 | Python 运行时说明 |
+| :--- | :--- | :--- | :--- |
+| **Windows** | `x64`、`arm64` | NSIS 安装包（`.exe`） | 内置独立 Python `3.13.17` 运行时，安装后开箱即用 |
+| **Linux** | `x64`、`arm64` | `AppImage`、`.deb` | 内置独立 Python `3.13` 运行时，安装/赋权后开箱即用 |
+| **macOS** | `arm64`（Apple Silicon）、`x64`（Intel） | `.dmg` | 内置对应架构独立 Python `3.13` 运行时，安装后开箱即用 |
 
 > 注意：
-> 1. 跨平台原生安装包（包含对应架构独立 Python 运行时）需在匹配的系统下构建：Windows 包在 Windows 下构建，Linux 包在 Linux（如 `ubuntu-latest` / WSL2）下构建，macOS 包（`.dmg` / `.zip`）需在 macOS 下构建与签名。
-> 2. 安装包内置了后端服务端与核心 Python 依赖；浏览器内核可通过「运行环境」使用本机 Chrome/Edge，或直接在应用内一键安装 Playwright Chromium / CloakBrowser。
+> 1. 跨平台原生安装包需在匹配的系统下构建：Windows 安装包在 Windows 下构建，Linux 安装包（`AppImage` / `.deb`）在 Linux 下构建，macOS 安装包（`.dmg`）在 macOS 下构建与签名。
+> 2. 安装包已内置后端服务端与核心 Python 依赖；浏览器内核可通过「运行环境」使用本机 Chrome/Edge，或在应用内一键安装 Playwright Chromium / CloakBrowser。
 
 ### 首次启动指引
 
@@ -127,7 +129,7 @@
 
 ### 1. 安装依赖
 
-以下所有命令默认在 `geefox-core` 工作区根目录执行（其中包含 `geefox-desktop/` 目录）：
+以下命令在仓库根目录执行：
 
 ```bash
 # 1. 安装 Python 工作区依赖（Actuator / Agent / Desktop 后端）
@@ -158,24 +160,23 @@ pnpm --dir geefox-desktop run dev:web
 
 ### 3. 编译安装包
 
-请在对应目标操作系统下执行相应平台的打包脚本（均会自动构建前端资源与对应平台内置独立 Python `3.13` 运行时）：
+请在对应目标操作系统下执行相应平台的打包脚本（均会自动构建前端资源与对应架构内置 Python `3.13` 运行时）：
 
 ```bash
-# Windows x64（输出 NSIS .exe 与 .zip）
+# Windows（同时输出 x64 与 arm64 NSIS .exe 安装包）
 pnpm --dir geefox-desktop run dist:win
+# 单架构：pnpm --dir geefox-desktop run dist:win:x64 | dist:win:arm64
 
-# Linux x64（需在 Linux 环境运行，输出 AppImage、.deb 与 .zip）
+# Linux（需在 Linux 环境运行，输出 x64 与 arm64 AppImage、.deb）
 pnpm --dir geefox-desktop run dist:linux
+# 单架构：pnpm --dir geefox-desktop run dist:linux:x64 | dist:linux:arm64
 
-# macOS（需在 macOS 环境运行，同时输出 Apple Silicon arm64 与 Intel x64 的 .dmg 与 .zip）
+# macOS（需在 macOS 环境运行，输出 arm64 与 x64 .dmg）
 pnpm --dir geefox-desktop run dist:mac
-
-# 或在 macOS 上按需单独构建 Apple Silicon (arm64) / Intel (x64)
-pnpm --dir geefox-desktop run dist:mac:arm64
-pnpm --dir geefox-desktop run dist:mac:x64
+# 单架构：pnpm --dir geefox-desktop run dist:mac:arm64 | dist:mac:x64
 ```
 
-打包产物默认输出至 `geefox-desktop/release/` 目录；仓库根目录的 `.github/workflows/build-desktop.yml` 已内置 Windows / Linux / macOS 三平台矩阵自动化构建配置。
+打包产物默认输出至 `geefox-desktop/release/` 目录；仓库根目录的 [build-desktop.yml](../.github/workflows/build-desktop.yml) 提供 6 架构自动构建与 Release 发布流水线。
 
 ---
 
@@ -199,12 +200,14 @@ pnpm --dir geefox-desktop run build:web
 ## 反馈与支持
 
 - 官方网站：[https://geefox.org](https://geefox.org)
-- 问题反馈：`feedback@geefox.org`
+- 问题反馈与商业授权：`feedback@geefox.org`
 
 ---
 
 ## 开源协议与版权
 
-本项目基于 [MIT License](https://opensource.org/licenses/MIT) 开源许可发布。
+本项目采用**自定义双重许可协议（非商业源码许可协议 + 商业授权协议）**。
 
-`Copyright © 2026 geefox.org`
+个人学习、科研及非商业用途可按非商业源码许可条款免费使用与非商业再分发；任何企业生产、商业运营、SaaS/API 服务或商业分发须另行获取 `geefox.org` 书面商业授权。详情请见根目录 [LICENSE](../LICENSE) 与 [LICENSE.zh-CN.md](../LICENSE.zh-CN.md)。
+
+`Copyright (c) 2026 geefox.org`

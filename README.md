@@ -1,59 +1,198 @@
-# GeeFox Core
+<div align="center">
 
-在可视化工作台中编排浏览器采集流程。Orchestrator 编辑 GFlow 工作流，Actuator 使用 Playwright 执行和调试，Agent 通过 OpenAI-Compatible 模型协助生成流程。三个服务共用 `protocol/` 中的 GFlow 和节点契约。
+# GeeFox
 
-## 本地启动
+**Visual Crawler — 可视化浏览器采集、AI Agent 编排与跨平台桌面工作台**
 
-需要 Python 3.12 及以上、[uv](https://docs.astral.sh/uv/)、Node.js 22 和 pnpm。先在项目根目录安装依赖和 Playwright Chromium。
+**简体中文** | [English](./README.en.md)
 
-```powershell
+[![License](https://img.shields.io/badge/License-Dual%20License-1d4ed8.svg)](#开源与许可协议)
+![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS%20(x64%20%2F%20arm64)-475569.svg)
+[![Release](https://img.shields.io/badge/Release-v0.0.1-0f766e.svg)](https://github.com/gee-fox/geefox/releases)
+[![Website](https://img.shields.io/badge/Website-geefox.org-0f172a.svg)](https://geefox.org)
+
+</div>
+
+---
+
+## 目录
+
+- [项目简介](#项目简介)
+- [核心特性](#核心特性)
+- [安装包与平台支持](#安装包与平台支持)
+- [项目结构](#项目结构)
+- [本地开发与调试](#本地开发与调试)
+- [多平台安装包构建与 CI 发布](#多平台安装包构建与-ci-发布)
+- [测试与验证](#测试与验证)
+- [反馈与商业支持](#反馈与商业支持)
+- [开源与许可协议](#开源与许可协议)
+
+---
+
+## 项目简介
+
+**GeeFox**（Visual Crawler）是一套集可视化流程编排、Playwright 执行引擎、AI Agent 自动探测生成以及跨平台桌面客户端于一体的浏览器采集工作台，由 `geefox.org` 团队研发与维护。
+
+本仓库统一包含 GeeFox 全栈源码：
+- 桌面端工作台（`geefox-desktop/`）：面向终端用户的一体化 Electron 客户端与任务调度、数据中心、代理管理后台；
+- 可视化编排前端（`geefox-orchestrator/`）：基于 Arco Design 与 FlowGram.AI 的工作流画布与调试台；
+- 核心执行与 Agent 服务（`geefox-actuator/`、`geefox-agent/`、`protocol/`）：Playwright 节点执行内核、浏览器内核扩展及 AI 自动化编排引擎。
+
+---
+
+## 核心特性
+
+### 1. 流程管理与可视化画布
+- **节点式可视编排**：使用 FlowGram.AI 画布编排 GFlow 采集流程，支持草稿自动保存、流程克隆与 JSON 导入/导出。
+- **封装自定义节点（`.gfn`）**：可将画布子图封装为独立可复用节点包，并通过节点管理器安装、升级或卸载自定义节点及缓存数据库后端（SQLite / Redis）。
+- **调试与检查点**：支持样本试跑与正式执行，提供单步输入/输出对比、错误追踪与失败检查点单步复验。
+
+### 2. Agent 副驾（AI 自动编排）
+- **OpenAI-Compatible 模型接入**：接入任意兼容 OpenAI Chat/Tool Calling 接口的大模型，支持流式输出、模型列表拉取与连通性测试。
+- **多流程并行会话隔离**：不同流程拥有独立会话上下文，并行编排与页面切换互不干扰。
+- **智能探测与自动化偏好**：
+  - 探测目标站点直连不可达时自动切换可用代理网络。
+  - 支持在「设置 -> Agent」配置**质量测试**（编排完成后自动试跑验收）与**任务下发**（引导添加到计划任务）。
+
+### 3. 任务中心与计划任务
+- **并发队列与人工检查点**：支持自定义并发数、实时浏览器画面预览、步骤截图开关、历史任务只读快照回看以及人工确认断点介入。
+- **定时调度**：支持一次性定时任务与标准 Cron 周期任务，支持错失窗口补跑策略，并可为单个计划任务独立绑定输入参数、运行环境与代理。
+
+### 4. 数据中心
+- **分页浏览与统一 JSON 查看器**：按流程、数据集、时间、关键字与投递状态筛选记录，全应用采用统一的亮/暗双色树形 JSON 查看器。
+- **数据与缓存关联联动**：记录每条数据写入或命中的去重缓存索引；删除数据时默认勾选联动清理对应缓存。
+- **多存储引擎与外部投递**：支持 **SQLite**、**MySQL**、**PostgreSQL** 切换与数据迁移；输出支持 **Kafka**、**RabbitMQ**、**Redis Stream** 与 **HTTP Webhook**。
+
+### 5. 运行环境与代理网络
+- **多浏览器内核**：支持连接本机 Chrome / Edge（Local CDP 或独立启动）、Playwright Chromium 及 **CloakBrowser** 反检测内核。
+- **代理网络池**：管理 `HTTP`、`HTTPS`、`SOCKS5` 代理，支持快捷导入、IPv4/IPv6 出口与地理位置测试、跨页多选批量测试/启用/禁用/删除、全局默认代理与工作流内动态切换（`net.proxy`）。
+
+---
+
+## 安装包与平台支持
+
+所有正式版本仅发布**开箱即用原生安装包**，每个架构包内均已集成独立 Python `3.13` 运行时与全部核心后端依赖：
+
+| 操作系统 | 支持架构 | 发布安装包格式 |
+| :--- | :--- | :--- |
+| **Windows** | `x64`、`arm64` | NSIS 安装包（`.exe`） |
+| **Linux** | `x64`、`arm64` | `AppImage`、`.deb` |
+| **macOS** | `arm64`（Apple Silicon）、`x64`（Intel） | `.dmg` |
+
+> 说明：打包后的客户端已内置后端服务与全部 Python 依赖；浏览器内核可通过桌面端「运行环境」直接使用本机 Chrome/Edge，或在应用内安装 Playwright Chromium / CloakBrowser。
+
+---
+
+## 项目结构
+
+| 目录 / 文件 | 说明 |
+| :--- | :--- |
+| `geefox-desktop/` | Electron 桌面客户端、本地桌面 FastAPI 后台、定时调度器、数据中心、代理池与多平台安装包构建脚本 |
+| `geefox-orchestrator/` | 可视化工作流编排前端（React + Arco Design + FlowGram.AI） |
+| `geefox-actuator/` | 基于 Playwright 的采集流程执行引擎、调试会话、代理驱动、输出投递与缓存管理 |
+| `geefox-agent/` | AI 站点探测与流程自动编排 Agent 服务 |
+| `protocol/` | 各服务共享的 `node-specs.json` 节点规范与 GFlow 契约定义 |
+| `.github/workflows/` | GitHub Actions 6 架构自动构建与 Release 发布流水线 |
+| `LICENSE` / `LICENSE.zh-CN.md` | GeeFox 自定义双重许可协议文本（英文与中文） |
+
+---
+
+## 本地开发与调试
+
+### 环境要求
+
+- **Python**: `>= 3.12`
+- **uv**: Python 依赖与工作区管理
+- **Node.js**: `>= 22`
+- **pnpm**: 前端依赖管理与构建（`10.x`）
+
+### 1. 安装依赖
+
+```bash
+# 安装 Python 工作区依赖（Actuator / Agent / Desktop 后端）
 uv sync --locked --all-packages --all-extras
+
+# 安装 Playwright Chromium
 uv run playwright install chromium
+
+# 安装前端与桌面端 Node 依赖
 pnpm --dir geefox-orchestrator install --frozen-lockfile
+pnpm --dir geefox-desktop install --frozen-lockfile
 ```
 
-在三个终端分别运行以下命令。
+### 2. 启动桌面端开发环境
 
-```powershell
-# 项目根目录，端口 8765
+```bash
+pnpm --dir geefox-desktop run build:web
+pnpm --dir geefox-desktop start
+```
+
+如需单独启动核心后端与 Web 工作台（默认端口 `8765` / `8766` / `5173`）：
+
+```bash
 uv run geefox-actuator serve
-```
-
-```powershell
-# 项目根目录，端口 8766
 uv run geefox-agent
-```
-
-```powershell
-# 项目根目录，端口 5173
 pnpm --dir geefox-orchestrator dev
 ```
 
-访问 [http://localhost:5173](http://localhost:5173)。左侧可载入示例模板。「流程」菜单提供最近草稿和 JSON 导入、导出，编辑过的流程会自动保存在当前浏览器。
+---
 
-工作台使用 Arco Design，编排画布由 FlowGram.AI 渲染。右上角可以切换亮色和深色，主题保存在当前浏览器。展开调试台后拖动顶部把手即可调整高度，也可以聚焦把手后按方向键。运行时画布上的「浏览器实况」会持续更新，点击放大按钮进入完整预览。
+## 多平台安装包构建与 CI 发布
 
-「样本试跑」可填写本次输入和记录上限，结果在工作台预览，输出节点的文件导出和 Webhook 会关闭。「正式运行」按流程配置执行，在运行中可以停止。执行失败时从调试台查看实际输入、输出和截图，修正节点后可从可用的失败检查点单步复验。
+本地构建安装包请在对应目标操作系统下执行，产物默认输出至 `geefox-desktop/release/`：
 
-在中央工具栏切换到「浏览器预览」。「操作网页」可以点击、滚动和后退，「检查元素」可以查看选择器及 HTML 属性。结构化提取支持点选列表项和字段元素，配置后可以预览最多五条记录。
+```bash
+# Windows（x64 + arm64 NSIS 安装包）
+pnpm --dir geefox-desktop run dist:win
+# 或分别构建单架构：dist:win:x64 / dist:win:arm64
 
-节点库支持按中文名称、节点标识和 Playwright 方法名搜索，按 `/` 可跳转到搜索框。元素文本、绝对链接、属性、计数、可见性、页面标题等读取操作以单独卡片展示，更多设置可在「高级读取参数」中查看。
+# Linux（x64 + arm64 AppImage 与 .deb 安装包，需在 Linux 运行）
+pnpm --dir geefox-desktop run dist:linux
+# 或分别构建单架构：dist:linux:x64 / dist:linux:arm64
 
-使用「Agent 副驾」时，在「模型设置」中填入支持流式工具调用的服务地址、API Key 和模型名。也可以在启动 Agent 前设置 `GEEFOX_LLM_BASE_URL`、`GEEFOX_LLM_API_KEY` 和 `GEEFOX_LLM_MODEL`。面板保存的配置默认写入运行目录下的 `.geefox-agent-settings.json`，并优先于环境变量。
-
-Agent 试跑失败时会读取实际输入、输出和循环项，并在可恢复的情况下从该步骤单步复验。通过试跑后，Agent 还会阅读样本并验收当前流程的输出。副驾显示本轮画布改动、字段前后值和验收结果，并支持定位节点和撤销本轮。[Agent 调试、节点拆分与自定义节点设计](docs/agent-debugging-and-node-design.md)
-
-## 可视化封装节点
-
-在画布选中同一作用域内的节点，右键「封装为节点」。设置公开输入和输出后，可以使用当前浏览器现场试跑、保存到节点库或导出 `.gfn`。保存后可选择替换原选区。另一个 Core 实例可以通过节点库的「安装节点」导入该文件。
-
-节点包 v1 是一个包含 `manifest.json`、`node.json` 和 `graph.gflow.json` 的 ZIP 文件。Actuator 的 `GET /node-packages/schema` 提供字段规范。清单使用 `custom.<命名空间>.<节点名>` 和三段式版本，依赖固定为版本化类型与 SHA-256 内容摘要。公共契约声明入口、出口、参数、输出映射和页面前提。子图通过 `$input` 接收公开参数，容器内部的结果可以先写入封装本地状态，再映射为公开输出。
-
-Actuator 将本地安装的包保存在产物目录下的 `node-packages/`。流程中每个实例记录精确版本和摘要，升级后原实例可以继续按锁定版本运行。节点库的移除按钮会清除该节点的已安装版本，已有流程在重新安装原包后可继续执行。
-
-## 项目验证
-
-```powershell
-uv run pytest geefox-actuator/tests -q
-pnpm --dir geefox-orchestrator build
+# macOS（Apple Silicon arm64 + Intel x64 .dmg 安装包，需在 macOS 运行）
+pnpm --dir geefox-desktop run dist:mac
+# 或分别构建单架构：dist:mac:arm64 / dist:mac:x64
 ```
+
+仓库内置了 [build-desktop.yml](.github/workflows/build-desktop.yml) 工作流：
+- 推送 `v*` 标签（如 `git tag -a v0.0.1 -m "Release v0.0.1" && git push origin v0.0.1`）或在 GitHub Actions 手动触发后，将自动并行构建 6 个平台/架构的安装包；
+- 触发标签构建时会自动创建对应的 GitHub Release 并上传全部安装包。
+
+---
+
+## 测试与验证
+
+```bash
+# 桌面端后端测试
+uv run --no-sync --directory geefox-desktop pytest tests -q
+
+# 核心执行器与 Agent 测试
+uv run --no-sync pytest geefox-actuator/tests -q
+uv run --no-sync pytest geefox-agent/tests -q
+
+# 前端类型检查与构建校验
+pnpm --dir geefox-orchestrator run typecheck
+pnpm --dir geefox-desktop run build:web
+```
+
+---
+
+## 反馈与商业支持
+
+- 官方网站：[https://geefox.org](https://geefox.org)
+- 联系与商业授权咨询：`feedback@geefox.org`
+- 问题反馈：[GitHub Issues](https://github.com/gee-fox/geefox/issues)
+
+---
+
+## 开源与许可协议
+
+本项目采用**自定义双重许可协议（非商业源码许可协议 + 商业授权协议）**，而非 MIT 或其他常见宽松开源协议：
+
+- **非商业使用**：个人学习、学术研究、非营利公益项目及有限内部测试可依据协议免费查看、编译、修改与非商业分发源码，前提是完整保留版权声明与协议文本。
+- **商业使用**：任何企业生产部署、商业数据运营、对外 SaaS/API/云采集服务、OEM 集成或闭源商业分发，均须事前联系 `geefox.org`（`feedback@geefox.org`）购买或签署书面**商业授权协议**。
+
+完整条款请阅读根目录 [LICENSE](./LICENSE)（英文正本）与 [LICENSE.zh-CN.md](./LICENSE.zh-CN.md)（中文文本）。
+
+`Copyright (c) 2026 geefox.org`

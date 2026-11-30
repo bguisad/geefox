@@ -6,8 +6,8 @@
 
 [简体中文](./README.md) | **English**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-2563eb.svg)](#license-and-copyright)
-![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-475569.svg)
+[![License](https://img.shields.io/badge/License-Dual%20License-1d4ed8.svg)](#license-and-copyright)
+![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS%20(x64%20%2F%20arm64)-475569.svg)
 [![Website](https://img.shields.io/badge/Website-geefox.org-0f172a.svg)](https://geefox.org)
 
 </div>
@@ -18,7 +18,7 @@
 
 - [Overview](#overview)
 - [Key Features](#key-features)
-- [Architecture and Repository Layout](#architecture-and-repository-layout)
+- [Architecture and Module Layout](#architecture-and-module-layout)
 - [Installation and Getting Started](#installation-and-getting-started)
 - [Development and Packaging](#development-and-packaging)
 - [Testing and Verification](#testing-and-verification)
@@ -29,7 +29,7 @@
 
 ## Overview
 
-**GeeFox Desktop** is a cross-platform Visual Crawler workbench built on **Electron** and **GeeFox Core** (`geefox-orchestrator`, `geefox-actuator`, `geefox-agent`, `protocol`).
+**GeeFox Desktop** is the desktop Visual Crawler workbench in the unified **GeeFox** repository, built on **Electron** and the core workspace packages (`geefox-orchestrator`, `geefox-actuator`, `geefox-agent`, `protocol`).
 
 It brings together node-based workflow authoring, AI Agent reconnaissance and orchestration, multi-browser runtime management, concurrent task execution, scheduled automation, persistent data storage and delivery, and proxy pool management inside a single desktop client.
 
@@ -79,13 +79,13 @@ It brings together node-based workflow authoring, AI Agent reconnaissance and or
 
 ---
 
-## Architecture and Repository Layout
+## Architecture and Module Layout
 
-`geefox-desktop` integrates the shared packages from the `geefox-core` workspace at build time and runtime:
+`geefox-desktop/` integrates the sibling packages inside the unified repository at build time and runtime:
 
 | Directory | Responsibility |
 | :--- | :--- |
-| `geefox-desktop/` | Electron main/preload shell, Desktop React + Vite UI, FastAPI desktop backend, scheduler, SQLite/MySQL/PostgreSQL store, and cross-platform packaging scripts |
+| `geefox-desktop/` | Electron main/preload shell, Desktop React + Vite UI, FastAPI desktop backend, scheduler, SQLite/MySQL/PostgreSQL store, and multi-arch packaging scripts |
 | `geefox-orchestrator/` | Shared workflow studio UI components, FlowGram canvas editor, live debug dock, and shared UI primitives |
 | `geefox-actuator/` | Playwright execution kernel, browser/proxy session provider, `.gfn` custom node loader, and cache management |
 | `geefox-agent/` | AI Agent backend service and tooling for site reconnaissance and workflow synthesis |
@@ -97,19 +97,21 @@ It brings together node-based workflow authoring, AI Agent reconnaissance and or
 
 ### Distribution Formats
 
-| Target Platform | Formats | Python Runtime Notes |
-| :--- | :--- | :--- |
-| **Windows (x64)** | NSIS Installer (`.exe`), Portable Archive (`.zip`) | Bundles an isolated standalone Python `3.13` runtime and all core dependencies |
-| **Linux (x64)** | `AppImage`, `.deb`, `.zip` | Bundles an isolated standalone Python `3.13` runtime and all core dependencies |
-| **macOS (Apple Silicon `arm64` / `x64`)** | `.dmg`, `.zip` | Bundles an architecture-matched standalone Python `3.13` runtime and all core dependencies |
+Official releases publish **out-of-the-box native installers only** (no portable zip archives). Every installer bundles an isolated Python `3.13` runtime and all core dependencies:
+
+| Target Platform | Architectures | Installer Formats | Python Runtime Notes |
+| :--- | :--- | :--- | :--- |
+| **Windows** | `x64`, `arm64` | NSIS Installer (`.exe`) | Bundles an isolated standalone Python `3.13.17` runtime |
+| **Linux** | `x64`, `arm64` | `AppImage`, `.deb` | Bundles an isolated standalone Python `3.13` runtime |
+| **macOS** | `arm64` (Apple Silicon), `x64` (Intel) | `.dmg` | Bundles an architecture-matched standalone Python `3.13` runtime |
 
 > Note:
-> 1. Native installers (including each platform's embedded Python runtime) must be built on the corresponding host OS: Windows on Windows, Linux (`AppImage` / `.deb`) on Linux, and macOS (`.dmg` / `.zip`) on macOS for native packaging and code signing.
+> 1. Native installers (including each target's embedded Python runtime) must be built on the matching host OS: Windows on Windows, Linux (`AppImage` / `.deb`) on Linux, and macOS (`.dmg`) on macOS for native packaging and code signing.
 > 2. Packaged builds include all backend Python services and dependencies out of the box; browser binaries can use local Chrome/Edge or be installed inside **Runtime Environments**.
 
 ### First Launch
 
-1. Download and install the GeeFox Desktop package for your platform and launch the application.
+1. Download and install the GeeFox Desktop installer for your platform and architecture, then launch the application.
 2. Open **Runtime Environments** to verify or configure an available browser backend (local Chrome/Edge, Playwright Chromium, or CloakBrowser).
 3. To enable the AI Agent Copilot, open **Settings -> Agent**, configure an OpenAI-compatible Base URL, API Key, and model name, and save your settings.
 4. Open **Workflows** to create or import a workflow, run a sample test, dispatch production tasks, or register a schedule.
@@ -127,7 +129,7 @@ It brings together node-based workflow authoring, AI Agent reconnaissance and or
 
 ### 1. Install Dependencies
 
-Run the following commands from the `geefox-core` workspace root (which contains `geefox-desktop/`):
+Run the following commands from the repository root:
 
 ```bash
 # 1. Install Python workspace dependencies (Actuator, Agent, Desktop backend)
@@ -161,21 +163,20 @@ pnpm --dir geefox-desktop run dev:web
 Run platform-specific distribution builds on the matching target OS (each automatically builds web assets and bundles the matching standalone Python `3.13` runtime):
 
 ```bash
-# Windows x64 (outputs NSIS .exe and .zip)
+# Windows (outputs x64 and arm64 NSIS .exe installers)
 pnpm --dir geefox-desktop run dist:win
+# Single-arch: pnpm --dir geefox-desktop run dist:win:x64 | dist:win:arm64
 
-# Linux x64 (run on Linux; outputs AppImage, .deb, and .zip)
+# Linux (run on Linux; outputs x64 and arm64 AppImage + .deb installers)
 pnpm --dir geefox-desktop run dist:linux
+# Single-arch: pnpm --dir geefox-desktop run dist:linux:x64 | dist:linux:arm64
 
-# macOS (run on macOS; outputs Apple Silicon arm64 and Intel x64 .dmg and .zip)
+# macOS (run on macOS; outputs arm64 and x64 .dmg installers)
 pnpm --dir geefox-desktop run dist:mac
-
-# Or build Apple Silicon (arm64) / Intel (x64) individually on macOS
-pnpm --dir geefox-desktop run dist:mac:arm64
-pnpm --dir geefox-desktop run dist:mac:x64
+# Single-arch: pnpm --dir geefox-desktop run dist:mac:arm64 | dist:mac:x64
 ```
 
-Build outputs are written to `geefox-desktop/release/`. A ready-to-use multi-OS GitHub Actions workflow is also available at `.github/workflows/build-desktop.yml`.
+Build outputs are written to `geefox-desktop/release/`. The 6-architecture CI pipeline is defined in [build-desktop.yml](../.github/workflows/build-desktop.yml).
 
 ---
 
@@ -199,12 +200,14 @@ pnpm --dir geefox-desktop run build:web
 ## Feedback and Support
 
 - Website: [https://geefox.org](https://geefox.org)
-- Email: `feedback@geefox.org`
+- Support & Commercial Licensing: `feedback@geefox.org`
 
 ---
 
 ## License and Copyright
 
-Licensed under the [MIT License](https://opensource.org/licenses/MIT).
+Governed by the **GeeFox Dual License (Non-Commercial Source License + Commercial License)**.
 
-`Copyright © 2026 geefox.org`
+Personal learning, academic research, and non-commercial use are permitted free of charge under the Non-Commercial Source License; any enterprise production, SaaS/API service, or commercial redistribution requires a separate written Commercial License from `geefox.org`. See [LICENSE](../LICENSE) and [LICENSE.zh-CN.md](../LICENSE.zh-CN.md).
+
+`Copyright (c) 2026 geefox.org`

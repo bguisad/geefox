@@ -1,0 +1,146 @@
+name: Build and Release GeeFox Desktop
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            os: windows-latest
+            dist_script: dist:win:x64
+            artifact_name: geefox-desktop-windows-x64
+            target_os: windows
+          - label: Windows arm64
+            os: windows-latest
+            dist_script: dist:win:arm64
+            artifact_name: geefox-desktop-windows-arm64
+            target_os: windows
+          - label: Linux x64
+            os: ubuntu-24.04
+            dist_script: dist:linux:x64
+            artifact_name: geefox-desktop-linux-x64
+            target_os: linux
+          - label: Linux arm64
+            os: ubuntu-24.04
+            dist_script: dist:linux:arm64
+            artifact_name: geefox-desktop-linux-arm64
+            target_os: linux
+          - label: macOS arm64
+            os: macos-14
+            dist_script: dist:mac:arm64
+            artifact_name: geefox-desktop-macos-arm64
+            target_os: macos
+          - label: macOS x64
+            os: macos-14
+            dist_script: dist:mac:x64
+            artifact_name: geefox-desktop-macos-x64
+            target_os: macos
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: |
+            geefox-orchestrator/pnpm-lock.yaml
+            geefox-desktop/pnpm-lock.yaml
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install frontend and desktop Node dependencies
+        run: |
+          pnpm --dir geefox-orchestrator install --frozen-lockfile
+          pnpm --dir geefox-desktop install --frozen-lockfile
+
+      - name: Build Windows or Linux installer
+        if: matrix.target_os != 'macos'
+        run: pnpm --dir geefox-desktop run ${{ matrix.dist_script }}
+
+      - name: Build macOS installer
+        if: matrix.target_os == 'macos'
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' && 'true' || 'false' }}
+        run: pnpm --dir geefox-desktop run ${{ matrix.dist_script }}
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: |
+            geefox-desktop/release/*.exe
+            geefox-desktop/release/*.AppImage
+            geefox-desktop/release/*.deb
+            geefox-desktop/release/*.dmg
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List downloaded installers
+        run: ls -lh release-assets
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          NOTES_FILE="$(mktemp)"
+          cat > "$NOTES_FILE" << 'EOF'
+          ## GeeFox Desktop Release
+
+          Out-of-the-box installers (each includes an embedded standalone Python 3.13 runtime):
+
+          - Windows: `Setup-*-x64.exe`, `Setup-*-arm64.exe`
+          - Linux: `Linux-x64.AppImage`, `Linux-arm64.AppImage`, `Linux-amd64.deb`, `Linux-arm64.deb`
+          - macOS: `macOS-arm64.dmg` (Apple Silicon), `macOS-x64.dmg` (Intel)
+
+          Licensed under the **GeeFox Dual License** (Non-Commercial Source License + Commercial License).
+          For commercial licensing inquiries, contact `feedback@geefox.org` or visit https://geefox.org.
+          EOF
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "${{ github.repository }}" \
+              --title "GeeFox Desktop $TAG" \
+              --notes-file "$NOTES_FILE"
+          fi

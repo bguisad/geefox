@@ -4,8 +4,8 @@ __pycache__/
 .venv/
 venv/
 *.egg-info/
-dist/
-build/
+/dist/
+/build/
 .pytest_cache/
 .ruff_cache/
 
@@ -18,5 +18,5 @@ geefox-orchestrator/dist/
 # Runtime artifacts & env
 .env
 .geefox-agent-settings.json
-artifacts/
+/artifacts/
 *.log
