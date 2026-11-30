@@ -38,12 +38,12 @@ jobs:
             artifact_name: geefox-desktop-linux-arm64
             target_os: linux
           - label: macOS arm64
-            os: macos-14
+            os: macos-15
             dist_script: dist:mac:arm64
             artifact_name: geefox-desktop-macos-arm64
             target_os: macos
           - label: macOS x64
-            os: macos-14
+            os: macos-15
             dist_script: dist:mac:x64
             artifact_name: geefox-desktop-macos-x64
             target_os: macos
