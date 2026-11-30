@@ -6,6 +6,7 @@
 !/build/icon.ico
 !/build/icon.png
 !/build/installer.nsh
+!/build/entitlements.mac.plist
 *.tsbuildinfo
 .vite/
 

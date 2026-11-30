@@ -219,16 +219,40 @@ function writeCachedBootstrapJson(rawText) {
   }
 }
 
-function resolvePythonBin() {
-  if (app.isPackaged && process.platform === "win32") {
+function resolveBundledPythonBin() {
+  if (process.platform === "win32") {
     return path.join(resourcesRoot, "python", "python.exe");
+  }
+  const unixCandidates = [
+    path.join(resourcesRoot, "python", "bin", "python3"),
+    path.join(resourcesRoot, "python", "bin", "python"),
+  ];
+  return unixCandidates.find((candidate) => fs.existsSync(candidate)) ?? null;
+}
+
+function isBundledPython(pythonBin) {
+  const bundledRoot = path.resolve(resourcesRoot, "python");
+  const resolved = path.resolve(pythonBin);
+  return resolved === bundledRoot || resolved.startsWith(`${bundledRoot}${path.sep}`);
+}
+
+function resolvePythonBin() {
+  if (app.isPackaged) {
+    if (process.platform === "win32") {
+      return path.join(resourcesRoot, "python", "python.exe");
+    }
+    const bundled = resolveBundledPythonBin();
+    if (bundled) return bundled;
   }
   if (process.env.GEEFOX_PYTHON_PATH && fs.existsSync(process.env.GEEFOX_PYTHON_PATH)) {
     return process.env.GEEFOX_PYTHON_PATH;
   }
   const candidates = [
     path.join(resourcesRoot, "python", "python.exe"),
+    path.join(resourcesRoot, "python", "bin", "python3"),
+    path.join(resourcesRoot, "python", "bin", "python"),
     path.join(resourcesRoot, ".venv", "Scripts", "python.exe"),
+    path.join(resourcesRoot, ".venv", "bin", "python"),
     path.join(repoRoot, ".venv", "Scripts", "python.exe"),
     path.join(repoRoot, ".venv", "bin", "python"),
   ];
@@ -236,6 +260,33 @@ function resolvePythonBin() {
     if (fs.existsSync(candidate)) return candidate;
   }
   return process.platform === "win32" ? "python" : "python3";
+}
+
+function buildBackendPythonPath(backendParent) {
+  return [
+    backendParent,
+    path.join(resourcesRoot, "python_src"),
+    path.join(repoRoot, "geefox-actuator", "src"),
+    path.join(repoRoot, "geefox-agent", "src"),
+    process.env.PYTHONPATH || "",
+  ]
+    .filter((entry) => entry && fs.existsSync(entry))
+    .join(path.delimiter);
+}
+
+function buildCleanPythonEnv(pythonBin, extraEnv = {}) {
+  const env = { ...process.env };
+  delete env.PYTHONHOME;
+  delete env.VIRTUAL_ENV;
+  if (isBundledPython(pythonBin)) {
+    env.PYTHONNOUSERSITE = "1";
+  }
+  return {
+    ...env,
+    PYTHONIOENCODING: "utf-8",
+    PYTHONUTF8: "1",
+    ...extraEnv,
+  };
 }
 
 function resolveUnpackedBackendDir() {
@@ -264,12 +315,14 @@ function resolveDesktopDataDirectory() {
 async function dataMigrationCommand(operation, target, source) {
   const python = resolvePythonBin();
   const backendDir = resolveUnpackedBackendDir();
+  const backendParent = path.dirname(backendDir);
+  const pyPath = buildBackendPythonPath(backendParent);
   const { stdout } = await execFileAsync(python, [
     "-X", "utf8", "-B", "-m", "backend.data_migration", operation, app.getPath("userData"), target,
     ...(source ? ["--source", source] : []),
   ], {
-    cwd: path.dirname(backendDir),
-    env: { ...process.env, PYTHONUTF8: "1" },
+    cwd: backendParent,
+    env: buildCleanPythonEnv(python, pyPath ? { PYTHONPATH: pyPath } : {}),
     windowsHide: true,
   });
   const result = JSON.parse(stdout);
@@ -413,6 +466,17 @@ async function stopRemainingWorkers() {
   }));
   const deadline = Date.now() + 1500;
   while (remaining.some(workerIsRunning) && Date.now() < deadline) await sleep(80);
+  if (process.platform !== "win32") {
+    for (const proc of remaining) {
+      if (workerIsRunning(proc)) {
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
 }
 
 function flushShutdownPaintedWaiters() {
@@ -689,25 +753,12 @@ async function startBackendSidecar() {
   const pythonBin = resolvePythonBin();
   const backendDir = resolveUnpackedBackendDir();
   const backendParent = path.dirname(backendDir);
-  const pyPath = [
-    backendParent,
-    path.join(resourcesRoot, "python_src"),
-    path.join(repoRoot, "geefox-actuator", "src"),
-    path.join(repoRoot, "geefox-agent", "src"),
-    process.env.PYTHONPATH || "",
-  ]
-    .filter((p) => p && fs.existsSync(p))
-    .join(path.delimiter);
+  const pyPath = buildBackendPythonPath(backendParent);
 
   const userDataDir = resolveDesktopDataDirectory();
   fs.mkdirSync(userDataDir, { recursive: true });
   const serverScript = path.join(backendDir, "server.py");
-  const baseEnv = {
-    ...process.env,
-    PYTHONPATH: pyPath,
-    PYTHONIOENCODING: "utf-8",
-    PYTHONUTF8: "1",
-  };
+  const baseEnv = buildCleanPythonEnv(pythonBin, pyPath ? { PYTHONPATH: pyPath } : {});
   lastPythonEnv = { pythonBin, userDataDir, baseEnv };
 
   if (await isDesktopBackendAlive() || sidecarsClosing) return;

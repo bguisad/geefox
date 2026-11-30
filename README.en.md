@@ -99,11 +99,13 @@ It brings together node-based workflow authoring, AI Agent reconnaissance and or
 
 | Target Platform | Formats | Python Runtime Notes |
 | :--- | :--- | :--- |
-| **Windows (x64)** | NSIS Installer (`.exe`), Portable Archive (`.zip`) | Bundles an embedded Python `3.13.17` runtime for out-of-the-box startup |
-| **Linux (x64)** | `AppImage`, `.deb`, `.zip` | Uses `GEEFOX_PYTHON_PATH`, `.venv`, or system `python3` (Python 3.12+ with Core dependencies installed) |
-| **macOS (Apple Silicon `arm64` / `x64`)** | `.dmg`, `.zip` | Uses `GEEFOX_PYTHON_PATH`, `.venv`, or system `python3` (Python 3.12+ with Core dependencies installed) |
+| **Windows (x64)** | NSIS Installer (`.exe`), Portable Archive (`.zip`) | Bundles an isolated standalone Python `3.13` runtime and all core dependencies |
+| **Linux (x64)** | `AppImage`, `.deb`, `.zip` | Bundles an isolated standalone Python `3.13` runtime and all core dependencies |
+| **macOS (Apple Silicon `arm64` / `x64`)** | `.dmg`, `.zip` | Bundles an architecture-matched standalone Python `3.13` runtime and all core dependencies |
 
-> Note: Due to native packaging toolchains and OS code-signing requirements, Linux installers (`AppImage` / `.deb`) must be built on Linux, and macOS packages (`.dmg` / `.zip`) must be built and signed on macOS.
+> Note:
+> 1. Native installers (including each platform's embedded Python runtime) must be built on the corresponding host OS: Windows on Windows, Linux (`AppImage` / `.deb`) on Linux, and macOS (`.dmg` / `.zip`) on macOS for native packaging and code signing.
+> 2. Packaged builds include all backend Python services and dependencies out of the box; browser binaries can use local Chrome/Edge or be installed inside **Runtime Environments**.
 
 ### First Launch
 
@@ -156,20 +158,24 @@ pnpm --dir geefox-desktop run dev:web
 
 ### 3. Build Installers
 
-Run platform-specific distribution builds on the matching target OS:
+Run platform-specific distribution builds on the matching target OS (each automatically builds web assets and bundles the matching standalone Python `3.13` runtime):
 
 ```bash
-# Windows x64 (builds web assets, embeds Windows Python runtime, outputs NSIS .exe and .zip)
+# Windows x64 (outputs NSIS .exe and .zip)
 pnpm --dir geefox-desktop run dist:win
 
-# Linux x64 (run on Linux; outputs AppImage and .deb)
+# Linux x64 (run on Linux; outputs AppImage, .deb, and .zip)
 pnpm --dir geefox-desktop run dist:linux
 
-# macOS (run on macOS; outputs x64 / arm64 .dmg and .zip)
+# macOS (run on macOS; outputs Apple Silicon arm64 and Intel x64 .dmg and .zip)
 pnpm --dir geefox-desktop run dist:mac
+
+# Or build Apple Silicon (arm64) / Intel (x64) individually on macOS
+pnpm --dir geefox-desktop run dist:mac:arm64
+pnpm --dir geefox-desktop run dist:mac:x64
 ```
 
-Build outputs are written to `geefox-desktop/release/`.
+Build outputs are written to `geefox-desktop/release/`. A ready-to-use multi-OS GitHub Actions workflow is also available at `.github/workflows/build-desktop.yml`.
 
 ---
 

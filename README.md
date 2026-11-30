@@ -99,11 +99,13 @@
 
 | 目标平台 | 分发格式 | Python 运行时说明 |
 | :--- | :--- | :--- |
-| **Windows (x64)** | NSIS 安装包（`.exe`）、便携压缩包（`.zip`） | 已内置独立 Python `3.13.17` 运行时，安装后开箱即用 |
-| **Linux (x64)** | `AppImage`、`.deb`、`.zip` | 当前未内嵌 Python，需目标机器具备 Python 3.12+（或 `.venv`）并安装依赖 |
-| **macOS (Apple Silicon `arm64` / `x64`)** | `.dmg`、`.zip` | 当前未内嵌 Python，需目标机器具备 Python 3.12+（或 `.venv`）并安装依赖 |
+| **Windows (x64)** | NSIS 安装包（`.exe`）、便携压缩包（`.zip`） | 已内置独立 Python `3.13` 运行时与全部核心依赖，安装后开箱即用 |
+| **Linux (x64)** | `AppImage`、`.deb`、`.zip` | 已内置独立 Python `3.13` 运行时与全部核心依赖，安装/解压后开箱即用 |
+| **macOS (Apple Silicon `arm64` / `x64`)** | `.dmg`、`.zip` | 已内置对应架构独立 Python `3.13` 运行时与全部核心依赖，安装后开箱即用 |
 
-> 注意：由于底层打包工具与系统签名机制限制，Linux 安装包（`AppImage` / `.deb`）需在 Linux 环境下构建，macOS 安装包（`.dmg` / `.zip`）必须在 macOS 环境下构建并完成代码签名。
+> 注意：
+> 1. 跨平台原生安装包（包含对应架构独立 Python 运行时）需在匹配的系统下构建：Windows 包在 Windows 下构建，Linux 包在 Linux（如 `ubuntu-latest` / WSL2）下构建，macOS 包（`.dmg` / `.zip`）需在 macOS 下构建与签名。
+> 2. 安装包内置了后端服务端与核心 Python 依赖；浏览器内核可通过「运行环境」使用本机 Chrome/Edge，或直接在应用内一键安装 Playwright Chromium / CloakBrowser。
 
 ### 首次启动指引
 
@@ -156,20 +158,24 @@ pnpm --dir geefox-desktop run dev:web
 
 ### 3. 编译安装包
 
-请在对应目标操作系统下执行相应平台的打包脚本：
+请在对应目标操作系统下执行相应平台的打包脚本（均会自动构建前端资源与对应平台内置独立 Python `3.13` 运行时）：
 
 ```bash
-# Windows x64（构建前端 + 生成内置 Windows Python 运行时 + 输出 NSIS .exe 与 .zip）
+# Windows x64（输出 NSIS .exe 与 .zip）
 pnpm --dir geefox-desktop run dist:win
 
-# Linux x64（需在 Linux 环境运行，输出 AppImage 与 .deb）
+# Linux x64（需在 Linux 环境运行，输出 AppImage、.deb 与 .zip）
 pnpm --dir geefox-desktop run dist:linux
 
-# macOS（需在 macOS 环境运行，输出 x64 / arm64 的 .dmg 与 .zip）
+# macOS（需在 macOS 环境运行，同时输出 Apple Silicon arm64 与 Intel x64 的 .dmg 与 .zip）
 pnpm --dir geefox-desktop run dist:mac
+
+# 或在 macOS 上按需单独构建 Apple Silicon (arm64) / Intel (x64)
+pnpm --dir geefox-desktop run dist:mac:arm64
+pnpm --dir geefox-desktop run dist:mac:x64
 ```
 
-打包产物默认输出至 `geefox-desktop/release/` 目录。
+打包产物默认输出至 `geefox-desktop/release/` 目录；仓库根目录的 `.github/workflows/build-desktop.yml` 已内置 Windows / Linux / macOS 三平台矩阵自动化构建配置。
 
 ---
 
