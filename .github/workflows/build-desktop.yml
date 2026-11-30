@@ -37,15 +37,10 @@ jobs:
             dist_script: dist:linux:arm64
             artifact_name: geefox-desktop-linux-arm64
             target_os: linux
-          - label: macOS arm64
+          - label: macOS arm64 & x64
             os: macos-15
-            dist_script: dist:mac:arm64
-            artifact_name: geefox-desktop-macos-arm64
-            target_os: macos
-          - label: macOS x64
-            os: macos-15
-            dist_script: dist:mac:x64
-            artifact_name: geefox-desktop-macos-x64
+            dist_script: dist:mac
+            artifact_name: geefox-desktop-macos
             target_os: macos
 
     steps:
@@ -83,10 +78,18 @@ jobs:
       - name: Build macOS installer
         if: matrix.target_os == 'macos'
         env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' && 'true' || 'false' }}
-        run: pnpm --dir geefox-desktop run ${{ matrix.dist_script }}
+          APPLE_CSC_LINK: ${{ secrets.CSC_LINK }}
+          APPLE_CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: |
+          if [ -n "$APPLE_CSC_LINK" ]; then
+            export CSC_LINK="$APPLE_CSC_LINK"
+            export CSC_KEY_PASSWORD="$APPLE_CSC_KEY_PASSWORD"
+            export CSC_IDENTITY_AUTO_DISCOVERY=true
+          else
+            unset CSC_LINK CSC_KEY_PASSWORD
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          pnpm --dir geefox-desktop run ${{ matrix.dist_script }}
 
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
