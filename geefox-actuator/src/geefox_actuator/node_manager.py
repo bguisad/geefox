@@ -1359,12 +1359,15 @@ class NodeManagerStore:
         if target_id == "builtin.cache":
             driver = str(values.get("driver") or "sqlite_local")
             if driver == "sqlite_local":
+                from geefox_actuator.engine.nodes.cache_nodes import ensure_sqlite_cache_schema  # noqa: PLC0415
+
                 db_name = str(values.get("dbName") or "cache.db").strip()
                 db_dir = (self.root.parent / "cache").resolve()
                 db_dir.mkdir(parents=True, exist_ok=True)
                 db_path = (db_dir / Path(db_name).name).resolve()
                 with sqlite3.connect(db_path, timeout=5.0) as conn:
-                    conn.execute("CREATE TABLE IF NOT EXISTS cache_entries (k TEXT PRIMARY KEY, v TEXT, expires_at REAL)")
+                    conn.execute("PRAGMA journal_mode=WAL")
+                    ensure_sqlite_cache_schema(conn)
                     conn.execute("SELECT COUNT(*) FROM cache_entries").fetchone()
                 return f"本地 SQLite 缓存就绪：{db_path.name}"
             if driver == "redis":

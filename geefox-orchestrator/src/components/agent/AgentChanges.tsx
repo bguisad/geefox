@@ -3,7 +3,7 @@ import { Disclosure } from "@/components/ui/Disclosure";
 import { GitCompareArrows, Target, Undo2 } from "lucide-react";
 import { getNodeIcon } from "@/components/nodeVisuals";
 import { NODE_SPEC_MAP, type GFlowNode, type GFlowWorkflow } from "@/protocol/types";
-import { useWorkflowStore } from "@/store/useWorkflowStore";
+import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 
 type FieldChange = { label: string; before?: string; after?: string };
 type DiffLine = { kind: "insert" | "delete" | "context"; text: string };
@@ -120,7 +120,7 @@ function ChangesList({ fields, added = false }: { fields: FieldChange[]; added?:
 
 export function AgentChanges({ report }: { report: AgentChangesReport }) {
   const workflow = useWorkflowStore((s) => s.workflow);
-  const canUndo = useWorkflowStore((s) => s.workflow === report.workflow && s.past.length > 0 && !s.isRunning && !s.agentStreaming);
+  const canUndo = useWorkflowStore((s) => s.workflow === report.workflow && s.past.length > 0 && !s.isRunning && !isAgentEditing(s));
   if (!report.nodes.length && !report.edges.length && !report.metadata.length) return null;
   const summary = [
     report.nodes.length && `${report.nodes.length} 个节点`,

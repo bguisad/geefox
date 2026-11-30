@@ -2,8 +2,10 @@ import { StudioButton } from "@/components/ui/StudioButton";
 import { Input, Modal, Table } from "@arco-design/web-react";
 import { StudioSelect as Select } from "@/components/ui/StudioSelect";
 import { useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { ChevronLeft, ChevronRight, Download, LocateFixed, Search } from "lucide-react";
+import { Download, LocateFixed, Search } from "lucide-react";
 import { Disclosure } from "@/components/ui/Disclosure";
+import { StudioPagination } from "@/components/ui/StudioPagination";
+import { JsonViewer } from "@/components/ui/JsonViewer";
 import type { StepTrace } from "@/protocol/types";
 
 const PAGE_SIZE = 25;
@@ -171,13 +173,24 @@ export function DatasetInspector({ name, rows, traces = [], onTrace, compact = f
       }}><LocateFixed size={14} /> 定位{traces[source].nodeType === "output.emit" ? "输出步骤" : "提取步骤"}</StudioButton> : null}>
       <div className="dataset-record">
         <p>{name}</p>
-        <pre>{JSON.stringify(rows[selected], null, 2)}</pre>
+        <JsonViewer data={rows[selected]} defaultExpandDepth={3} maxHeight="56vh" />
       </div>
     </Modal>}
-    {pageCount > 1 && <div className="flex items-center justify-end gap-2">
-      <StudioButton type="button" className="studio-icon-button" aria-label="上一页数据" disabled={!current} onClick={() => { setPage(current - 1); setSelected(null); }}><ChevronLeft size={15} /></StudioButton>
-      <span>第 {current + 1} / {pageCount} 页 · {filtered.length} 条</span>
-      <StudioButton type="button" className="studio-icon-button" aria-label="下一页数据" disabled={current + 1 >= pageCount} onClick={() => { setPage(current + 1); setSelected(null); }}><ChevronRight size={15} /></StudioButton>
-    </div>}
+    {pageCount > 1 && (
+      <StudioPagination
+        as="nav"
+        compact
+        className="dataset-pagination"
+        ariaLabel="数据集分页"
+        page={current + 1}
+        totalPages={pageCount}
+        totalItems={filtered.length}
+        itemUnit="条"
+        onPageChange={(nextPage) => {
+          setPage(nextPage - 1);
+          setSelected(null);
+        }}
+      />
+    )}
   </section>;
 }

@@ -40,6 +40,8 @@ async def exec_flow_start(
     node: GFlowNode,
     session: BrowserSession,
     scope: ExecutionScope,
+    *,
+    proxy_context: Any = None,
 ) -> dict[str, Any]:
     cfg = node.config
     browser_mode = str(resolve_value(cfg.get("browserMode", "lazy"), scope) or "lazy").strip()
@@ -49,13 +51,61 @@ async def exec_flow_start(
     locale = str(resolve_value(cfg.get("locale", "zh-CN"), scope) or "zh-CN").strip()
     tz = str(resolve_value(cfg.get("timezoneId", "Asia/Shanghai"), scope) or "Asia/Shanghai").strip()
     proxy_url = str(resolve_value(cfg.get("proxyUrl", ""), scope) or "").strip()
+    raw_proxy_mode = resolve_value(cfg.get("proxyMode", "inherit"), scope)
+    proxy_mode = str(raw_proxy_mode or "inherit").strip().lower()
+    if "proxyMode" not in cfg and proxy_url:
+        proxy_mode = "custom"
+    proxy_profile_id = str(resolve_value(cfg.get("proxyProfileId", ""), scope) or "").strip() or None
+    sync_proxy_tz = bool(resolve_value(cfg.get("syncProxyTimezone", False), scope))
+
+    from ...browser.proxy import ProxySpec, resolve_proxy_spec_from_context
+
+    proxy_spec: ProxySpec | None = None
+    proxy_timezone = ""
+    effective_mode = proxy_mode
+
+    default_override = getattr(proxy_context, "default_override", None) if proxy_context is not None else None
+    if isinstance(default_override, dict) and default_override:
+        if default_override.get("direct"):
+            effective_mode = "direct"
+            proxy_spec = None
+        else:
+            proxy_spec = ProxySpec.from_dict(default_override)
+            effective_mode = "profile"
+            proxy_timezone = str(default_override.get("timezone") or "").strip()
+    elif proxy_mode == "direct":
+        proxy_spec = None
+    elif proxy_mode in ("profile", "custom"):
+        if proxy_mode == "profile" and proxy_context is not None:
+            prof_dict = proxy_context.resolve_profile(proxy_profile_id)
+            if isinstance(prof_dict, dict):
+                proxy_spec = ProxySpec.from_dict(prof_dict)
+                proxy_timezone = str(prof_dict.get("timezone") or "").strip()
+        else:
+            proxy_spec = resolve_proxy_spec_from_context(
+                mode=proxy_mode,
+                profile_id=proxy_profile_id,
+                custom_url=proxy_url,
+                proxy_context=proxy_context,
+            )
+    else:
+        # Plan A inherit: stay direct unless caller explicitly injected fallback
+        proxy_spec = None
+
+    if sync_proxy_tz and proxy_timezone:
+        tz = proxy_timezone
 
     if browser_mode == "none":
+        session.active_http_proxy = proxy_spec
+        session.active_browser_proxy = None
+        session.explicit_direct_proxy = effective_mode == "direct"
         session.set_browser_disabled(True)
         return {
             "startedAt": utc_now_iso(),
             "viewport": {"width": vw, "height": vh},
             "browserMode": "none",
+            "proxyMode": effective_mode,
+            "proxyLabel": proxy_spec.display_label if proxy_spec else "direct",
         }
 
     ctx_opts: dict[str, Any] = {
@@ -65,8 +115,18 @@ async def exec_flow_start(
     }
     if ua:
         ctx_opts["user_agent"] = ua
-    if proxy_url:
-        ctx_opts["proxy"] = {"server": proxy_url}
+
+    prev_browser_proxy = session.active_browser_proxy
+    prev_explicit_direct = session.explicit_direct_proxy
+    session.active_http_proxy = proxy_spec
+    session.active_browser_proxy = proxy_spec
+    session.explicit_direct_proxy = effective_mode == "direct"
+    if proxy_spec is not None:
+        pw_proxy = await session.resolve_playwright_proxy(proxy_spec)
+        if pw_proxy:
+            ctx_opts["proxy"] = pw_proxy
+    elif effective_mode == "direct":
+        ctx_opts["proxy"] = None
 
     headers = {k: str(v) for k, v in resolve_kv_pairs(cfg.get("extraHeaders", []), scope).items()}
     if ua and "User-Agent" not in headers:
@@ -89,13 +149,27 @@ async def exec_flow_start(
         blocked_types=blocked_set,
         viewport={"width": vw, "height": vh},
     )
-    if browser_mode == "eager" or session.is_started:
+    proxy_changed = (prev_browser_proxy != proxy_spec) or (
+        prev_explicit_direct != (effective_mode == "direct")
+    )
+    if session.is_started and proxy_changed:
+        await session.switch_proxy(
+            proxy_spec,
+            apply_scope="all",
+            preserve_state=False,
+            reopen_url=False,
+            sync_timezone=sync_proxy_tz,
+        )
+        session.explicit_direct_proxy = effective_mode == "direct"
+    elif browser_mode == "eager" or session.is_started:
         await session.ensure_started(**ctx_opts)
 
     return {
         "startedAt": utc_now_iso(),
         "viewport": {"width": vw, "height": vh},
         "browserMode": browser_mode,
+        "proxyMode": effective_mode,
+        "proxyLabel": proxy_spec.display_label if proxy_spec else "direct",
     }
 
 

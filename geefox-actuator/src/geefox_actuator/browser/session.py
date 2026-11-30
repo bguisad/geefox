@@ -23,6 +23,12 @@ from playwright.async_api import BrowserContext, Error as PlaywrightError, Page,
 from geefox_actuator.browser.dom_distiller import distill_live_dom, pick_element_at_point
 from geefox_actuator.browser.locator import test_and_highlight_locator
 from geefox_actuator.browser.provider import BrowserProvider, create_browser_provider
+from geefox_actuator.browser.proxy import (
+    LocalProxyBridge,
+    ProxySpec,
+    needs_local_socks_bridge,
+    proxy_spec_to_playwright_dict,
+)
 from geefox_actuator.models.events import LocatorTestResult, utc_now_iso
 
 
@@ -86,6 +92,30 @@ class ArtifactStore:
                 writer.writerow({k: json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v for k, v in r.items()})
             payload = buf.getvalue().encode("utf-8-sig")
             mime = "text/csv"
+        elif ext == "xlsx":
+            from openpyxl import Workbook
+
+            wb = Workbook()
+            ws = wb.active
+            ws.title = (dataset_name or "data")[:31]
+            dict_rows = [r if isinstance(r, dict) else {"value": r} for r in items]
+            headers = list(dict.fromkeys(k for r in dict_rows for k in r.keys())) or ["value"]
+            ws.append(headers)
+            for r in dict_rows:
+                row_vals = []
+                for h in headers:
+                    v = r.get(h)
+                    if isinstance(v, (dict, list)):
+                        row_vals.append(json.dumps(v, ensure_ascii=False, default=str))
+                    elif v is None or isinstance(v, (str, int, float, bool)):
+                        row_vals.append(v)
+                    else:
+                        row_vals.append(str(v))
+                ws.append(row_vals)
+            out_buf = io.BytesIO()
+            wb.save(out_buf)
+            payload = out_buf.getvalue()
+            mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         else:
             payload = json.dumps(items, ensure_ascii=False, indent=2, default=str).encode("utf-8")
             mime = "application/json"
@@ -172,6 +202,11 @@ class BrowserSession:
         self.browser_revision = 0
         self._preview_popup: tuple[Page, str, float] | None = None
         self._preview_press: PreviewPress | None = None
+        self.active_http_proxy: ProxySpec | None = None
+        self.active_browser_proxy: ProxySpec | None = None
+        self.explicit_direct_proxy: bool = False
+        self._active_proxy_bridge: LocalProxyBridge | None = None
+        self._rotate_cursors: dict[str, int] = {}
 
     @property
     def is_started(self) -> bool:
@@ -238,6 +273,8 @@ class BrowserSession:
 
         merged_opts = {**(pending.get("ctx_opts", {}) if pending else {}), **context_opts}
         merged_opts.setdefault("viewport", {"width": 1440, "height": 900})
+        if self.explicit_direct_proxy and "proxy" not in merged_opts:
+            merged_opts["proxy"] = None
         self.context = await self.provider.new_context(**merged_opts)
         page = await self.context.new_page()
         self.push_page(page)
@@ -246,6 +283,120 @@ class BrowserSession:
             self._pending_browser_config = None
             await self.apply_browser_config(page, pending)
         return page
+
+    async def _stop_proxy_bridge(self) -> None:
+        if self._active_proxy_bridge is not None:
+            bridge, self._active_proxy_bridge = self._active_proxy_bridge, None
+            await bridge.close()
+
+    async def resolve_playwright_proxy(self, spec: ProxySpec | None) -> dict[str, str] | None:
+        await self._stop_proxy_bridge()
+        if spec is None:
+            return None
+        if needs_local_socks_bridge(spec):
+            bridge = LocalProxyBridge(spec)
+            local_url = await bridge.start()
+            self._active_proxy_bridge = bridge
+            pw_cfg: dict[str, str] = {"server": local_url}
+            if spec.bypass:
+                pw_cfg["bypass"] = spec.bypass
+            return pw_cfg
+        return proxy_spec_to_playwright_dict(spec)
+
+    def next_rotation_index(self, bucket_key: str, pool_size: int) -> int:
+        if pool_size <= 0:
+            return 0
+        idx = self._rotate_cursors.get(bucket_key, 0) % pool_size
+        self._rotate_cursors[bucket_key] = idx + 1
+        return idx
+
+    async def switch_proxy(
+        self,
+        spec: ProxySpec | None,
+        *,
+        apply_scope: str = "all",
+        preserve_state: bool = True,
+        reopen_url: bool = False,
+        sync_timezone: bool = False,
+    ) -> dict[str, Any]:
+        scope_norm = apply_scope if apply_scope in ("all", "http_only", "browser_only") else "all"
+        if scope_norm in ("all", "http_only"):
+            self.active_http_proxy = spec
+        context_restarted = False
+
+        if scope_norm in ("all", "browser_only"):
+            self.active_browser_proxy = spec
+            self.explicit_direct_proxy = spec is None
+            pw_proxy = await self.resolve_playwright_proxy(spec)
+
+            if not self._started or self.context is None:
+                pending = self._pending_browser_config or {
+                    "ctx_opts": {}, "headers": {}, "cookies": [], "blocked_types": set(), "viewport": None,
+                }
+                ctx_opts = dict(pending.get("ctx_opts") or {})
+                if pw_proxy is not None:
+                    ctx_opts["proxy"] = pw_proxy
+                else:
+                    ctx_opts["proxy"] = None
+                if sync_timezone and spec is not None and spec.timezone:
+                    ctx_opts["timezone_id"] = spec.timezone
+                pending["ctx_opts"] = ctx_opts
+                self._pending_browser_config = pending
+            else:
+                prev_url = ""
+                with suppress(RuntimeError):
+                    cur = self.current_page.url
+                    if cur and cur.startswith(("http://", "https://")):
+                        prev_url = cur
+                saved_storage: dict[str, Any] | None = None
+                if preserve_state:
+                    with suppress(Exception):
+                        saved_storage = await self.context.storage_state(indexed_db=True)
+
+                old_ctx = self.context
+                old_pending = dict(self._pending_browser_config or {})
+                ctx_opts = dict(old_pending.get("ctx_opts") or {})
+                ctx_opts.setdefault("viewport", {"width": 1440, "height": 900})
+                ctx_opts["proxy"] = pw_proxy
+                if sync_timezone and spec is not None and spec.timezone:
+                    ctx_opts["timezone_id"] = spec.timezone
+                if saved_storage is not None:
+                    ctx_opts["storage_state"] = saved_storage
+
+                for p in list(self._page_stack):
+                    if not p.is_closed():
+                        with suppress(Exception):
+                            await p.close()
+                self._page_stack.clear()
+                self._owned_pages.clear()
+                self._retained_pages.clear()
+
+                self.context = await self.provider.recreate_context(old_ctx, **ctx_opts)
+                new_page = await self.context.new_page()
+                self.push_page(new_page)
+                self.browser_revision += 1
+                context_restarted = True
+
+                reapply = {
+                    "headers": old_pending.get("headers") or {},
+                    "blocked_types": old_pending.get("blocked_types") or set(),
+                    "viewport": old_pending.get("viewport"),
+                }
+                if any(reapply.values()):
+                    with suppress(Exception):
+                        await self.apply_browser_config(new_page, reapply)
+                if reopen_url and prev_url:
+                    with suppress(Exception):
+                        await new_page.goto(prev_url, wait_until="domcontentloaded", timeout=15000)
+
+        return {
+            "switched": True,
+            "contextRestarted": context_restarted,
+            **(spec.to_summary_dict() if spec is not None else {
+                "id": None, "name": "直连", "protocol": "direct", "host": "", "port": 0,
+                "countryCode": None, "timezone": None, "exitIp": None,
+            }),
+        }
 
     @property
     def current_page(self) -> Page:
@@ -622,9 +773,13 @@ class BrowserSession:
         else:
             await self.close_pages()
         self.context = None
+        await self._stop_proxy_bridge()
         await self.provider.close()
         self._page_stack.clear()
         self._started = False
         self._browser_disabled = False
         self._pending_browser_config = None
+        self.active_http_proxy = None
+        self.active_browser_proxy = None
+        self.explicit_direct_proxy = False
         self.awaiting_human = False

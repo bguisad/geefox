@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Image, ResizeBox } from "@arco-design/web-react";
 import { AlertCircle, CheckCircle2, ListTree, Loader2, Table2, X, XCircle, ZoomIn } from "lucide-react";
 import { Disclosure, DisclosureIndicator } from "@/components/ui/Disclosure";
+import { JsonViewer } from "@/components/ui/JsonViewer";
 import { DatasetInspector } from "@/components/debugger/DatasetInspector";
 import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import type { StepTrace } from "@/protocol/types";
@@ -44,9 +45,9 @@ function TraceValues({
     {trace.error && <p className="text-rose-300 whitespace-pre-wrap break-words">{trace.error}</p>}
     {trace.pageUrl && <p className="break-all">{trace.pageUrl}</p>}
     {preview && <Disclosure defaultOpen label={`实际输入${trace.iteration != null ? ` · 第 ${trace.iteration + 1} 轮` : ""}`}>
-      <pre>{JSON.stringify(preview, null, 2)}</pre>
+      <JsonViewer data={preview} compact defaultExpandDepth={2} maxHeight={240} />
     </Disclosure>}
-    {trace.output != null && <Disclosure defaultOpen label="输出"><pre>{JSON.stringify(trace.output, null, 2)}</pre></Disclosure>}
+    {trace.output != null && <Disclosure defaultOpen label="输出"><JsonViewer data={trace.output} compact defaultExpandDepth={2} maxHeight={240} /></Disclosure>}
     {!!trace.children?.length && <Disclosure defaultOpen label={`内部步骤 · ${trace.children.length}`}>
       <div className="composite-trace">
         {trace.children.map((child, index) => <Disclosure key={index} defaultOpen={child.status === "error"}

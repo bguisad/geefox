@@ -1,5 +1,6 @@
 import { StudioButton } from "@/components/ui/StudioButton";
 import { Disclosure, DisclosureContent, DisclosureIndicator } from "@/components/ui/Disclosure";
+import { JsonViewer } from "@/components/ui/JsonViewer";
 import { InputNumber, Switch } from "@arco-design/web-react";
 import { StudioSelect as Select } from "@/components/ui/StudioSelect";
 import React, { useId, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -27,6 +28,8 @@ import { findPackageForTarget, useNodeCatalog } from "@/engine/nodePackages";
 import { openNodeManager } from "@/store/useNodeManagerStore";
 import { SmartLocatorEditor } from "./SmartLocatorEditor";
 import { FieldExtractorTable } from "./FieldExtractorTable";
+import { OutputEmitConfigEditor } from "./OutputEmitConfigEditor";
+import { ProxyConfigEditor } from "./ProxyConfigEditor";
 
 function extractTemplateTokens(str: string): string[] {
   const out: string[] = [];
@@ -772,16 +775,60 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
               </StudioButton>
             </div>
           )}
-          {params.filter((param) => !isAdvancedParam(param)).map(renderParam)}
-          {(scalarPreset || node.type === "page.navigate") && <>
-            <StudioButton className="disclosure-trigger inspector-advanced-trigger" aria-expanded={advancedOpen}
-              aria-controls={advancedContentId} onClick={() => setAdvancedNode(advancedOpen ? null : node.id)}>
-              {scalarPreset ? "高级读取参数" : "更多导航选项"}<DisclosureIndicator />
-            </StudioButton>
-            <DisclosureContent id={advancedContentId} open={advancedOpen}>
-              <div className="inspector-advanced-fields">{params.filter(isAdvancedParam).map(renderParam)}</div>
-            </DisclosureContent>
-          </>}
+          {node.type === "output.emit" ? (
+            <OutputEmitConfigEditor
+              node={node}
+              onChangeConfig={(patch) => updateNodeConfig(node.id, patch)}
+              renderSourceEditor={() => {
+                const sourceParam = params.find((p) => p.key === "source");
+                return sourceParam ? renderParam(sourceParam) : null;
+              }}
+              renderDatasetEditor={() => {
+                const datasetParam = params.find((p) => p.key === "datasetName");
+                return datasetParam ? renderParam(datasetParam) : null;
+              }}
+            />
+          ) : node.type === "net.proxy" ? (
+            <ProxyConfigEditor
+              node={node}
+              onChangeConfig={(patch) => updateNodeConfig(node.id, patch)}
+              renderParamByKey={(key) => {
+                const p = params.find((entry) => entry.key === key);
+                return p ? renderParam(p) : null;
+              }}
+            />
+          ) : (
+            <>
+              {params
+                .filter((param) => !isAdvancedParam(param))
+                .filter((param) => {
+                  if (node.type === "flow.start" || node.type === "net.http_request") {
+                    return !["proxyMode", "proxyProfileId", "proxyUrl", "syncProxyTimezone"].includes(param.key);
+                  }
+                  return true;
+                })
+                .map(renderParam)}
+              {(node.type === "flow.start" || node.type === "net.http_request") && (
+                <ProxyConfigEditor
+                  node={node}
+                  onChangeConfig={(patch) => updateNodeConfig(node.id, patch)}
+                  renderParamByKey={(key) => {
+                    const p = params.find((entry) => entry.key === key);
+                    return p ? renderParam(p) : null;
+                  }}
+                />
+              )}
+              {(scalarPreset || node.type === "page.navigate") && <>
+                <StudioButton className="disclosure-trigger inspector-advanced-trigger" aria-expanded={advancedOpen}
+                  aria-controls={advancedContentId} onClick={() => setAdvancedNode(advancedOpen ? null : node.id)}>
+                  {scalarPreset ? "高级读取参数" : "更多导航选项"}<DisclosureIndicator />
+                </StudioButton>
+                <DisclosureContent id={advancedContentId} open={advancedOpen}>
+                  <div className="inspector-advanced-fields">{params.filter(isAdvancedParam).map(renderParam)}</div>
+                </DisclosureContent>
+              </>}
+            </>
+          )}
         </div>
       )}
 
@@ -792,7 +839,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
             <p className="text-xs text-slate-400" role="status">{stepContext.text}</p>}
           {recentTrace?.inputPreview && <Disclosure defaultOpen className="inspector-run-input"
             label={`实际输入${recentTrace.iteration != null ? ` · 第 ${recentTrace.iteration + 1} 轮` : ""}`}>
-            <pre>{JSON.stringify(recentTrace.inputPreview, null, 2)}</pre>
+            <JsonViewer data={recentTrace.inputPreview} compact defaultExpandDepth={2} maxHeight={220} />
           </Disclosure>}
           <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2">
             <div className="flex items-center justify-between">
@@ -819,9 +866,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
                 尚未试跑该节点。点击右上角「单步试跑」或顶部「运行完整流程」即可在此固定真实样本数据！
               </div>
             ) : (
-              <pre className="inspector-sample">
-                {JSON.stringify(sample, null, 2)}
-              </pre>
+              <JsonViewer data={sample} compact defaultExpandDepth={2} maxHeight={260} />
             )}
           </div>
         </div>

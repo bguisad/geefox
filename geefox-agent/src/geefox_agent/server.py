@@ -25,6 +25,7 @@ class AgentChatRequest(BaseModel):
     workspaceSessionId: str | None = None
     llmConfig: dict[str, Any] | None = None
     workflowManagement: bool = False
+    schedulesEnabled: bool | None = None
 
 
 class WorkflowOperationReply(BaseModel):
@@ -42,6 +43,8 @@ class LLMConfigPatch(BaseModel):
     model: str | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     actuatorUrl: str | None = None
+    autoQualityTest: bool | None = None
+    autoSchedulePrompt: bool | None = None
 
 
 def create_agent_app() -> FastAPI:
@@ -85,6 +88,7 @@ def create_agent_app() -> FastAPI:
                 workspace_session_id=req.workspaceSessionId,
                 llm_override=req.llmConfig,
                 workflow_operations=workspace if req.workflowManagement else None,
+                schedules_enabled=req.schedulesEnabled,
             )) as stream:
                 async for evt in stream:
                     yield {

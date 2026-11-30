@@ -13,7 +13,7 @@ from typing import Any
 from geefox_actuator.browser.session import BrowserSession
 from geefox_actuator.engine.nodes.data_nodes import _extract_item_field, _unwrap_items_if_envelope
 from geefox_actuator.engine.resolver import resolve_value
-from geefox_actuator.engine.scope import ExecutionScope
+from geefox_actuator.engine.scope import ExecutionScope, _eval_simple_item_key_expr
 from geefox_actuator.models.ir import GFlowNode
 
 
@@ -35,6 +35,21 @@ def _deserialize_val(raw: str | None) -> Any:
         return raw
 
 
+def ensure_sqlite_cache_schema(conn: sqlite3.Connection) -> None:
+    """Create or upgrade `cache_entries` table so probe & runtime always share all required columns."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS cache_entries ("
+        "k TEXT PRIMARY KEY, "
+        "v TEXT NOT NULL, "
+        "expires_at REAL, "
+        "updated_at REAL NOT NULL DEFAULT 0)"
+    )
+    cols = {str(row[1]) for row in conn.execute("PRAGMA table_info(cache_entries)").fetchall()}
+    if "updated_at" not in cols:
+        conn.execute("ALTER TABLE cache_entries ADD COLUMN updated_at REAL NOT NULL DEFAULT 0")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cache_expires ON cache_entries(expires_at)")
+
+
 class _SqliteCacheBackend:
     def __init__(self, db_path: Path, max_entries: int = 100000) -> None:
         self.db_path = db_path
@@ -49,14 +64,7 @@ class _SqliteCacheBackend:
 
     def _init_db(self) -> None:
         with self._connect() as conn:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS cache_entries ("
-                "k TEXT PRIMARY KEY, "
-                "v TEXT NOT NULL, "
-                "expires_at REAL, "
-                "updated_at REAL NOT NULL)"
-            )
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_cache_expires ON cache_entries(expires_at)")
+            ensure_sqlite_cache_schema(conn)
 
     def _purge_expired_sync(self, conn: sqlite3.Connection, now: float) -> None:
         conn.execute("DELETE FROM cache_entries WHERE expires_at IS NOT NULL AND expires_at <= ?", (now,))
@@ -182,6 +190,23 @@ class _SqliteCacheBackend:
 
         return await asyncio.to_thread(_op)
 
+    async def delete_many(self, keys: list[str]) -> int:
+        cleaned = [str(k) for k in keys if str(k)]
+        if not cleaned:
+            return 0
+
+        def _op() -> int:
+            total = 0
+            with self._connect() as conn:
+                for start in range(0, len(cleaned), 400):
+                    chunk = cleaned[start:start + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    cur = conn.execute(f"DELETE FROM cache_entries WHERE k IN ({placeholders})", chunk)
+                    total += max(0, int(cur.rowcount or 0))
+                return total
+
+        return await asyncio.to_thread(_op)
+
     async def close(self) -> None:
         return None
 
@@ -271,6 +296,16 @@ class _RedisCacheBackend:
                 deleted += int(await self.client.delete(*batch))
             if cursor == 0:
                 break
+        return deleted
+
+    async def delete_many(self, keys: list[str]) -> int:
+        cleaned = [str(k) for k in keys if str(k)]
+        if not cleaned:
+            return 0
+        deleted = 0
+        for start in range(0, len(cleaned), 500):
+            chunk = cleaned[start:start + 500]
+            deleted += int(await self.client.delete(*chunk))
         return deleted
 
     async def close(self) -> None:
@@ -396,6 +431,13 @@ class _MemcachedCacheBackend:
             writer.close()
             await writer.wait_closed()
 
+    async def delete_many(self, keys: list[str]) -> int:
+        deleted = 0
+        for key in keys:
+            if key:
+                deleted += await self.delete(key, by_prefix=False)
+        return deleted
+
     async def close(self) -> None:
         return None
 
@@ -428,6 +470,23 @@ def _resolve_item_key(item: Any, expr: str, scope: ExecutionScope) -> str:
     return str(val or "").strip()
 
 
+def _open_cache_backend(node_manager: Any, profile_id: str = "") -> tuple[dict[str, Any], Any]:
+    prof = node_manager.resolve_profile("builtin.cache", str(profile_id or "").strip())
+    pvals = prof["values"]
+    driver = str(pvals.get("driver") or "sqlite_local")
+    if driver == "sqlite_local":
+        db_name = str(pvals.get("dbName") or "cache.db").strip()
+        db_path = node_manager.root.parent / "cache" / Path(db_name).name
+        backend: Any = _SqliteCacheBackend(db_path, max_entries=int(pvals.get("maxEntries") or 100000))
+    elif driver == "redis":
+        backend = _RedisCacheBackend(pvals)
+    elif driver == "memcached":
+        backend = _MemcachedCacheBackend(str(pvals.get("host") or "127.0.0.1"), int(pvals.get("port") or 11211))
+    else:
+        raise ValueError(f"不支持的缓存驱动：{driver}")
+    return prof, backend
+
+
 async def exec_io_cache(
     node: GFlowNode,
     session: BrowserSession,
@@ -439,23 +498,14 @@ async def exec_io_cache(
         raise RuntimeError("节点管理器不可用，无法读取缓存数据库配置。")
     cfg = node.config
     profile_id = str(resolve_value(cfg.get("profileId", ""), scope) or "").strip()
-    prof = node_manager.resolve_profile("builtin.cache", profile_id)
+    prof, backend = _open_cache_backend(node_manager, profile_id)
     pvals = prof["values"]
+    resolved_profile_id = str(prof.get("id") or profile_id or "")
+    resolved_profile_name = str(prof.get("name") or "")
 
     driver = str(pvals.get("driver") or "sqlite_local")
     prefix = str(pvals.get("keyPrefix") or "geefox")
     default_ttl = int(pvals.get("defaultTtlSeconds") if pvals.get("defaultTtlSeconds") is not None else 604800)
-
-    if driver == "sqlite_local":
-        db_name = str(pvals.get("dbName") or "cache.db").strip()
-        db_path = node_manager.root.parent / "cache" / Path(db_name).name
-        backend: Any = _SqliteCacheBackend(db_path, max_entries=int(pvals.get("maxEntries") or 100000))
-    elif driver == "redis":
-        backend = _RedisCacheBackend(pvals)
-    elif driver == "memcached":
-        backend = _MemcachedCacheBackend(str(pvals.get("host") or "127.0.0.1"), int(pvals.get("port") or 11211))
-    else:
-        raise ValueError(f"不支持的缓存驱动：{driver}")
 
     op = str(resolve_value(cfg.get("operation", "filterNew"), scope) or "filterNew")
     namespace = str(resolve_value(cfg.get("namespace", "default"), scope) or "default").strip() or "default"
@@ -488,15 +538,15 @@ async def exec_io_cache(
             write_mode = str(resolve_value(cfg.get("writeMode", "none"), scope) or "none")
             val_expr = cfg.get("itemValueExpr")
 
-            keyed_items: list[tuple[str, Any]] = []
+            keyed_items: list[tuple[str, str, Any]] = []
             for item in items_list:
                 rk = _resolve_item_key(item, key_expr, scope)
                 if not rk:
                     continue
                 phys_key = _build_cache_key(prefix, namespace, rk, hash_key=hash_key)
-                keyed_items.append((phys_key, item))
+                keyed_items.append((phys_key, rk, item))
 
-            keys = [k for k, _ in keyed_items]
+            keys = [k for k, _, _ in keyed_items]
             out["keysChecked"] = len(keys)
             if not keys:
                 return out
@@ -508,24 +558,52 @@ async def exec_io_cache(
 
             if write_mode == "claimNx":
                 claimed = await backend.set_many(
-                    [(k, _item_payload(item), ttl_seconds) for k, item in keyed_items],
+                    [(k, _item_payload(item), ttl_seconds) for k, _, item in keyed_items],
                     if_absent=True,
                 )
-                fresh = [item for (_, item), ok in zip(keyed_items, claimed) if ok]
-                cached = [item for (_, item), ok in zip(keyed_items, claimed) if not ok]
+                fresh = [item for (_, _, item), ok in zip(keyed_items, claimed) if ok]
+                cached = [item for (_, _, item), ok in zip(keyed_items, claimed) if not ok]
+                for (phys_key, rk, _), ok in zip(keyed_items, claimed):
+                    if ok:
+                        scope.state_store.record_cache_write(
+                            profile_id=resolved_profile_id,
+                            profile_name=resolved_profile_name,
+                            driver=driver,
+                            namespace=namespace,
+                            key=phys_key,
+                            raw_key=rk,
+                            item_key_expr=key_expr,
+                            node_id=node.id,
+                        )
                 out["writtenCount"] = len(fresh)
                 out["skippedCount"] = len(cached)
             else:
                 hits = await backend.exists_many(keys)
-                fresh = [item for (_, item), hit in zip(keyed_items, hits) if not hit]
-                cached = [item for (_, item), hit in zip(keyed_items, hits) if hit]
+                fresh = [item for (_, _, item), hit in zip(keyed_items, hits) if not hit]
+                cached = [item for (_, _, item), hit in zip(keyed_items, hits) if hit]
                 if write_mode == "markImmediately" and fresh:
-                    fresh_entries = [
-                        (k, _item_payload(item), ttl_seconds)
-                        for (k, item), hit in zip(keyed_items, hits)
+                    fresh_keyed = [
+                        (k, rk, item)
+                        for (k, rk, item), hit in zip(keyed_items, hits)
                         if not hit
                     ]
+                    fresh_entries = [
+                        (k, _item_payload(item), ttl_seconds)
+                        for k, _, item in fresh_keyed
+                    ]
                     written_flags = await backend.set_many(fresh_entries, if_absent=False)
+                    for (phys_key, rk, _), w in zip(fresh_keyed, written_flags):
+                        if w:
+                            scope.state_store.record_cache_write(
+                                profile_id=resolved_profile_id,
+                                profile_name=resolved_profile_name,
+                                driver=driver,
+                                namespace=namespace,
+                                key=phys_key,
+                                raw_key=rk,
+                                item_key_expr=key_expr,
+                                node_id=node.id,
+                            )
                     out["writtenCount"] = sum(1 for w in written_flags if w)
                     out["skippedCount"] = len(cached)
 
@@ -542,6 +620,7 @@ async def exec_io_cache(
             val_expr = cfg.get("itemValueExpr")
             condition = str(resolve_value(cfg.get("condition", "always"), scope) or "always")
             entries: list[tuple[str, Any, int]] = []
+            raw_keys: list[str] = []
             for item in items_list:
                 rk = _resolve_item_key(item, key_expr, scope)
                 if not rk:
@@ -549,7 +628,20 @@ async def exec_io_cache(
                 phys_key = _build_cache_key(prefix, namespace, rk, hash_key=hash_key)
                 payload = item if (val_expr is None or val_expr == "") else resolve_value(val_expr, scope.fork({"item": item, "$item": item}))
                 entries.append((phys_key, payload, ttl_seconds))
+                raw_keys.append(rk)
             flags = await backend.set_many(entries, if_absent=(condition == "ifAbsent"))
+            for (phys_key, _, _), rk, flag in zip(entries, raw_keys, flags):
+                if flag or condition == "ifAbsent":
+                    scope.state_store.record_cache_write(
+                        profile_id=resolved_profile_id,
+                        profile_name=resolved_profile_name,
+                        driver=driver,
+                        namespace=namespace,
+                        key=phys_key,
+                        raw_key=rk,
+                        item_key_expr=key_expr,
+                        node_id=node.id,
+                    )
             written_cnt = sum(1 for f in flags if f)
             out["writtenCount"] = written_cnt
             out["skippedCount"] = len(entries) - written_cnt
@@ -564,6 +656,11 @@ async def exec_io_cache(
             target_prefix = f"{clean_prefix}:{namespace}:{suffix}" if suffix else f"{clean_prefix}:{namespace}:"
             out["key"] = target_prefix
             out["deletedCount"] = await backend.delete(target_prefix, by_prefix=True)
+            scope.state_store.remove_cache_writes(
+                profile_id=resolved_profile_id,
+                key=target_prefix,
+                by_prefix=True,
+            )
             return out
 
         phys_key = _build_cache_key(prefix, namespace, raw_key, hash_key=hash_key)
@@ -588,6 +685,17 @@ async def exec_io_cache(
             val = resolve_value(cfg.get("value"), scope)
             cond = str(resolve_value(cfg.get("condition", "always"), scope) or "always")
             written = await backend.set(phys_key, val, ttl_seconds, condition=cond)
+            if written or cond == "ifAbsent":
+                scope.state_store.record_cache_write(
+                    profile_id=resolved_profile_id,
+                    profile_name=resolved_profile_name,
+                    driver=driver,
+                    namespace=namespace,
+                    key=phys_key,
+                    raw_key=str(raw_key or "").strip(),
+                    item_key_expr="",
+                    node_id=node.id,
+                )
             out["written"] = written
             out["value"] = val if written else None
             return out
@@ -599,9 +707,113 @@ async def exec_io_cache(
 
         if op == "delete":
             deleted = await backend.delete(phys_key, by_prefix=False)
+            scope.state_store.remove_cache_writes(
+                profile_id=resolved_profile_id,
+                key=phys_key,
+                by_prefix=False,
+            )
             out["deletedCount"] = deleted
             return out
 
         raise ValueError(f"不支持的缓存操作：{op}")
     finally:
         await backend.close()
+
+
+def derive_cache_refs_from_workflow(
+    workflow: dict[str, Any] | None,
+    payload: Any,
+    node_manager: Any,
+) -> list[dict[str, Any]]:
+    """Best-effort derivation of associated cache keys from a rule's `io.cache` nodes for legacy records."""
+    if not isinstance(workflow, dict) or payload is None or node_manager is None:
+        return []
+    nodes = workflow.get("nodes")
+    if not isinstance(nodes, list):
+        return []
+    refs: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("disabled") or node.get("type") != "io.cache":
+            continue
+        cfg = node.get("config") or {}
+        if not isinstance(cfg, dict):
+            continue
+        op = str(cfg.get("operation") or "filterNew").strip()
+        write_mode = str(cfg.get("writeMode") or "none").strip()
+        if not (op == "setBatch" or (op == "filterNew" and write_mode in ("claimNx", "markImmediately"))):
+            continue
+        raw_profile_id = str(cfg.get("profileId") or "").strip()
+        namespace = str(cfg.get("namespace") or "default").strip() or "default"
+        if "{{" in raw_profile_id or "${" in raw_profile_id or "{{" in namespace or "${" in namespace:
+            continue
+        key_expr = str(cfg.get("itemKeyExpr") or "url").strip() or "url"
+        raw_key = _eval_simple_item_key_expr(payload, key_expr)
+        if not raw_key:
+            continue
+        try:
+            prof = node_manager.resolve_profile("builtin.cache", raw_profile_id)
+        except Exception:
+            continue
+        pvals = prof.get("values") or {}
+        prefix = str(pvals.get("keyPrefix") or "geefox")
+        hash_key = bool(cfg.get("hashKey", True))
+        try:
+            phys_key = _build_cache_key(prefix, namespace, raw_key, hash_key=hash_key)
+        except ValueError:
+            continue
+        resolved_pid = str(prof.get("id") or raw_profile_id)
+        pair = (resolved_pid, phys_key)
+        if pair in seen_pairs:
+            continue
+        seen_pairs.add(pair)
+        refs.append(
+            {
+                "profileId": resolved_pid,
+                "profileName": str(prof.get("name") or ""),
+                "driver": str(pvals.get("driver") or "sqlite_local"),
+                "namespace": namespace,
+                "key": phys_key,
+                "rawKey": raw_key[:512],
+                "nodeId": str(node.get("id") or ""),
+            }
+        )
+    return refs
+
+
+async def delete_cache_refs(node_manager: Any, refs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Delete a list of `{profileId, key}` cache references across any configured cache backends."""
+    if node_manager is None or not refs:
+        return {"attempted": 0, "deleted": 0, "errors": []}
+    grouped: dict[str, list[str]] = {}
+    seen_pairs: set[tuple[str, str]] = set()
+    for ref in refs:
+        if not isinstance(ref, dict):
+            continue
+        pid = str(ref.get("profileId") or "").strip()
+        key = str(ref.get("key") or "").strip()
+        if not key:
+            continue
+        pair = (pid, key)
+        if pair in seen_pairs:
+            continue
+        seen_pairs.add(pair)
+        grouped.setdefault(pid, []).append(key)
+
+    total_attempted = len(seen_pairs)
+    total_deleted = 0
+    errors: list[str] = []
+    for pid, keys in grouped.items():
+        backend = None
+        try:
+            _, backend = _open_cache_backend(node_manager, pid)
+            total_deleted += int(await backend.delete_many(keys))
+        except Exception as exc:
+            errors.append(f"{pid or '默认配置'}: {exc}")
+        finally:
+            if backend is not None:
+                try:
+                    await backend.close()
+                except Exception:
+                    pass
+    return {"attempted": total_attempted, "deleted": total_deleted, "errors": errors}

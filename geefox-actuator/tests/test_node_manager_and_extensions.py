@@ -413,6 +413,75 @@ async def test_io_cache_sqlite_ttl_filter_new_and_profiles(tmp_path: Path):
     assert by_id2["del"]["deletedCount"] >= 3
 
 
+@pytest.mark.asyncio
+async def test_io_cache_sqlite_probe_and_legacy_schema_migration(tmp_path: Path):
+    import sqlite3
+
+    nm = NodeManagerStore(tmp_path / "nm")
+    # 1. Probe-first path on brand new sqlite DB must create full schema (including updated_at)
+    probe_vals = {"driver": "sqlite_local", "dbName": "probed_first.db", "maxEntries": 1000, "keyPrefix": "p", "defaultTtlSeconds": 3600}
+    probe_res = await nm.test_profile("builtin.cache", probe_vals)
+    assert probe_res["ok"] is True, probe_res
+
+    nm.save_profile("builtin.cache", "prof_probed", name="先测再写缓存", is_default=True, enable_after_save=True, values=probe_vals)
+    session = BrowserSession(artifact_dir=tmp_path / "artifacts")
+    runner = ActuatorRunner(headless=True, capture_step_frames=False, node_manager=nm)
+    wf_probe = {
+        "nodes": [
+            {"id": "start", "slug": "start", "label": "Start", "type": "flow.start", "config": {"browserMode": "none"}},
+            {"id": "f1", "slug": "f1", "label": "Filter", "type": "io.cache", "config": {
+                "operation": "filterNew",
+                "namespace": "dedup",
+                "items": [{"url": "https://a.test/1"}],
+                "itemKeyExpr": "url",
+                "writeMode": "claimNx",
+            }},
+        ],
+        "edges": [{"id": "e1", "source": "start", "target": "f1"}],
+    }
+    r1 = await runner.run(wf_probe, session=session)
+    assert r1.status == "completed", r1.error
+
+    # 2. Existing legacy 3-column sqlite DB must auto-migrate without losing existing rows
+    legacy_db = (nm.root.parent / "cache" / "legacy.db").resolve()
+    legacy_db.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(legacy_db) as conn:
+        conn.execute("CREATE TABLE cache_entries (k TEXT PRIMARY KEY, v TEXT, expires_at REAL)")
+        conn.execute('INSERT INTO cache_entries (k, v, expires_at) VALUES (?, ?, NULL)', ("leg:ns:k1", '{"_t":"s","v":"kept"}'))
+
+    legacy_vals = {"driver": "sqlite_local", "dbName": "legacy.db", "maxEntries": 1000, "keyPrefix": "leg", "defaultTtlSeconds": 3600}
+    nm.save_profile("builtin.cache", "prof_legacy", name="旧库自动升级", is_default=False, enable_after_save=False, values=legacy_vals)
+    legacy_probe = await nm.test_profile("builtin.cache", legacy_vals, profile_id="prof_legacy")
+    assert legacy_probe["ok"] is True, legacy_probe
+
+    wf_legacy = {
+        "nodes": [
+            {"id": "start", "slug": "start", "label": "Start", "type": "flow.start", "config": {"browserMode": "none"}},
+            {"id": "get_old", "slug": "get_old", "label": "GetOld", "type": "io.cache", "config": {
+                "profileId": "prof_legacy", "operation": "get", "namespace": "ns", "key": "k1", "hashKey": False,
+            }},
+            {"id": "write_new", "slug": "write_new", "label": "FilterNew", "type": "io.cache", "config": {
+                "profileId": "prof_legacy",
+                "operation": "filterNew",
+                "namespace": "ns",
+                "items": [{"url": "https://legacy.test/2"}],
+                "itemKeyExpr": "url",
+                "writeMode": "markImmediately",
+            }},
+        ],
+        "edges": [
+            {"id": "e1", "source": "start", "target": "get_old"},
+            {"id": "e2", "source": "get_old", "target": "write_new"},
+        ],
+    }
+    r2 = await runner.run(wf_legacy, session=session)
+    assert r2.status == "completed", r2.error
+    out_map = {t.nodeId: t.output for t in r2.traces}
+    assert out_map["get_old"]["found"] is True
+    assert out_map["get_old"]["value"] == "kept"
+    assert len(out_map["write_new"]["freshItems"]) == 1
+
+
 # ---------------------------------------------------------------------------
 # 4. net.http_request (Profile Auth + Binary Artifact + Multipart Upload)
 # ---------------------------------------------------------------------------

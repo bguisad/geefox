@@ -49,6 +49,7 @@ interface WorkflowState {
   agentOnline: boolean;
   agentStreaming: boolean;
   agentWorkflowId: string | null;
+  activeAgentWorkflowIds: Readonly<Record<string, boolean>>;
   manualRunWorkflowId: string | null;
   manualRun: { id: string; workflowId: string; mode: "sample" | "full"; ready: boolean; stopping?: boolean } | null;
   isRunning: boolean;
@@ -191,8 +192,8 @@ function subtreeIds(nodes: GFlowNode[], rootId: string) {
   return ids;
 }
 
-export function isAgentEditing(state: Pick<WorkflowState, "workflow" | "agentWorkflowId">) {
-  return state.agentWorkflowId === state.workflow.id;
+export function isAgentEditing(state: Pick<WorkflowState, "workflow" | "activeAgentWorkflowIds">) {
+  return Boolean(state.activeAgentWorkflowIds[state.workflow.id]);
 }
 
 function getWorkspaceSessionId() {
@@ -352,6 +353,7 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   agentOnline: false,
   agentStreaming: false,
   agentWorkflowId: null,
+  activeAgentWorkflowIds: {},
   manualRunWorkflowId: null,
   manualRun: null,
   isRunning: false,
@@ -432,10 +434,19 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   setBottomDockOpen: (open) => set({ bottomDockOpen: open }),
   setBottomDockTab: (tab) => set({ bottomDockTab: tab, bottomDockOpen: true }),
   setServiceHealth: (actuator, agent) => set({ actuatorOnline: actuator, agentOnline: agent }),
-  setAgentStreaming: (streaming, workflowId) => set((s) => ({
-    agentStreaming: streaming, agentWorkflowId: streaming ? workflowId ?? s.workflow.id : null,
-    ...(!streaming && { activeAgentRunId: null }),
-  })),
+  setAgentStreaming: (streaming, workflowId) => set((s) => {
+    const targetId = workflowId ?? s.workflow.id;
+    const nextActive = { ...s.activeAgentWorkflowIds };
+    if (streaming) nextActive[targetId] = true;
+    else delete nextActive[targetId];
+    const activeIds = Object.keys(nextActive);
+    return {
+      activeAgentWorkflowIds: nextActive,
+      agentStreaming: activeIds.length > 0,
+      agentWorkflowId: nextActive[s.workflow.id] ? s.workflow.id : (activeIds[0] ?? null),
+      ...(!streaming && targetId === s.workflow.id ? { activeAgentRunId: null } : {}),
+    };
+  }),
 
   loadWorkflow: (wf, keepHistory = true, options) =>
     set((s) => ({

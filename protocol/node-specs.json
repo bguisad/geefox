@@ -83,6 +83,9 @@
         "userAgent": "",
         "locale": "zh-CN",
         "timezoneId": "Asia/Shanghai",
+        "proxyMode": "inherit",
+        "proxyProfileId": "",
+        "syncProxyTimezone": false,
         "proxyUrl": "",
         "blockResources": [],
         "extraHeaders": [],
@@ -104,7 +107,20 @@
         { "key": "userAgent", "label": "自定义 User-Agent", "kind": "string", "placeholder": "留空使用真实浏览器默认 UA" },
         { "key": "locale", "label": "语言区域 (Locale)", "kind": "string", "default": "zh-CN" },
         { "key": "timezoneId", "label": "时区 (Timezone)", "kind": "string", "default": "Asia/Shanghai" },
-        { "key": "proxyUrl", "label": "代理地址 (可选)", "kind": "string", "placeholder": "http://127.0.0.1:7890 或 socks5://..." },
+        {
+          "key": "proxyMode",
+          "label": "代理网络策略",
+          "kind": "select",
+          "options": [
+            { "label": "跟随任务设置或直连（默认）", "value": "inherit" },
+            { "label": "选用已配置代理网络", "value": "profile" },
+            { "label": "自定义代理地址 / 变量", "value": "custom" },
+            { "label": "强制直连（不使用代理）", "value": "direct" }
+          ]
+        },
+        { "key": "proxyProfileId", "label": "选择代理网络", "kind": "string", "showWhen": { "proxyMode": ["profile"] } },
+        { "key": "syncProxyTimezone", "label": "同步代理出口所在时区", "kind": "boolean", "default": false, "showWhen": { "proxyMode": ["profile"] } },
+        { "key": "proxyUrl", "label": "代理地址 (可选)", "kind": "string", "showWhen": { "proxyMode": ["custom"] }, "placeholder": "http://127.0.0.1:7890 或 socks5://user:pass@host:port" },
         {
           "key": "blockResources",
           "label": "屏蔽静态资源 (加速采集)",
@@ -1221,13 +1237,27 @@
       "category": "data",
       "label": "标准结果输出",
       "defaultSlug": "emit_result",
-      "description": "纯净爬虫结果交付终点：输出最终结构化数据集、流式写入本地 JSONL/JSON/CSV 文件，或可选推送至标准 HTTP Webhook。",
+      "description": "纯净爬虫结果交付终点：默认持久化至工作台数据中心，并可选同步推送至 Kafka、RabbitMQ、Redis Stream、Webhook 或本地文件。",
       "isContainer": false,
       "hasInput": true,
       "outputHandles": [{ "id": "out", "label": "完成" }],
       "defaultConfig": {
         "source": { "$kind": "ref", "path": "$state.items" },
         "datasetName": "default",
+        "outputTargets": ["local_db"],
+        "onTargetError": "fail_task",
+        "deliveryMode": "per_record",
+        "wrapEnvelope": true,
+        "kafkaTargetId": "",
+        "kafkaTopic": "",
+        "kafkaKeyField": "",
+        "rabbitmqTargetId": "",
+        "rabbitmqExchange": "",
+        "rabbitmqRoutingKey": "",
+        "rabbitmqQueue": "",
+        "redisTargetId": "",
+        "redisStreamKey": "",
+        "webhookTargetId": "",
         "exportFormat": "none",
         "exportPath": "",
         "webhookUrl": ""
@@ -1236,6 +1266,49 @@
         { "key": "source", "label": "输出数据源 (如 $state.items 或提取节点结果)", "kind": "any", "required": true },
         { "key": "datasetName", "label": "数据集名称", "kind": "string", "default": "default" },
         {
+          "key": "outputTargets",
+          "label": "输出目标",
+          "kind": "multiselect",
+          "options": [
+            { "label": "数据中心入库", "value": "local_db" },
+            { "label": "Kafka 消息队列", "value": "kafka" },
+            { "label": "RabbitMQ 消息队列", "value": "rabbitmq" },
+            { "label": "Redis Stream", "value": "redis_stream" },
+            { "label": "HTTP Webhook", "value": "webhook" },
+            { "label": "本地文件导出", "value": "local_file" }
+          ]
+        },
+        {
+          "key": "onTargetError",
+          "label": "外部目标推送失败策略",
+          "kind": "select",
+          "options": [
+            { "label": "使当前任务失败", "value": "fail_task" },
+            { "label": "记录异常日志并继续", "value": "continue_and_log" }
+          ]
+        },
+        {
+          "key": "deliveryMode",
+          "label": "MQ / Webhook 投递粒度",
+          "kind": "select",
+          "options": [
+            { "label": "逐条发送 (每条数据一条消息)", "value": "per_record" },
+            { "label": "按批发送 (整批打包一条消息)", "value": "batch" }
+          ]
+        },
+        { "key": "wrapEnvelope", "label": "附加任务元数据信封 (runId/ruleId/datasetName)", "kind": "boolean", "default": true },
+        { "key": "kafkaTargetId", "label": "Kafka 连接器", "kind": "string", "showWhen": { "outputTargets": ["kafka"] } },
+        { "key": "kafkaTopic", "label": "覆盖 Kafka Topic (留空使用连接器默认值)", "kind": "string", "showWhen": { "outputTargets": ["kafka"] } },
+        { "key": "kafkaKeyField", "label": "Kafka 分区 Key 字段名 (可选)", "kind": "string", "showWhen": { "outputTargets": ["kafka"] } },
+        { "key": "rabbitmqTargetId", "label": "RabbitMQ 连接器", "kind": "string", "showWhen": { "outputTargets": ["rabbitmq"] } },
+        { "key": "rabbitmqExchange", "label": "覆盖 Exchange (可选)", "kind": "string", "showWhen": { "outputTargets": ["rabbitmq"] } },
+        { "key": "rabbitmqRoutingKey", "label": "覆盖 Routing Key (可选)", "kind": "string", "showWhen": { "outputTargets": ["rabbitmq"] } },
+        { "key": "rabbitmqQueue", "label": "覆盖 Queue (可选)", "kind": "string", "showWhen": { "outputTargets": ["rabbitmq"] } },
+        { "key": "redisTargetId", "label": "Redis Stream 连接器", "kind": "string", "showWhen": { "outputTargets": ["redis_stream"] } },
+        { "key": "redisStreamKey", "label": "覆盖 Stream Key (留空使用连接器默认值)", "kind": "string", "showWhen": { "outputTargets": ["redis_stream"] } },
+        { "key": "redisMaxLen", "label": "Stream 最大长度近似裁剪 (可选)", "kind": "number", "showWhen": { "outputTargets": ["redis_stream"] } },
+        { "key": "webhookTargetId", "label": "Webhook 连接器", "kind": "string", "showWhen": { "outputTargets": ["webhook"] } },
+        {
           "key": "exportFormat",
           "label": "本地文件导出格式 (可选)",
           "kind": "select",
@@ -1243,10 +1316,11 @@
             { "label": "仅内存/流式返回 (不落盘文件)", "value": "none" },
             { "label": "JSON Lines (.jsonl)", "value": "jsonl" },
             { "label": "格式化 JSON (.json)", "value": "json" },
-            { "label": "表格 CSV (.csv)", "value": "csv" }
+            { "label": "表格 CSV (.csv)", "value": "csv" },
+            { "label": "Excel (.xlsx)", "value": "xlsx" }
           ]
         },
-        { "key": "exportPath", "label": "导出文件相对路径 (留空自动存入 artifacts/)", "kind": "string", "showWhen": { "exportFormat": ["jsonl", "json", "csv"] } },
+        { "key": "exportPath", "label": "导出文件相对路径 (留空自动存入 artifacts/)", "kind": "string", "showWhen": { "exportFormat": ["jsonl", "json", "csv", "xlsx"] } },
         { "key": "webhookUrl", "label": "标准 HTTP Webhook 接收地址 (可选 POST JSON)", "kind": "string", "placeholder": "https://your-service/webhook" }
       ],
       "outputSchema": {
@@ -1254,6 +1328,9 @@
         "properties": [
           { "name": "datasetName", "type": "string" },
           { "name": "emittedCount", "type": "number" },
+          { "name": "persistedCount", "type": "number" },
+          { "name": "deliverySkipped", "type": "boolean" },
+          { "name": "deliveries", "type": "array" },
           { "name": "exportFile", "type": "string" }
         ]
       }
@@ -1493,6 +1570,8 @@
         "rawBody": "",
         "multipartFiles": [],
         "inheritBrowserSession": false,
+        "proxyMode": "inherit",
+        "proxyProfileId": "",
         "proxyUrl": "",
         "timeoutSeconds": 30,
         "followRedirects": true,
@@ -1536,7 +1615,19 @@
         { "key": "multipartFiles", "label": "上传文件 (字段名 -> artifactId 或本地文件路径)", "kind": "kv", "showWhen": { "bodyType": ["multipart"] } },
         { "key": "rawBody", "label": "Raw 文本请求体", "kind": "code", "showWhen": { "bodyType": ["raw"] } },
         { "key": "inheritBrowserSession", "label": "继承当前浏览器会话 Cookie 与 User-Agent", "kind": "boolean", "default": false },
-        { "key": "proxyUrl", "label": "独立代理地址 (可选)", "kind": "string", "placeholder": "http://127.0.0.1:7890" },
+        {
+          "key": "proxyMode",
+          "label": "代理网络策略",
+          "kind": "select",
+          "options": [
+            { "label": "跟随当前流程代理（默认）", "value": "inherit" },
+            { "label": "选用已配置代理网络", "value": "profile" },
+            { "label": "自定义代理地址 / 变量", "value": "custom" },
+            { "label": "强制本节点直连", "value": "direct" }
+          ]
+        },
+        { "key": "proxyProfileId", "label": "选择代理网络", "kind": "string", "showWhen": { "proxyMode": ["profile"] } },
+        { "key": "proxyUrl", "label": "独立代理地址 (可选)", "kind": "string", "showWhen": { "proxyMode": ["custom"] }, "placeholder": "http://127.0.0.1:7890 或 socks5://..." },
         { "key": "timeoutSeconds", "label": "请求超时 (秒)", "kind": "number", "default": 30 },
         { "key": "followRedirects", "label": "自动跟随重定向", "kind": "boolean", "default": true },
         { "key": "verifySsl", "label": "校验 HTTPS SSL 证书", "kind": "boolean", "default": true },
@@ -1565,6 +1656,81 @@
           { "name": "data", "type": "any" },
           { "name": "artifact", "type": "object" },
           { "name": "elapsedMs", "type": "number" }
+        ]
+      }
+    },
+    {
+      "type": "net.proxy",
+      "category": "network",
+      "label": "切换代理网络",
+      "defaultSlug": "switch_proxy",
+      "description": "在流程执行过程中动态切换、按组轮换或关闭浏览器与 HTTP 请求使用的代理网络，支持保留登录态与可选重载当前页面。",
+      "keywords": ["proxy", "代理", "切换ip", "轮换", "socks5", "ip", "rotate"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "已切换" }],
+      "defaultConfig": {
+        "action": "profile",
+        "proxyProfileId": "",
+        "groupName": "",
+        "rotateStrategy": "round_robin",
+        "proxyUrl": "",
+        "applyScope": "all",
+        "preserveBrowserState": true,
+        "reopenCurrentUrl": false,
+        "syncTimezone": false
+      },
+      "params": [
+        {
+          "key": "action",
+          "label": "切换方式",
+          "kind": "select",
+          "options": [
+            { "label": "切换至指定代理配置", "value": "profile" },
+            { "label": "从启用代理池轮换下一条", "value": "rotate" },
+            { "label": "自定义代理地址 / 变量", "value": "custom" },
+            { "label": "切回本机直连", "value": "direct" }
+          ]
+        },
+        { "key": "proxyProfileId", "label": "目标代理配置", "kind": "string", "showWhen": { "action": ["profile"] } },
+        { "key": "groupName", "label": "限定代理分组 (可选)", "kind": "string", "showWhen": { "action": ["rotate"] }, "placeholder": "留空则从全部已启用代理中轮换" },
+        {
+          "key": "rotateStrategy",
+          "label": "轮换策略",
+          "kind": "select",
+          "showWhen": { "action": ["rotate"] },
+          "options": [
+            { "label": "顺序轮询 (Round Robin)", "value": "round_robin" },
+            { "label": "随机选取 (Random)", "value": "random" }
+          ]
+        },
+        { "key": "proxyUrl", "label": "代理地址 (支持 {{ 变量 }})", "kind": "string", "showWhen": { "action": ["custom"] }, "placeholder": "http://127.0.0.1:7890 或 {{ fetch_ip.data.proxy }}" },
+        {
+          "key": "applyScope",
+          "label": "生效范围",
+          "kind": "select",
+          "options": [
+            { "label": "浏览器与 HTTP 请求同步切换", "value": "all" },
+            { "label": "仅后续 HTTP / API 请求", "value": "http_only" },
+            { "label": "仅后续浏览器上下文", "value": "browser_only" }
+          ]
+        },
+        { "key": "preserveBrowserState", "label": "保留当前登录态 (Cookies / LocalStorage)", "kind": "boolean", "default": true, "showWhen": { "applyScope": ["all", "browser_only"] } },
+        { "key": "reopenCurrentUrl", "label": "切换后自动重开当前网页", "kind": "boolean", "default": false, "showWhen": { "applyScope": ["all", "browser_only"] } },
+        { "key": "syncTimezone", "label": "同步新代理出口所在时区", "kind": "boolean", "default": false, "showWhen": { "applyScope": ["all", "browser_only"] } }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "switched", "type": "boolean" },
+          { "name": "action", "type": "string" },
+          { "name": "proxyId", "type": "string" },
+          { "name": "proxyName", "type": "string" },
+          { "name": "protocol", "type": "string" },
+          { "name": "exitIp", "type": "string" },
+          { "name": "countryCode", "type": "string" },
+          { "name": "timezone", "type": "string" },
+          { "name": "contextRestarted", "type": "boolean" }
         ]
       }
     },

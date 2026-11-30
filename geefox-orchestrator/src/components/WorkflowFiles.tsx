@@ -17,8 +17,8 @@ function summarize({ id, name, nodes }: GFlowWorkflow) {
   return { id, name, nodeCount: nodes.length };
 }
 
-export function WorkflowFiles({ busy, switchingBlocked, agentWorkflowId, saveAnchor, operationsRef, onSaveFeedback }: {
-  busy: boolean; switchingBlocked: boolean; agentWorkflowId: string | null; saveAnchor: HTMLElement | null; operationsRef: Ref<WorkflowFilesHandle>; onSaveFeedback: (saved: boolean) => void;
+export function WorkflowFiles({ busy, switchingBlocked, activeAgentWorkflowIds, saveAnchor, operationsRef, onSaveFeedback }: {
+  busy: boolean; switchingBlocked: boolean; activeAgentWorkflowIds: Readonly<Record<string, boolean>>; saveAnchor: HTMLElement | null; operationsRef: Ref<WorkflowFilesHandle>; onSaveFeedback: (saved: boolean) => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLDivElement>(null);
@@ -159,7 +159,7 @@ export function WorkflowFiles({ busy, switchingBlocked, agentWorkflowId, saveAnc
           removeWorkflow(target.id);
           const workflow = useWorkflowStore.getState().workflow;
           return { ok: true, activeWorkflowId: workflow.id, target: summarize(target),
-            ...(target.id === state.agentWorkflowId ? { workflow } : {}) };
+            ...(state.activeAgentWorkflowIds[target.id] ? { workflow } : {}) };
         }
         if (operation.action === "rename") {
           const name = operation.name.trim();
@@ -189,7 +189,7 @@ export function WorkflowFiles({ busy, switchingBlocked, agentWorkflowId, saveAnc
   }));
 
   const confirmDelete = () => {
-    if (!pendingDelete || busy || pendingDelete.id === agentWorkflowId
+    if (!pendingDelete || busy || activeAgentWorkflowIds[pendingDelete.id]
       || pendingDelete.id === useWorkflowStore.getState().manualRunWorkflowId) return;
     try {
       removeWorkflow(pendingDelete.id);
@@ -216,7 +216,7 @@ export function WorkflowFiles({ busy, switchingBlocked, agentWorkflowId, saveAnc
     try {
       const imported = parseWorkflow(JSON.parse(await file.text()));
       const state = useWorkflowStore.getState();
-      if (state.isRunning || state.agentStreaming) return;
+      if (state.isRunning || isAgentEditing(state)) return;
       let collision = imported.id === state.workflow.id;
       try { collision ||= listDrafts().some(({ workflow }) => workflow.id === imported.id); }
       catch { /* Import can proceed when local storage is unavailable. */ }
@@ -274,7 +274,8 @@ export function WorkflowFiles({ busy, switchingBlocked, agentWorkflowId, saveAnc
           return <li key={workflow.id} data-active={workflow.id === activeId}>
             <StudioButton className="workflow-file-row" disabled={switchingBlocked} onClick={() => {
               const state = useWorkflowStore.getState();
-              const latest = listDrafts().find((draft) => draft.workflow.id === workflow.id)?.workflow;
+              const latest = useAgentChatStore.getState().liveWorkflowsById[workflow.id]
+                ?? listDrafts().find((draft) => draft.workflow.id === workflow.id)?.workflow;
               if (latest && state.workflow.id !== latest.id) state.loadWorkflow(latest);
               state.setCenterView("flow");
               setRecent(null);
@@ -286,7 +287,7 @@ export function WorkflowFiles({ busy, switchingBlocked, agentWorkflowId, saveAnc
               </span>
             </StudioButton>
             <StudioButton className="studio-icon-button workflow-delete-button" aria-label={`删除流程 ${name}`} title="删除流程"
-              disabled={busy || workflow.id === agentWorkflowId || workflow.id === manualRunWorkflowId}
+              disabled={busy || Boolean(activeAgentWorkflowIds[workflow.id]) || workflow.id === manualRunWorkflowId}
               onClick={() => setPendingDelete(workflow)}><Trash2 size={15} /></StudioButton>
           </li>;
         })}

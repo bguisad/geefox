@@ -1,5 +1,6 @@
 import { StudioButton } from "@/components/ui/StudioButton";
 import { Disclosure } from "@/components/ui/Disclosure";
+import { JsonViewer } from "@/components/ui/JsonViewer";
 import { Input, Modal } from "@arco-design/web-react";
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -8,8 +9,10 @@ import {
   AlertTriangle,
   Bot,
   BrainCircuit,
+  CalendarClock,
   CheckCircle2,
   Compass,
+  ExternalLink,
   HelpCircle,
   History,
   Loader2,
@@ -35,6 +38,8 @@ import {
   type AgentThreadSummary,
   type LLMFormConfig,
   type NodeSetupPayload,
+  type ScheduleActionPayload,
+  type ScheduleDraftPayload,
   type ToolArgs,
   type ToolResult,
   type UserQuestionItem,
@@ -87,6 +92,10 @@ const TOOL_LABELS: Record<string, string> = {
   actuator_review_output: "验收采集结果",
   agent_request_node_setup: "检查节点配置",
   agent_ask_user: "确认方案选项",
+  agent_create_schedule: "创建计划任务",
+  agent_propose_schedule: "生成计划任务建议",
+  agent_list_proxies: "查询可用代理",
+  actuator_set_session_proxy: "切换会话代理",
 };
 
 function AgentThinking() {
@@ -309,9 +318,245 @@ function AgentQuestionCard({
   );
 }
 
-function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisabled, previouslyAnswered, onSendReply }: {
+function formatScheduleRunTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+function ScheduleActionCard({
+  payload,
+  disabled,
+  onResolve,
+}: {
+  payload: ScheduleActionPayload;
+  disabled: boolean;
+  onResolve: (patch: Partial<ScheduleActionPayload>) => void;
+}) {
+  const options: ScheduleDraftPayload[] = payload.suggested
+    ? [payload.suggested]
+    : (payload.presets ?? []);
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const activeOption = options[selectedIndex] ?? options[0] ?? null;
+
+  const createdRecord = (payload.action === "created" ? payload.schedule : payload.createdSchedule) ?? null;
+  const isCreated = payload.action === "created" || payload.resolvedStatus === "created";
+
+  const openScheduleList = () => {
+    const sid = typeof createdRecord?.id === "string" ? createdRecord.id : undefined;
+    window.dispatchEvent(new CustomEvent("geefox:navigate", { detail: { page: "schedules", scheduleId: sid } }));
+  };
+
+  const openScheduleEditor = () => {
+    const sid = typeof createdRecord?.id === "string" ? createdRecord.id : undefined;
+    const draftWithProxy = activeOption
+      ? {
+          ...activeOption,
+          ...(payload.proxyMode ? { proxyMode: payload.proxyMode } : {}),
+          ...(payload.proxyId !== undefined ? { proxyId: payload.proxyId } : {}),
+        }
+      : undefined;
+    window.dispatchEvent(
+      new CustomEvent("geefox:open-schedule-modal", {
+        detail: sid
+          ? { scheduleId: sid, ruleId: payload.ruleId }
+          : { ruleId: payload.ruleId, initialDraft: draftWithProxy },
+      }),
+    );
+  };
+
+  if (isCreated) {
+    const scheduleName = String(createdRecord?.name || payload.ruleName || "计划任务");
+    const summary = String(createdRecord?.summary || payload.summary || "已启用定时下发");
+    const nextRuns = (payload.nextRuns?.length
+      ? payload.nextRuns
+      : typeof createdRecord?.nextRunAt === "string"
+        ? [createdRecord.nextRunAt]
+        : []);
+    const overlapPolicy = String(createdRecord?.overlapPolicy || "skip");
+    return (
+      <section className="agent-schedule-card" data-status="created" aria-label="计划任务已创建">
+        <header className="agent-schedule-head">
+          <CalendarClock size={15} aria-hidden="true" />
+          <div>
+            <h3>已创建计划任务</h3>
+            <p>{scheduleName} · {summary}</p>
+          </div>
+          <span className="agent-schedule-pill">
+            {overlapPolicy === "queue" ? "重叠时排队" : "重叠时跳过本次"}
+          </span>
+        </header>
+        {nextRuns.length > 0 && (
+          <div className="agent-schedule-runs">
+            <span>下次触发：</span>
+            <time className="agent-schedule-time" dateTime={nextRuns[0]}>{formatScheduleRunTime(nextRuns[0])}</time>
+          </div>
+        )}
+        <div className="agent-schedule-actions">
+          <StudioButton type="button" className="studio-button" onClick={openScheduleEditor}>
+            <SlidersHorizontal size={12} /><span>调整计划</span>
+          </StudioButton>
+          <StudioButton type="button" className="studio-button primary-button" onClick={openScheduleList}>
+            <ExternalLink size={12} /><span>查看计划任务</span>
+          </StudioButton>
+        </div>
+      </section>
+    );
+  }
+
+  if (payload.resolvedStatus === "dismissed") {
+    return (
+      <section className="agent-schedule-card" data-status="dismissed" aria-label="已跳过计划任务设置">
+        <div className="agent-schedule-dismissed-row">
+          <span>暂不设置计划任务，后续可在主页或「计划任务」中随时配置。</span>
+          <StudioButton type="button" className="studio-button" onClick={openScheduleEditor}>
+            <span>自定义配置</span>
+          </StudioButton>
+        </div>
+      </section>
+    );
+  }
+
+  const handleConfirm = async () => {
+    if (!activeOption || submitting) return;
+    setError("");
+    setSubmitting(true);
+    try {
+      const state = useWorkflowStore.getState();
+      const wf = state.workflow.id === payload.ruleId ? state.workflow : undefined;
+      const resp = await fetch("/api/actuator/desktop/schedules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: activeOption.name || undefined,
+          ruleId: wf?.id || payload.ruleId,
+          workflow: wf,
+          enabled: true,
+          mode: activeOption.mode,
+          config: activeOption.config,
+          overlapPolicy: activeOption.overlapPolicy || "skip",
+          misfirePolicy: activeOption.misfirePolicy || "skip",
+          proxyMode: activeOption.proxyMode || payload.proxyMode || "inherit",
+          proxyId: activeOption.proxyId ?? payload.proxyId ?? null,
+          createdBy: "agent",
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(typeof data?.detail === "string" ? data.detail : "创建计划任务失败");
+      onResolve({
+        resolvedStatus: "created",
+        createdSchedule: data,
+        summary: data.summary,
+        nextRuns: data.previewRuns || (data.nextRunAt ? [data.nextRunAt] : []),
+      });
+      window.dispatchEvent(new CustomEvent("geefox:schedules-changed", { detail: data }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "创建计划任务失败，请重试。");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <section className="agent-schedule-card" data-status="proposed" aria-label={payload.title || "设置计划任务"}>
+      <header className="agent-schedule-head">
+        <CalendarClock size={15} aria-hidden="true" />
+        <div>
+          <h3>{payload.title || "是否需要设置计划任务？"}</h3>
+          {payload.description && <p>{payload.description}</p>}
+        </div>
+      </header>
+
+      {options.length > 0 && (
+        <div className="agent-schedule-presets">
+          {options.map((opt, idx) => {
+            const label = opt.label || opt.summary || opt.name || `方案 ${idx + 1}`;
+            return (
+              <button
+                key={`${label}-${idx}`}
+                type="button"
+                disabled={disabled || submitting}
+                data-selected={selectedIndex === idx ? "true" : undefined}
+                className="agent-schedule-preset"
+                onClick={() => {
+                  setError("");
+                  setSelectedIndex(idx);
+                }}
+              >
+                <strong>{label}</strong>
+                {opt.summary && opt.summary !== label && <span>{opt.summary}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {activeOption && (
+        <div className="agent-schedule-preview">
+          <div className="agent-schedule-preview-meta">
+            <span>规则：{activeOption.summary || activeOption.label}</span>
+            <span>重叠策略：{activeOption.overlapPolicy === "queue" ? "排队等待" : "跳过本次，等待下次"}</span>
+            {(payload.proxyName || (payload.proxyMode && payload.proxyMode !== "inherit")) && (
+              <span>代理：{payload.proxyName || payload.proxyMode}</span>
+            )}
+          </div>
+          {activeOption.nextRuns && activeOption.nextRuns.length > 0 && (
+            <div className="agent-schedule-runs">
+              <span>预计最近运行：</span>
+              <span className="agent-schedule-time">{activeOption.nextRuns.slice(0, 3).map(formatScheduleRunTime).join("  /  ")}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {error && <p role="alert" className="text-xs text-rose-400">{error}</p>}
+
+      <div className="agent-schedule-actions">
+        <StudioButton
+          type="button"
+          className="studio-button"
+          disabled={submitting}
+          onClick={() => onResolve({ resolvedStatus: "dismissed" })}
+        >
+          <span>暂不需要</span>
+        </StudioButton>
+        <StudioButton
+          type="button"
+          className="studio-button"
+          disabled={submitting}
+          onClick={openScheduleEditor}
+        >
+          <SlidersHorizontal size={12} /><span>自定义定时</span>
+        </StudioButton>
+        {activeOption && (
+          <StudioButton
+            type="button"
+            className="studio-button primary-button"
+            disabled={disabled || submitting}
+            onClick={() => void handleConfirm()}
+          >
+            {submitting ? <Loader2 size={12} className="animate-spin" /> : <CheckCircle2 size={12} />}
+            <span>{submitting ? "正在创建…" : "确认创建计划任务"}</span>
+          </StudioButton>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisabled, previouslyAnswered, onSendReply, onResolveSchedule }: {
   part: AgentFeedPart; streaming: boolean; activeText?: boolean; markdown: boolean;
   interactionDisabled: boolean; previouslyAnswered?: boolean; onSendReply: (text: string) => void;
+  onResolveSchedule?: (patch: Partial<ScheduleActionPayload>) => void;
 }) {
   switch (part.type) {
     case "changes":
@@ -326,6 +571,26 @@ function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisa
             components={{
               table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
               a: ({ node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+              pre: ({ children }) => {
+                if (!activeText && React.isValidElement<{ className?: string; children?: React.ReactNode }>(children)) {
+                  const className = children.props?.className || "";
+                  const isJsonLang = /\blanguage-jsonc?\b/i.test(className);
+                  const rawContent = Array.isArray(children.props?.children)
+                    ? children.props.children.join("")
+                    : typeof children.props?.children === "string"
+                      ? children.props.children
+                      : "";
+                  if (isJsonLang && rawContent.trim()) {
+                    try {
+                      const parsed = JSON.parse(rawContent);
+                      return <JsonViewer data={parsed} compact defaultExpandDepth={2} maxHeight={260} />;
+                    } catch {
+                      // Fall back to plain pre block for non-standard JSONC or partial blocks
+                    }
+                  }
+                }
+                return <pre>{children}</pre>;
+              },
             }}
           >{part.content}</ReactMarkdown>
         </div>
@@ -366,13 +631,13 @@ function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisa
               {result.inputPreview && (
                 <div>
                   <span>执行输入</span>
-                  <pre className="copilot-debug-output">{JSON.stringify(result.inputPreview, null, 2)}</pre>
+                  <JsonViewer data={result.inputPreview} compact defaultExpandDepth={2} maxHeight={220} />
                 </div>
               )}
               {result.outputSample !== undefined && (
                 <div>
                   <span>输出预览</span>
-                  <pre className="copilot-debug-output">{JSON.stringify(result.outputSample, null, 2)}</pre>
+                  <JsonViewer data={result.outputSample} compact defaultExpandDepth={2} maxHeight={220} />
                   {result.textPreviews?.map(({ path, originalLength, previewLength }) => (
                     <p key={JSON.stringify(path)}>
                       <code>{path.join(".") || "输出值"}</code> · 原文 {originalLength} 字符，预览 {previewLength} 字符
@@ -461,6 +726,14 @@ function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisa
           onSubmit={onSendReply}
         />
       );
+    case "schedule_action":
+      return (
+        <ScheduleActionCard
+          payload={part.payload}
+          disabled={interactionDisabled}
+          onResolve={(patch) => onResolveSchedule?.(patch)}
+        />
+      );
   }
 }
 
@@ -470,7 +743,6 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
 }) {
   const workflowId = useWorkflowStore((s) => s.workflow.id);
   const isRunning = useWorkflowStore((s) => s.isRunning);
-  const streaming = useWorkflowStore((s) => s.agentStreaming);
   const agentOnline = useWorkflowStore((s) => s.agentOnline);
   const ensureWorkflowLoaded = useAgentChatStore((s) => s.ensureWorkflowLoaded);
   const threads = useAgentChatStore((s) => s.threadsByWorkflow[workflowId] ?? EMPTY_THREADS);
@@ -478,12 +750,11 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
   const activeRecord = useAgentChatStore((s) => (activeThreadId ? s.threadCache[`${workflowId}::${activeThreadId}`] : undefined));
   const feed = activeRecord?.messages ?? EMPTY_FEED;
   const input = useAgentChatStore((s) => s.draftInputByWorkflow[workflowId] ?? "");
-  const streamingWorkflowId = useAgentChatStore((s) => s.streamingWorkflowId);
-  const streamingThreadId = useAgentChatStore((s) => s.streamingThreadId);
-  const thinkingState = useAgentChatStore((s) => s.thinking);
-  const loadingThreads = useAgentChatStore((s) => s.loadingWorkflowId === workflowId);
-  const isThisThreadStreaming = Boolean(streaming && streamingWorkflowId === workflowId && activeThreadId === streamingThreadId);
-  const thinking = isThisThreadStreaming && thinkingState;
+  const workflowStream = useAgentChatStore((s) => s.activeStreamsByWorkflow[workflowId]);
+  const isWorkflowStreaming = Boolean(workflowStream);
+  const loadingThreads = useAgentChatStore((s) => Boolean(s.loadingWorkflows[workflowId]));
+  const isThisThreadStreaming = Boolean(workflowStream && activeThreadId === workflowStream.threadId);
+  const thinking = Boolean(isThisThreadStreaming && workflowStream?.thinking);
   const setInput = (value: string) => useAgentChatStore.getState().setDraftInput(workflowId, value);
 
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -594,8 +865,8 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
           <span className="node-symbol"><Sparkles size={17} aria-hidden="true" /></span>
           <div className="min-w-0 truncate">
             <h2 id="agent-panel-title" className="text-sm font-semibold text-slate-100">GeeFox Agent</h2>
-            <div className="font-mono text-[10px] text-slate-400 truncate">
-              {llmCfg.model} · {keyReady ? "已就绪" : "待配 API Key"}
+            <div className="text-[10px] text-slate-400 truncate">
+              <span className="font-mono">{llmCfg.model}</span> · {keyReady ? "已就绪" : "待配 API Key"}
             </div>
           </div>
         </div>
@@ -605,7 +876,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
             className="studio-icon-button"
             aria-label="新建对话"
             title="新建对话"
-            disabled={streaming || isRunning}
+            disabled={isWorkflowStreaming || isRunning}
             onClick={() => {
               useAgentChatStore.getState().startNewThread(workflowId);
               setHistoryOpen(false);
@@ -687,7 +958,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
                       className="studio-icon-button copilot-history-delete"
                       aria-label={`删除对话 ${thread.title}`}
                       title="删除这条对话"
-                      disabled={streaming && streamingWorkflowId === workflowId && streamingThreadId === thread.id}
+                      disabled={Boolean(workflowStream && workflowStream.threadId === thread.id)}
                       onClick={() => void useAgentChatStore.getState().deleteThread(workflowId, thread.id)}
                     >
                       <Trash2 size={13} />
@@ -717,9 +988,12 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
                   streaming={isThisThreadStreaming && msg === feed.at(-1)}
                   activeText={isThisThreadStreaming && msg === feed.at(-1) && index === msg.parts.length - 1 && !thinking}
                   markdown={msg.role === "assistant"}
-                  interactionDisabled={streaming || isRunning || msg !== feed.at(-1)}
+                  interactionDisabled={isWorkflowStreaming || isRunning || msg !== feed.at(-1)}
                   previouslyAnswered={msg !== feed.at(-1)}
-                  onSendReply={(text) => void sendPrompt(text)} />
+                  onSendReply={(text) => void sendPrompt(text)}
+                  onResolveSchedule={(patch) =>
+                    useAgentChatStore.getState().updateScheduleActionPart(workflowId, activeThreadId, msg.id, index, patch)
+                  } />
               ))}
               {msg.role === "assistant" && msg === feed.at(-1) && isThisThreadStreaming && thinking && <AgentThinking />}
             </div>
@@ -730,7 +1004,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
       {!feed.length && <div className="copilot-examples">
         <p>快速试一试</p>
         {QUICK_PROMPTS.map((prompt) => (
-          <StudioButton key={prompt} className="copilot-example" disabled={streaming || isRunning} onClick={() => sendPrompt(prompt)}>
+          <StudioButton key={prompt} className="copilot-example" disabled={isWorkflowStreaming || isRunning} onClick={() => sendPrompt(prompt)}>
             <Sparkles size={14} aria-hidden="true" /><span>{prompt}</span>
           </StudioButton>
         ))}
@@ -758,15 +1032,15 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
           className="copilot-input"
         />
         <div className="copilot-send-row">
-          {streaming ? (
-            <StudioButton type="button" onClick={() => useAgentChatStore.getState().abortStream()}
+          {isWorkflowStreaming ? (
+            <StudioButton type="button" onClick={() => useAgentChatStore.getState().abortStream(workflowId)}
               className="studio-button">
               {isThisThreadStreaming ? "停止生成" : "停止当前任务"}
             </StudioButton>
           ) : (
           <StudioButton
             type="submit"
-            disabled={streaming || isRunning || !input.trim()}
+            disabled={isWorkflowStreaming || isRunning || !input.trim()}
             className="studio-button primary-button"
             title="Enter 发送 · Shift+Enter 换行"
           >

@@ -39,6 +39,7 @@ const nodeIcons: Record<string, LucideIcon> = {
   "code.script": Code2,
   "output.emit": FileDown,
   "net.http_request": Send,
+  "net.proxy": Globe,
   "net.notify": BellRing,
   "io.cache": DatabaseZap,
   "doc.parse": FileText,

@@ -41,6 +41,7 @@ async def exec_net_http_request(
     scope: ExecutionScope,
     *,
     node_manager: Any = None,
+    proxy_context: Any = None,
 ) -> dict[str, Any]:
     cfg = node.config
     method = str(resolve_value(cfg.get("method", "GET"), scope) or "GET").strip().upper()
@@ -127,7 +128,22 @@ async def exec_net_http_request(
         elif body_type == "raw":
             req_kwargs["content"] = str(resolve_value(cfg.get("rawBody", ""), scope) or "").encode("utf-8")
 
-    proxy_url = str(resolve_value(cfg.get("proxyUrl", ""), scope) or "").strip() or None
+    proxy_url = str(resolve_value(cfg.get("proxyUrl", ""), scope) or "").strip()
+    raw_proxy_mode = resolve_value(cfg.get("proxyMode", "inherit"), scope)
+    proxy_mode = str(raw_proxy_mode or "inherit").strip().lower()
+    if "proxyMode" not in cfg and proxy_url:
+        proxy_mode = "custom"
+    proxy_profile_id = str(resolve_value(cfg.get("proxyProfileId", ""), scope) or "").strip() or None
+
+    from ...browser.proxy import httpx_proxy_url, resolve_proxy_spec_from_context
+
+    proxy_spec = resolve_proxy_spec_from_context(
+        mode=proxy_mode,
+        profile_id=proxy_profile_id,
+        custom_url=proxy_url,
+        proxy_context=proxy_context,
+        fallback_spec=None if session.explicit_direct_proxy else session.active_http_proxy,
+    )
     timeout_s = max(1.0, float(resolve_value(cfg.get("timeoutSeconds", 30), scope) or 30))
     follow_redirects = bool(resolve_value(cfg.get("followRedirects", True), scope))
     verify_ssl = bool(resolve_value(cfg.get("verifySsl", True), scope))
@@ -135,12 +151,15 @@ async def exec_net_http_request(
     jmes_expr = str(resolve_value(cfg.get("jmespath", ""), scope) or "").strip()
 
     t0 = time.perf_counter()
-    async with httpx.AsyncClient(
-        timeout=timeout_s,
-        follow_redirects=follow_redirects,
-        verify=verify_ssl,
-        proxy=proxy_url,
-    ) as client:
+    async with (
+        httpx_proxy_url(proxy_spec) as effective_proxy,
+        httpx.AsyncClient(
+            timeout=timeout_s,
+            follow_redirects=follow_redirects,
+            verify=verify_ssl,
+            proxy=effective_proxy,
+        ) as client,
+    ):
         resp = await client.request(method, target_url, **req_kwargs)
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
 
@@ -304,3 +323,77 @@ async def exec_net_notify(
         resp.raise_for_status()
         detail = resp.text[:300]
     return {"sent": True, "provider": provider, "status": resp.status_code, "detail": detail}
+
+
+async def exec_net_proxy(
+    node: GFlowNode,
+    session: BrowserSession,
+    scope: ExecutionScope,
+    *,
+    node_manager: Any = None,
+    proxy_context: Any = None,
+) -> dict[str, Any]:
+    from ...browser.proxy import ProxySpec, parse_proxy_url
+
+    cfg = node.config
+    action = str(resolve_value(cfg.get("action", "profile"), scope) or "profile").strip().lower()
+    proxy_profile_id = str(resolve_value(cfg.get("proxyProfileId", ""), scope) or "").strip() or None
+    group_name = str(resolve_value(cfg.get("groupName", ""), scope) or "").strip()
+    rotate_strategy = str(resolve_value(cfg.get("rotateStrategy", "round_robin"), scope) or "round_robin").strip().lower()
+    proxy_url = str(resolve_value(cfg.get("proxyUrl", ""), scope) or "").strip()
+    apply_scope = str(resolve_value(cfg.get("applyScope", "all"), scope) or "all").strip().lower()
+    preserve_state = bool(resolve_value(cfg.get("preserveBrowserState", True), scope))
+    reopen_url = bool(resolve_value(cfg.get("reopenCurrentUrl", False), scope))
+    sync_timezone = bool(resolve_value(cfg.get("syncTimezone", False), scope))
+
+    target_spec: ProxySpec | None = None
+    if action == "direct":
+        target_spec = None
+    elif action == "profile":
+        if not proxy_profile_id:
+            raise RuntimeError("请先在「切换代理网络」节点选择目标代理配置。")
+        if proxy_context is None:
+            raise RuntimeError("当前执行环境未注入代理管理器。")
+        prof = proxy_context.resolve_profile(proxy_profile_id)
+        if not isinstance(prof, dict):
+            raise RuntimeError(f"找不到或未启用代理配置 '{proxy_profile_id}'。")
+        target_spec = ProxySpec.from_dict(prof)
+    elif action == "custom":
+        if not proxy_url:
+            raise RuntimeError("自定义代理地址不能为空。")
+        target_spec = parse_proxy_url(proxy_url, name="自定义代理")
+    elif action == "rotate":
+        if proxy_context is None:
+            raise RuntimeError("当前执行环境未注入代理管理器。")
+        candidates = proxy_context.list_enabled_profiles(group_name or None)
+        if not candidates:
+            raise RuntimeError(f"代理池中暂无可用启用代理（分组: {group_name or '全部'}）。")
+        if rotate_strategy == "random":
+            import random
+            chosen = random.choice(candidates)
+        else:
+            bucket = f"{node.id}:{group_name or '*'}"
+            idx = session.next_rotation_index(bucket, len(candidates))
+            chosen = candidates[idx]
+        target_spec = ProxySpec.from_dict(chosen)
+    else:
+        raise RuntimeError(f"不支持的代理切换动作：{action}")
+
+    res = await session.switch_proxy(
+        target_spec,
+        apply_scope=apply_scope,
+        preserve_state=preserve_state,
+        reopen_url=reopen_url,
+        sync_timezone=sync_timezone,
+    )
+    return {
+        "switched": bool(res.get("switched", True)),
+        "action": action,
+        "proxyId": str(res.get("id") or ""),
+        "proxyName": str(res.get("name") or "直连"),
+        "protocol": str(res.get("protocol") or "direct"),
+        "exitIp": str(res.get("exitIp") or ""),
+        "countryCode": str(res.get("countryCode") or ""),
+        "timezone": str(res.get("timezone") or ""),
+        "contextRestarted": bool(res.get("contextRestarted", False)),
+    }

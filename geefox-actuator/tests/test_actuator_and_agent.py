@@ -1755,3 +1755,201 @@ async def test_agent_dry_run_does_not_auto_skip_human_checkpoint(monkeypatch):
         assert captured["timeout"] >= 300.0
     finally:
         await toolkit.close()
+
+
+@pytest.mark.asyncio
+async def test_agent_scheduling_direct_create_guard_and_post_verified_proposal(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    created_payloads: list[dict] = []
+
+    class DesktopScheduleMockHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_GET(self):
+            if self.path == "/desktop/health":
+                body = json.dumps({"status": "ok", "service": "geefox-desktop"}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/protocol/node-specs":
+                body = json.dumps({"nodes": [], "packages": []}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or "0")
+            req_data = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            if self.path == "/desktop/schedules/preview":
+                resp = {
+                    "ok": True,
+                    "mode": req_data.get("mode", "cron"),
+                    "config": req_data.get("config") or {},
+                    "summary": "每天 09:00",
+                    "nextRuns": ["2026-12-01T01:00:00Z", "2026-12-02T01:00:00Z"],
+                }
+                body = json.dumps(resp, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/desktop/schedules":
+                created_payloads.append(req_data)
+                resp = {
+                    "id": "sch_mock_01",
+                    "name": req_data.get("name") or "每日定时抓数",
+                    "ruleId": req_data["ruleId"],
+                    "ruleName": (req_data.get("workflow") or {}).get("name") or "测试流程",
+                    "mode": req_data["mode"],
+                    "config": req_data["config"],
+                    "summary": "每天 09:00",
+                    "overlapPolicy": req_data.get("overlapPolicy", "skip"),
+                    "nextRunAt": "2026-12-01T01:00:00Z",
+                    "previewRuns": ["2026-12-01T01:00:00Z", "2026-12-02T01:00:00Z"],
+                }
+                body = json.dumps(resp, ensure_ascii=False).encode("utf-8")
+                self.send_response(201)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), DesktopScheduleMockHandler)
+    Thread(target=srv.serve_forever, daemon=True).start()
+    desktop_url = f"http://127.0.0.1:{srv.server_port}"
+
+    async def aclose():
+        pass
+
+    class ScriptedToolkit(ActuatorToolkit):
+        async def execute_tool(self, name, args):
+            if name == "canvas_upsert_node":
+                return {"ok": True}, [{"op": "add_node"}], None
+            if name == "actuator_dry_run_workflow":
+                report = {"ok": True, "status": "completed", "runId": "r_sched", "maxIterationsCap": 2}
+                return report, [], {"type": "dry_run_report", "report": report}
+            if name == "actuator_review_output":
+                report = {"ok": True, "status": "accepted", "runId": "r_sched"}
+                return report, [], {"type": "output_review", "report": report}
+            return await super().execute_tool(name, args)
+
+    monkeypatch.setattr("geefox_agent.agent.ActuatorToolkit", ScriptedToolkit)
+
+    try:
+        # Case A & C: Unverified workflow blocks agent_create_schedule; once verified, Agent creates schedule directly
+        turns_direct = [
+            ("canvas_upsert_node", '{"id":"nav1"}'),
+            ("agent_create_schedule", '{"mode":"cron","config":{"expression":"0 9 * * *"}}'),
+            ("actuator_dry_run_workflow", "{}"),
+            ("actuator_review_output", '{"runId":"r_sched","decision":"accept","reason":"验证通过"}'),
+            ("agent_create_schedule", '{"name":"每天9点自动跑","mode":"cron","config":{"expression":"0 9 * * *"}}'),
+            "已完成编排验证，并直接创建了每日 09:00 计划任务。",
+        ]
+        turn_idx = 0
+        seen_tools_in_prompt: list[str] = []
+
+        async def create_direct(**kwargs):
+            nonlocal turn_idx
+            if turn_idx == 0:
+                seen_tools_in_prompt.extend(t["function"]["name"] for t in kwargs["tools"])
+            item = turns_direct[turn_idx]
+            turn_idx += 1
+
+            async def stream():
+                if isinstance(item, str):
+                    delta = SimpleNamespace(content=item, tool_calls=[])
+                else:
+                    fn, arg_str = item
+                    call = SimpleNamespace(index=0, id=f"c_{turn_idx}", function=SimpleNamespace(name=fn, arguments=arg_str))
+                    delta = SimpleNamespace(content="", tool_calls=[call])
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+
+            return stream()
+
+        client_direct = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create_direct)), close=aclose)
+        monkeypatch.setattr("geefox_agent.agent.AsyncOpenAI", lambda **_kwargs: client_direct)
+        agent = GeeFoxRuleAgent(LLMSettings(apiKey="test", actuatorUrl=desktop_url))
+        events_direct = [
+            ev async for ev in agent.stream_session(
+                [{"role": "user", "content": "帮我抓数据，每天早上9点运行"}],
+                current_workflow={"id": "wf_agent_sched", "name": "Agent 定时流程", "nodes": []},
+            )
+        ]
+
+        assert "agent_create_schedule" in seen_tools_in_prompt
+        assert "agent_propose_schedule" in seen_tools_in_prompt
+        premature_res = next(
+            ev["toolResult"]
+            for ev in events_direct
+            if ev.get("type") == "tool_result" and ev.get("toolName") == "agent_create_schedule"
+        )
+        assert premature_res["ok"] is False and "验收" in premature_res["error"]
+
+        assert len(created_payloads) == 1
+        assert created_payloads[0]["ruleId"] == "wf_agent_sched"
+        assert created_payloads[0]["overlapPolicy"] == "skip"
+        assert created_payloads[0]["createdBy"] == "agent"
+        sched_events = [ev for ev in events_direct if ev.get("type") == "schedule_action"]
+        assert len(sched_events) == 1
+        assert sched_events[0]["payload"]["action"] == "created"
+        assert sched_events[0]["payload"]["summary"] == "每天 09:00"
+        assert events_direct[-1]["type"] == "done" and events_direct[-1]["verified"] is True
+
+        # Case B: User did NOT specify a schedule -> safety net emits confirmable proposal card after verification
+        turns_propose = [
+            ("canvas_upsert_node", '{"id":"nav1"}'),
+            ("actuator_dry_run_workflow", "{}"),
+            ("actuator_review_output", '{"runId":"r_sched","decision":"accept","reason":"验证通过"}'),
+            "流程试跑和数据验收均已通过！",
+        ]
+        turn_b = 0
+
+        async def create_propose(**_kwargs):
+            nonlocal turn_b
+            item = turns_propose[turn_b]
+            turn_b += 1
+
+            async def stream():
+                if isinstance(item, str):
+                    delta = SimpleNamespace(content=item, tool_calls=[])
+                else:
+                    fn, arg_str = item
+                    call = SimpleNamespace(index=0, id=f"cb_{turn_b}", function=SimpleNamespace(name=fn, arguments=arg_str))
+                    delta = SimpleNamespace(content="", tool_calls=[call])
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+
+            return stream()
+
+        client_propose = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create_propose)), close=aclose)
+        monkeypatch.setattr("geefox_agent.agent.AsyncOpenAI", lambda **_kwargs: client_propose)
+        events_propose = [
+            ev async for ev in agent.stream_session(
+                [{"role": "user", "content": "帮我抓取页面标题"}],
+                current_workflow={"id": "wf_agent_propose", "name": "Agent 建议定时流程", "nodes": []},
+            )
+        ]
+        prop_events = [ev for ev in events_propose if ev.get("type") == "schedule_action"]
+        assert len(prop_events) == 1
+        assert prop_events[0]["payload"]["action"] == "proposed"
+        assert len(prop_events[0]["payload"]["presets"]) == 3
+        assert prop_events[0]["payload"]["presets"][0]["nextRuns"] == ["2026-12-01T01:00:00Z", "2026-12-02T01:00:00Z"]
+        assert events_propose[-1]["type"] == "done" and events_propose[-1]["verified"] is True
+    finally:
+        srv.shutdown()
+        srv.server_close()

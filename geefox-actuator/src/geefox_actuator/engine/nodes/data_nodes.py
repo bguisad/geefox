@@ -21,6 +21,7 @@ import jmespath
 
 from geefox_actuator.browser.session import ArtifactStore, BrowserSession
 from geefox_actuator.engine.nodes.control_nodes import _to_float_or_none
+from geefox_actuator.engine.output_sinks import OutputEmitContext, dispatch_output_targets
 from geefox_actuator.engine.resolver import lookup_path, resolve_kv_pairs, resolve_value
 from geefox_actuator.engine.scope import ExecutionScope
 from geefox_actuator.models.ir import GFlowNode
@@ -469,15 +470,17 @@ async def exec_output_emit(
     scope: ExecutionScope,
     datasets: dict[str, list[Any]],
     preview_limit: int | None = None,
+    allow_output_delivery: bool = True,
+    emit_context: OutputEmitContext | None = None,
+    run_id: str | None = None,
 ) -> dict[str, Any]:
     cfg = node.config
     raw_src = resolve_value(cfg.get("source"), scope)
     unwrapped = _unwrap_items_if_envelope(raw_src)
-    dataset_name = str(resolve_value(cfg.get("datasetName", "default"), scope) or "default").strip()
-    if preview_limit is None:
-        export_fmt = str(resolve_value(cfg.get("exportFormat", "none"), scope) or "none").strip()
-        export_path = str(resolve_value(cfg.get("exportPath", ""), scope) or "").strip()
-        webhook_url = str(resolve_value(cfg.get("webhookUrl", ""), scope) or "").strip()
+    dataset_name = str(resolve_value(cfg.get("datasetName", "default"), scope) or "default").strip() or "default"
+    export_fmt = str(resolve_value(cfg.get("exportFormat", "none"), scope) or "none").strip()
+    export_path = str(resolve_value(cfg.get("exportPath", ""), scope) or "").strip()
+    webhook_url = str(resolve_value(cfg.get("webhookUrl", ""), scope) or "").strip()
     bucket = datasets.setdefault(dataset_name, [])
     start = len(bucket)
     if isinstance(unwrapped, list):
@@ -490,24 +493,44 @@ async def exec_output_emit(
         records = records[:max(0, preview_limit - start)]
     bucket.extend(records)
 
-    if preview_limit is not None:
-        return {"datasetName": dataset_name, "emittedCount": len(records), "exportFile": "", "datasetStart": start}
+    if preview_limit is not None or not allow_output_delivery:
+        return {
+            "datasetName": dataset_name,
+            "emittedCount": len(records),
+            "datasetStart": start,
+            "exportFile": "",
+            "deliveries": [],
+            "persistedCount": 0,
+            "deliverySkipped": True,
+            "deliverySkipReason": "sample_or_step_preview",
+        }
 
-    export_file = ""
-    if export_fmt in ("jsonl", "json", "csv") and bucket:
-        art = session.artifacts.export_dataset(bucket, dataset_name=dataset_name, fmt=export_fmt, custom_path=export_path)
-        export_file = art["path"]
-
-    if webhook_url and records:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            await client.post(
-                webhook_url,
-                json={"dataset": dataset_name, "count": len(records), "items": records},
-            )
+    cache_refs_per_item = [scope.state_store.match_cache_refs_for_item(rec) for rec in records]
+    dispatched = await dispatch_output_targets(
+        node_id=node.id,
+        node_cfg=cfg,
+        resolve_val=lambda v: resolve_value(v, scope),
+        session=session,
+        context=emit_context,
+        run_id=(emit_context.run_id if emit_context and emit_context.run_id else None) or run_id or "",
+        dataset_name=dataset_name,
+        records=records,
+        bucket=bucket,
+        export_fmt=export_fmt,
+        export_path=export_path,
+        webhook_url=webhook_url,
+        cache_refs_per_item=cache_refs_per_item,
+    )
+    persisted_ids = dispatched.get("persistedIds") or []
+    if persisted_ids:
+        scope.state_store.record_emitted_records(persisted_ids, records, cache_refs_per_item)
 
     return {
         "datasetName": dataset_name,
         "emittedCount": len(records),
         "datasetStart": start,
-        "exportFile": export_file,
+        "exportFile": dispatched["exportFile"],
+        "deliveries": dispatched["deliveries"],
+        "persistedCount": dispatched["persistedCount"],
+        "deliverySkipped": False,
     }

@@ -3,6 +3,7 @@ import { Layers } from "lucide-react";
 import { useState } from "react";
 import { Disclosure } from "@/components/ui/Disclosure";
 import { StudioButton } from "@/components/ui/StudioButton";
+import { JsonViewer } from "@/components/ui/JsonViewer";
 import { checkedResponse } from "@/engine/nodePackages";
 import { CompositeNodeDialog, type CompositeRevision } from "@/components/canvas/CompositeNodeDialog";
 import type { CompositeDraft, DraftInput, DraftOutput } from "@/engine/compositeDraft";
@@ -55,7 +56,7 @@ export function CompositeNodeContents({ type }: { type: string }) {
         {graph.nodes.map(node => <Disclosure key={node.id} label={node.label}>
           <div className="composite-form">
             {node.parentId && <span>所在容器 · {graph.nodes.find(item => item.id === node.parentId)?.label}</span>}
-            <pre className="composite-result">{JSON.stringify(node.config, null, 2)}</pre>
+            <JsonViewer data={node.config} compact defaultExpandDepth={2} maxHeight={230} />
             {graph.edges.filter(edge => edge.source === node.id).map(edge =>
               <span key={edge.id}>{edge.sourceHandle} → {graph.nodes.find(item => item.id === edge.target)?.label}</span>)}
           </div>

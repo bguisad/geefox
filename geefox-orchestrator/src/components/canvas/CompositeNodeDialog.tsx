@@ -4,6 +4,7 @@ import { useId, useState } from "react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
 import { Disclosure } from "@/components/ui/Disclosure";
+import { JsonViewer } from "@/components/ui/JsonViewer";
 import { buildCompositePackage, exposeConfig, replaceCompositeSelection, type CompositeDraft, type DraftInput, type DraftOutput } from "@/engine/compositeDraft";
 import { installNodePackage, postNodeDraft } from "@/engine/nodePackages";
 import { NODE_CATALOG, NODE_SPEC_MAP, type StepTrace } from "@/protocol/types";
@@ -186,7 +187,7 @@ export function CompositeNodeDialog({ draft, revision, close }: { draft: Composi
       <Disclosure label="试跑封装节点">
         <label>本次输入（JSON）<Input.TextArea value={trialInput} onChange={setTrialInput} rows={3} /></label>
         <StudioButton className="studio-button" disabled={disabled} onClick={() => void action("test")}><Play size={14} />使用当前浏览器现场试跑</StudioButton>
-        {result && <pre className="composite-result">{JSON.stringify(result, null, 2)}</pre>}
+        {result && <JsonViewer data={result} compact defaultExpandDepth={2} maxHeight={230} />}
       </Disclosure>
       {error && <p className="composite-error" role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}

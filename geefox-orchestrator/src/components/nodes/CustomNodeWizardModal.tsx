@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect as Select } from "@/components/ui/StudioSelect";
+import { JsonViewer } from "@/components/ui/JsonViewer";
 import { exportCustomBundleV2, installCustomBundleV2, testCustomBundleV2 } from "@/engine/nodePackages";
 import {
   NODE_CATALOG,
@@ -1632,7 +1633,7 @@ export function CustomNodeWizardModal({
                     <pre className="cnw-sandbox-logs">{testResult.logs.join("\n")}</pre>
                   )}
                   {testResult.output !== undefined && testResult.output !== null && (
-                    <pre className="cnw-sandbox-json">{JSON.stringify(testResult.output, null, 2)}</pre>
+                    <JsonViewer data={testResult.output} compact defaultExpandDepth={2} maxHeight={260} />
                   )}
                 </div>
               )}

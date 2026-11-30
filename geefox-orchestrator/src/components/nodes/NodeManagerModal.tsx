@@ -1011,7 +1011,14 @@ export function NodeManagerModal({
                   {SingleIcon && <span className="node-symbol"><SingleIcon size={17} /></span>}
                   <div className="min-w-0">
                     <h3>{activeSingleNode ? activeSingleNode.label : activePackage.name}</h3>
-                    <code>{activeSingleNode ? `${activeSingleNode.type} · ${activePackage.name}` : `${activePackage.id} · v${activePackage.version}`}</code>
+                    {activeSingleNode ? (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <code>{activeSingleNode.type}</code>
+                        <span className="text-[11.5px] text-[var(--muted)]">· {activePackage.name}</span>
+                      </div>
+                    ) : (
+                      <code>{activePackage.id} · v{activePackage.version}</code>
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">

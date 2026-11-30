@@ -45,6 +45,12 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
                         "default": "domcontentloaded",
                     },
                     "settleMs": {"type": "integer", "default": 1200, "description": "Extra hydration wait in ms"},
+                    "proxyMode": {
+                        "type": "string",
+                        "enum": ["inherit", "profile", "direct"],
+                        "description": "Optional explicit proxy override for this recon call (default stays direct).",
+                    },
+                    "proxyId": {"type": "string", "description": "Optional proxy profile id when proxyMode == 'profile'."},
                 },
             },
         },
@@ -325,6 +331,175 @@ OPENAI_TOOLS_SCHEMA: list[dict[str, Any]] = [
     },
 ]
 
+DEFAULT_SCHEDULE_PRESETS: list[dict[str, Any]] = [
+    {
+        "label": "每天 09:00",
+        "mode": "cron",
+        "config": {"expression": "0 9 * * *", "jitterSec": 15},
+        "overlapPolicy": "skip",
+    },
+    {
+        "label": "工作日 09:00–18:00 每 30 分钟",
+        "mode": "window_interval",
+        "config": {
+            "every": 30,
+            "unit": "minutes",
+            "weekdays": [1, 2, 3, 4, 5],
+            "timeWindows": [{"start": "09:00", "end": "18:00"}],
+            "jitterSec": 15,
+        },
+        "overlapPolicy": "skip",
+    },
+    {
+        "label": "每 1 小时一次",
+        "mode": "interval",
+        "config": {"every": 1, "unit": "hours", "jitterSec": 15},
+        "overlapPolicy": "skip",
+    },
+]
+
+SCHEDULE_TOOLS_SCHEMA: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "agent_create_schedule",
+            "description": (
+                "Create and immediately enable a scheduled task dispatch rule in GeeFox Desktop for the current workflow. "
+                "Use this AFTER dry-run and output review pass when the user ALREADY explicitly specified a schedule time, "
+                "interval, time window, or Cron cadence in conversation."
+            ),
+            "parameters": {
+                "type": "object",
+                "required": ["mode", "config"],
+                "properties": {
+                    "name": {"type": "string", "description": "Optional descriptive schedule name"},
+                    "mode": {
+                        "type": "string",
+                        "enum": ["once", "interval", "window_interval", "cron"],
+                        "description": "Schedule mode: once, interval, window_interval, or cron",
+                    },
+                    "config": {
+                        "type": "object",
+                        "description": (
+                            "Mode-specific config. "
+                            "once: {runAt: ISO or 'YYYY-MM-DD HH:MM'}. "
+                            "interval: {every: int>=1, unit: 'minutes'|'hours'|'days', startAt?, endAt?, jitterSec?}. "
+                            "window_interval: {timeWindows: [{start:'HH:MM', end:'HH:MM'}], every: int>=1, unit: 'minutes'|'hours', weekdays?: [1..7], startDate?: 'YYYY-MM-DD', endDate?: 'YYYY-MM-DD', jitterSec?}. "
+                            "cron: {expression: '5-field cron', startDate?, endDate?, jitterSec?}."
+                        ),
+                    },
+                    "timezone": {"type": "string", "default": "local"},
+                    "overlapPolicy": {"type": "string", "enum": ["skip", "queue"], "default": "skip"},
+                    "misfirePolicy": {"type": "string", "enum": ["skip", "run_once_if_within"], "default": "skip"},
+                    "proxyMode": {"type": "string", "enum": ["inherit", "default", "profile", "direct"]},
+                    "proxyId": {"type": "string"},
+                    "reason": {"type": "string", "description": "Brief summary of user's schedule request"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "agent_propose_schedule",
+            "description": (
+                "Propose an interactive confirmable scheduled-task card in chat after dry-run passes when the user has NOT "
+                "yet specified a schedule time (or needs to confirm a proposed rule before saving)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "description": {"type": "string"},
+                    "proxyMode": {"type": "string", "enum": ["inherit", "default", "profile", "direct"]},
+                    "proxyId": {"type": "string"},
+                    "suggested": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "label": {"type": "string"},
+                            "mode": {"type": "string", "enum": ["once", "interval", "window_interval", "cron"]},
+                            "config": {"type": "object"},
+                            "overlapPolicy": {"type": "string", "enum": ["skip", "queue"]},
+                        },
+                    },
+                    "presets": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["label", "mode", "config"],
+                            "properties": {
+                                "label": {"type": "string"},
+                                "mode": {"type": "string", "enum": ["once", "interval", "window_interval", "cron"]},
+                                "config": {"type": "object"},
+                                "overlapPolicy": {"type": "string", "enum": ["skip", "queue"]},
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    },
+]
+
+PROXY_TOOLS_SCHEMA: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "agent_list_proxies",
+            "description": "Query configured proxy network profiles from GeeFox Desktop (passwords stripped).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "enabledOnly": {"type": "boolean", "default": True},
+                    "groupName": {"type": "string", "description": "Optional group name filter"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "actuator_set_session_proxy",
+            "description": (
+                "Switch the active Playwright browser & HTTP exploration session proxy to a configured profile, "
+                "a custom URL, or back to direct."
+            ),
+            "parameters": {
+                "type": "object",
+                "required": ["mode"],
+                "properties": {
+                    "mode": {"type": "string", "enum": ["profile", "direct", "custom"]},
+                    "proxyId": {"type": "string", "description": "Target proxy id (or '__default__') when mode == 'profile'"},
+                    "proxyUrl": {"type": "string", "description": "Proxy URL when mode == 'custom'"},
+                    "applyScope": {"type": "string", "enum": ["all", "browser_only", "http_only"], "default": "all"},
+                    "reopenCurrentUrl": {"type": "boolean", "default": False},
+                },
+            },
+        },
+    },
+]
+
+_NETWORK_BLOCK_MARKERS = (
+    "ERR_CONNECTION_TIMED_OUT",
+    "ERR_TIMED_OUT",
+    "ERR_CONNECTION_RESET",
+    "ERR_CONNECTION_REFUSED",
+    "ERR_CONNECTION_CLOSED",
+    "ERR_NAME_NOT_RESOLVED",
+    "ERR_EMPTY_RESPONSE",
+    "ERR_SSL_PROTOCOL_ERROR",
+    "ERR_PROXY_CONNECTION_FAILED",
+    "ERR_TUNNEL_CONNECTION_FAILED",
+    "net::ERR_",
+    "chrome-error://",
+    "TimeoutError",
+    "Timeout ",
+    "ConnectError",
+    "ConnectTimeout",
+    "ReadTimeout",
+)
+
 
 class ActuatorToolkit:
     """Executes Agent tools against a remote or in-process GeeFox Actuator session."""
@@ -350,6 +525,7 @@ class ActuatorToolkit:
         self._last_run: dict[str, Any] | None = None
         self._last_run_ok = False
         self._last_graph: list[Any] | None = None
+        self._active_proxy: dict[str, Any] | None = None
 
     def _graph_state(self) -> list[Any]:
         workflow = self.graph.snapshot_dict()
@@ -370,6 +546,7 @@ class ActuatorToolkit:
         self._last_graph = None
         self._last_run_ok = False
         self._debug_runner = None
+        self._active_proxy = None
 
     async def _use_remote_actuator(self) -> bool:
         if self._local_session is not None:
@@ -443,6 +620,14 @@ class ActuatorToolkit:
             return self._tool_request_node_setup(args)
         if name == "agent_ask_user":
             return self._tool_ask_user(args)
+        if name == "agent_create_schedule":
+            return await self._tool_create_schedule(args)
+        if name == "agent_propose_schedule":
+            return await self._tool_propose_schedule(args)
+        if name == "agent_list_proxies":
+            return await self._tool_list_proxies(args)
+        if name == "actuator_set_session_proxy":
+            return await self._tool_set_session_proxy(args)
         if name == "canvas_upsert_node":
             node_type = str(args["type"])
             avail = self.graph.get_node_availability(node_type)
@@ -503,34 +688,248 @@ class ActuatorToolkit:
 
         return {"error": f"Unknown tool '{name}'"}, [], None
 
+    @staticmethod
+    def _is_network_blocked_error(err: BaseException | str) -> bool:
+        text = str(err or "")
+        return any(marker in text for marker in _NETWORK_BLOCK_MARKERS)
+
+    @staticmethod
+    def _is_network_blocked_report(report: dict[str, Any]) -> bool:
+        dom = report.get("dom") if isinstance(report.get("dom"), dict) else {}
+        url = str(dom.get("url") or "")
+        return url.startswith("chrome-error://")
+
+    @staticmethod
+    def _sort_proxy_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        def _key(c: dict[str, Any]) -> tuple[int, int, float]:
+            lt = c.get("lastTest") if isinstance(c.get("lastTest"), dict) else {}
+            if lt.get("ok") is True:
+                health_rank = 0
+            elif not lt:
+                health_rank = 1
+            else:
+                health_rank = 2
+            lat = lt.get("latencyMs")
+            lat_val = float(lat) if isinstance(lat, (int, float)) else 999999.0
+            return (0 if c.get("isDefault") else 1, health_rank, lat_val)
+
+        return sorted(candidates, key=_key)
+
+    async def _fetch_desktop_proxies(
+        self,
+        *,
+        enabled_only: bool = True,
+        group_name: str | None = None,
+    ) -> list[dict[str, Any]]:
+        params: dict[str, str] = {"enabledOnly": "true" if enabled_only else "false"}
+        if group_name and group_name.strip():
+            params["groupName"] = group_name.strip()
+        try:
+            async with httpx.AsyncClient(timeout=4.0, trust_env=False) as client:
+                resp = await client.get(f"{self.actuator_url}/desktop/proxies", params=params)
+                if resp.is_success:
+                    data = resp.json()
+                    items = data.get("proxies") if isinstance(data, dict) else None
+                    if isinstance(items, list):
+                        return [p for p in items if isinstance(p, dict)]
+        except Exception:
+            pass
+        return []
+
+    async def _tool_list_proxies(
+        self,
+        args: dict[str, Any],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
+        enabled_only = bool(args.get("enabledOnly", True))
+        group_name = str(args.get("groupName") or "").strip() or None
+        proxies = await self._fetch_desktop_proxies(enabled_only=enabled_only, group_name=group_name)
+        return {"ok": True, "proxies": proxies, "count": len(proxies)}, [], None
+
+    async def _tool_set_session_proxy(
+        self,
+        args: dict[str, Any],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
+        mode = str(args.get("mode") or "direct").strip().lower()
+        proxy_id = str(args.get("proxyId") or "").strip() or None
+        proxy_url = str(args.get("proxyUrl") or "").strip() or None
+        apply_scope = str(args.get("applyScope") or "all").strip().lower()
+        reopen = bool(args.get("reopenCurrentUrl", False))
+
+        if await self._use_remote_actuator():
+            body = {
+                "mode": mode,
+                "proxyId": proxy_id,
+                "proxyUrl": proxy_url,
+                "applyScope": apply_scope,
+                "preserveBrowserState": True,
+                "reopenCurrentUrl": reopen,
+            }
+            async with httpx.AsyncClient(timeout=25.0) as client:
+                resp = await client.put(f"{self.actuator_url}/sessions/{self.session_id}/proxy", json=body)
+                if not resp.is_success:
+                    try:
+                        detail = resp.json().get("detail")
+                    except Exception:
+                        detail = resp.text
+                    raise RuntimeError(str(detail or f"切换代理失败（HTTP {resp.status_code}）。"))
+                res = resp.json()
+        else:
+            from geefox_actuator.browser.proxy import ProxySpec, parse_proxy_url
+
+            sess = await self._get_local_session()
+            spec: ProxySpec | None = None
+            if mode == "custom" and proxy_url:
+                spec = parse_proxy_url(proxy_url, name="自定义代理")
+            elif mode == "profile":
+                proxies = await self._fetch_desktop_proxies(enabled_only=True)
+                matched = next(
+                    (p for p in proxies if (proxy_id == "__default__" and p.get("isDefault")) or p.get("id") == proxy_id),
+                    None,
+                )
+                if matched is None:
+                    raise RuntimeError("找不到或未启用目标代理配置。")
+                spec = ProxySpec.from_dict(matched)
+            res = await sess.switch_proxy(spec, apply_scope=apply_scope, preserve_state=True, reopen_url=reopen)
+
+        if mode == "direct":
+            self._active_proxy = None
+        else:
+            self._active_proxy = {
+                "id": res.get("id") or proxy_id,
+                "name": res.get("name"),
+                "protocol": res.get("protocol"),
+                "host": res.get("host"),
+                "port": res.get("port"),
+                "countryCode": res.get("countryCode"),
+                "timezone": res.get("timezone"),
+                "exitIp": res.get("exitIp"),
+            }
+        return {"ok": True, **res}, [], None
+
     async def _tool_recon_page(
         self,
         args: dict[str, Any],
     ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
-        req_body = {
+        req_body: dict[str, Any] = {
             "url": args.get("url"),
             "waitUntil": args.get("waitUntil", "domcontentloaded"),
             "settleMs": int(args.get("settleMs", 1200)),
         }
-        if await self._use_remote_actuator():
-            async with httpx.AsyncClient(timeout=45.0) as client:
-                resp = await client.post(f"{self.actuator_url}/sessions/{self.session_id}/recon", json=req_body)
-                resp.raise_for_status()
-                report = resp.json()
-        else:
+        explicit_mode = str(args.get("proxyMode") or "").strip().lower() or None
+        explicit_pid = str(args.get("proxyId") or "").strip() or None
+        if explicit_pid and not explicit_mode:
+            explicit_mode = "profile"
+        if explicit_mode is not None:
+            req_body["proxyMode"] = explicit_mode
+        if explicit_pid is not None:
+            req_body["proxyId"] = explicit_pid
+
+        is_remote = await self._use_remote_actuator()
+
+        async def _attempt_recon(payload: dict[str, Any]) -> dict[str, Any]:
+            if is_remote:
+                async with httpx.AsyncClient(timeout=45.0) as client:
+                    resp = await client.post(f"{self.actuator_url}/sessions/{self.session_id}/recon", json=payload)
+                    if not resp.is_success:
+                        try:
+                            detail = resp.json().get("detail")
+                        except Exception:
+                            detail = resp.text
+                        raise RuntimeError(str(detail or f"Recon 失败（HTTP {resp.status_code}）"))
+                    return resp.json()
             sess = await self._get_local_session()
-            report = await sess.recon_page(
-                url=req_body["url"],
-                wait_until=req_body["waitUntil"],
-                settle_ms=req_body["settleMs"],
+            rep = await sess.recon_page(
+                url=payload["url"],
+                wait_until=payload["waitUntil"],
+                settle_ms=payload["settleMs"],
             )
+            rep["proxy"] = sess.active_browser_proxy.to_summary_dict() if sess.active_browser_proxy else None
+            return rep
+
+        report: dict[str, Any] | None = None
+        first_err: Exception | None = None
+        auto_switched = False
+        fallback_note = ""
+
+        try:
+            report = await _attempt_recon(req_body)
+            if self._is_network_blocked_report(report):
+                raise RuntimeError("页面渲染进入错误页（chrome-error://），直连可能被阻断")
+        except Exception as exc:
+            first_err = exc
+            allow_fallback = (
+                is_remote
+                and explicit_mode != "direct"
+                and explicit_pid is None
+                and self._active_proxy is None
+                and self._is_network_blocked_error(exc)
+            )
+            if not allow_fallback:
+                raise
+            candidates = self._sort_proxy_candidates(await self._fetch_desktop_proxies(enabled_only=True))
+            if not candidates:
+                raise
+            last_proxy_err: Exception = exc
+            succeeded_report: dict[str, Any] | None = None
+            tried = 0
+            for cand in candidates[:3]:
+                tried += 1
+                cand_payload = {
+                    **req_body,
+                    "proxyMode": "profile",
+                    "proxyId": cand["id"],
+                }
+                try:
+                    cand_rep = await _attempt_recon(cand_payload)
+                    if self._is_network_blocked_report(cand_rep):
+                        last_proxy_err = RuntimeError("页面通过该代理仍停留在 chrome-error://")
+                        continue
+                    self._active_proxy = cand_rep.get("proxy") or {
+                        "id": cand["id"],
+                        "name": cand.get("name") or f"{cand['host']}:{cand['port']}",
+                        "protocol": cand.get("protocol"),
+                        "host": cand.get("host"),
+                        "port": cand.get("port"),
+                    }
+                    auto_switched = True
+                    fallback_note = (
+                        f"直连探测遇阻，已自动切换至代理「{self._active_proxy.get('name')}」并探测成功；"
+                        f"后续构建 flow.start / net.http_request 时请设置 proxyMode='profile'、proxyProfileId='{cand['id']}'。"
+                    )
+                    succeeded_report = cand_rep
+                    break
+                except Exception as cand_exc:
+                    last_proxy_err = cand_exc
+            if succeeded_report is None:
+                with suppress(Exception):
+                    async with httpx.AsyncClient(timeout=10.0) as client:
+                        await client.put(
+                            f"{self.actuator_url}/sessions/{self.session_id}/proxy",
+                            json={"mode": "direct"},
+                        )
+                self._active_proxy = None
+                raise RuntimeError(
+                    f"直连及 {tried} 个启用代理均无法连通目标网址：{last_proxy_err}"
+                ) from last_proxy_err
+            report = succeeded_report
+
+        if not auto_switched:
+            if explicit_mode == "direct":
+                self._active_proxy = None
+            elif isinstance(report.get("proxy"), dict) and report["proxy"].get("id"):
+                self._active_proxy = report["proxy"]
 
         # Strip screenshot bytes from LLM context to keep token budget lean while forwarding summary to UI
-        llm_summary = {
+        llm_summary: dict[str, Any] = {
             "sessionId": report.get("sessionId"),
             "dom": report.get("dom"),
             "capturedJsonApis": report.get("capturedJsonApis", []),
         }
+        if self._active_proxy is not None:
+            llm_summary["proxyUsed"] = self._active_proxy
+        if auto_switched:
+            llm_summary["autoProxySwitched"] = True
+            llm_summary["proxyFallbackNote"] = fallback_note
         ui_evt = {
             "type": "recon_summary",
             "recon": llm_summary,
@@ -937,3 +1336,221 @@ class ActuatorToolkit:
             "datasets": datasets,
         }
         return compact_report, patches, {"type": "dry_run_report", "report": compact_report, "run": receipt}
+
+    async def _preview_schedule_draft(
+        self,
+        client: httpx.AsyncClient,
+        draft: dict[str, Any],
+        *,
+        strict: bool = False,
+    ) -> dict[str, Any]:
+        enriched = deepcopy(draft)
+        try:
+            resp = await client.post(
+                f"{self.actuator_url}/desktop/schedules/preview",
+                json={
+                    "mode": draft.get("mode"),
+                    "config": draft.get("config") or {},
+                    "timezone": draft.get("timezone") or "local",
+                    "count": 5,
+                },
+            )
+            if resp.is_success:
+                data = resp.json()
+                enriched["config"] = data.get("config", enriched.get("config") or {})
+                enriched["summary"] = data.get("summary") or enriched.get("label") or ""
+                enriched["nextRuns"] = data.get("nextRuns") or []
+            elif strict:
+                detail = resp.json().get("detail") if "application/json" in resp.headers.get("content-type", "") else resp.text
+                raise ValueError(str(detail or f"计划规则校验失败（HTTP {resp.status_code}）。"))
+        except httpx.HTTPError as exc:
+            if strict:
+                raise ValueError(f"无法校验计划规则：{exc}") from exc
+        return enriched
+
+    async def _resolve_schedule_proxy(self, args: dict[str, Any] | None = None) -> dict[str, Any]:
+        req = args if isinstance(args, dict) else {}
+        explicit_mode = str(req.get("proxyMode") or "").strip().lower()
+        explicit_id = str(req.get("proxyId") or "").strip() or None
+        if explicit_id and not explicit_mode:
+            explicit_mode = "profile"
+
+        if explicit_mode == "direct":
+            return {"proxyMode": "direct", "proxyId": None, "proxyName": "强制直连"}
+        if explicit_mode == "default":
+            proxies = await self._fetch_desktop_proxies(enabled_only=True)
+            default_item = next((p for p in proxies if p.get("isDefault")), None)
+            pname = f"默认 · {default_item['name']}" if default_item else "使用默认代理"
+            return {"proxyMode": "default", "proxyId": None, "proxyName": pname}
+        if explicit_mode == "profile" and explicit_id:
+            if explicit_id == "__default__":
+                proxies = await self._fetch_desktop_proxies(enabled_only=True)
+                default_item = next((p for p in proxies if p.get("isDefault")), None)
+                pname = f"默认 · {default_item['name']}" if default_item else "使用默认代理"
+                return {"proxyMode": "default", "proxyId": None, "proxyName": pname}
+            proxies = await self._fetch_desktop_proxies(enabled_only=True)
+            item = next((p for p in proxies if p.get("id") == explicit_id), None)
+            return {
+                "proxyMode": "profile",
+                "proxyId": explicit_id,
+                "proxyName": item.get("name") if item else explicit_id,
+            }
+
+        if isinstance(self._active_proxy, dict) and self._active_proxy.get("id"):
+            return {
+                "proxyMode": "profile",
+                "proxyId": str(self._active_proxy["id"]),
+                "proxyName": self._active_proxy.get("name") or str(self._active_proxy["id"]),
+            }
+
+        for node in self.graph.workflow.nodes:
+            if node.disabled or node.type != "flow.start":
+                continue
+            cfg = node.config or {}
+            pm = str(cfg.get("proxyMode") or "").strip().lower()
+            pid = str(cfg.get("proxyProfileId") or "").strip()
+            if pm == "profile" and pid:
+                if pid == "__default__":
+                    proxies = await self._fetch_desktop_proxies(enabled_only=True)
+                    default_item = next((p for p in proxies if p.get("isDefault")), None)
+                    pname = f"默认 · {default_item['name']}" if default_item else "使用默认代理"
+                    return {"proxyMode": "default", "proxyId": None, "proxyName": pname}
+                proxies = await self._fetch_desktop_proxies(enabled_only=True)
+                item = next((p for p in proxies if p.get("id") == pid), None)
+                return {
+                    "proxyMode": "profile",
+                    "proxyId": pid,
+                    "proxyName": item.get("name") if item else pid,
+                }
+            if pm == "direct":
+                return {"proxyMode": "direct", "proxyId": None, "proxyName": "强制直连"}
+            break
+
+        return {"proxyMode": "inherit", "proxyId": None, "proxyName": None}
+
+    async def build_default_schedule_proposal(self, *, verified: bool = True) -> dict[str, Any]:
+        presets: list[dict[str, Any]] = []
+        async with httpx.AsyncClient(timeout=4.0, trust_env=False) as client:
+            for item in DEFAULT_SCHEDULE_PRESETS:
+                presets.append(await self._preview_schedule_draft(client, item, strict=False))
+        proxy_info = await self._resolve_schedule_proxy()
+        title = "试跑已通过，是否设置计划任务？" if verified else "流程编排已完成，是否设置计划任务？"
+        description = (
+            "流程已完成真机试跑与数据验收。您可以点选常用周期一键创建计划任务，也可自定义时段或直接在对话中告诉我运行时间。"
+            if verified
+            else "流程节点已搭建完成。您可以点选常用周期一键创建计划任务，也可自定义时段或直接在对话中告诉我运行时间。"
+        )
+        return {
+            "type": "schedule_action",
+            "payload": {
+                "action": "proposed",
+                "ruleId": self.graph.workflow.id,
+                "ruleName": self.graph.workflow.name,
+                "title": title,
+                "description": description,
+                "proxyMode": proxy_info["proxyMode"],
+                "proxyId": proxy_info["proxyId"],
+                "proxyName": proxy_info["proxyName"],
+                "suggested": None,
+                "presets": presets,
+            },
+        }
+
+    async def _tool_create_schedule(
+        self,
+        args: dict[str, Any],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
+        mode = str(args.get("mode") or "").strip()
+        config = args.get("config") if isinstance(args.get("config"), dict) else {}
+        proxy_info = await self._resolve_schedule_proxy(args)
+        body = {
+            "name": str(args["name"]).strip() if args.get("name") else None,
+            "ruleId": self.graph.workflow.id,
+            "workflow": self.graph.snapshot_dict(),
+            "enabled": True,
+            "mode": mode,
+            "config": config,
+            "timezone": str(args.get("timezone") or "local"),
+            "overlapPolicy": str(args.get("overlapPolicy") or "skip"),
+            "misfirePolicy": str(args.get("misfirePolicy") or "skip"),
+            "proxyMode": proxy_info["proxyMode"],
+            "proxyId": proxy_info["proxyId"],
+            "createdBy": "agent",
+        }
+        async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
+            try:
+                resp = await client.post(f"{self.actuator_url}/desktop/schedules", json=body)
+            except httpx.HTTPError as exc:
+                return {"ok": False, "error": f"连接计划任务服务失败：{exc}"}, [], None
+        if not resp.is_success:
+            try:
+                detail = resp.json().get("detail")
+            except Exception:
+                detail = resp.text
+            return {"ok": False, "error": str(detail or f"创建计划任务失败（HTTP {resp.status_code}）。")}, [], None
+
+        data = resp.json()
+        next_runs = data.get("previewRuns") or ([data["nextRunAt"]] if data.get("nextRunAt") else [])
+        extra = {
+            "type": "schedule_action",
+            "payload": {
+                "action": "created",
+                "ruleId": data["ruleId"],
+                "ruleName": data.get("ruleName") or self.graph.workflow.name,
+                "schedule": data,
+                "summary": data.get("summary") or "",
+                "nextRuns": next_runs,
+                "proxyMode": data.get("proxyMode", proxy_info["proxyMode"]),
+                "proxyId": data.get("proxyId", proxy_info["proxyId"]),
+                "proxyName": data.get("proxyName") or proxy_info["proxyName"],
+                "reason": str(args.get("reason") or ""),
+            },
+        }
+        return {
+            "ok": True,
+            "scheduleId": data["id"],
+            "name": data["name"],
+            "summary": data.get("summary"),
+            "nextRunAt": data.get("nextRunAt"),
+            "previewRuns": next_runs,
+            "overlapPolicy": data.get("overlapPolicy", "skip"),
+            "proxyMode": data.get("proxyMode", proxy_info["proxyMode"]),
+            "proxyId": data.get("proxyId", proxy_info["proxyId"]),
+            "proxyName": data.get("proxyName") or proxy_info["proxyName"],
+            "instruction": "已成功创建并启用计划任务。请在回复中简要说明计划名称、执行周期与下一次触发时间。",
+        }, [], extra
+
+    async def _tool_propose_schedule(
+        self,
+        args: dict[str, Any],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
+        raw_suggested = args.get("suggested") if isinstance(args.get("suggested"), dict) else None
+        raw_presets = args.get("presets") if isinstance(args.get("presets"), list) and args.get("presets") else DEFAULT_SCHEDULE_PRESETS
+        suggested = None
+        presets: list[dict[str, Any]] = []
+        proxy_info = await self._resolve_schedule_proxy(args)
+        async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
+            if raw_suggested and raw_suggested.get("mode"):
+                suggested = await self._preview_schedule_draft(client, raw_suggested, strict=True)
+            for item in raw_presets[:4]:
+                if isinstance(item, dict) and item.get("mode"):
+                    presets.append(await self._preview_schedule_draft(client, item, strict=False))
+        payload = {
+            "action": "proposed",
+            "ruleId": self.graph.workflow.id,
+            "ruleName": self.graph.workflow.name,
+            "title": str(args.get("title") or "是否需要设置计划任务？").strip(),
+            "description": str(args.get("description") or "可在下方选择运行频率一键创建，或直接告诉我你希望的定时规则。").strip(),
+            "proxyMode": proxy_info["proxyMode"],
+            "proxyId": proxy_info["proxyId"],
+            "proxyName": proxy_info["proxyName"],
+            "suggested": suggested,
+            "presets": presets,
+        }
+        return {
+            "ok": True,
+            "proposed": True,
+            "proxyMode": proxy_info["proxyMode"],
+            "proxyName": proxy_info["proxyName"],
+            "instruction": "已向用户展示可确认的计划任务卡片。请简短询问是否需要定时下发，提示可在卡片中确认或直接回复期望的运行时间。",
+        }, [], {"type": "schedule_action", "payload": payload}

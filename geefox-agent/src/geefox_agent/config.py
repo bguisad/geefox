@@ -28,6 +28,12 @@ class LLMSettings(BaseModel):
     actuatorUrl: str = Field(
         default_factory=lambda: os.getenv("GEEFOX_ACTUATOR_URL", "http://127.0.0.1:8765")
     )
+    autoQualityTest: bool = Field(
+        default_factory=lambda: os.getenv("GEEFOX_AGENT_AUTO_QUALITY_TEST", "true").strip().lower() not in ("0", "false", "no")
+    )
+    autoSchedulePrompt: bool = Field(
+        default_factory=lambda: os.getenv("GEEFOX_AGENT_AUTO_SCHEDULE_PROMPT", "true").strip().lower() not in ("0", "false", "no")
+    )
 
     def masked_dict(self) -> dict[str, object]:
         key = self.apiKey or ""
@@ -39,6 +45,8 @@ class LLMSettings(BaseModel):
             "model": self.model,
             "temperature": self.temperature,
             "actuatorUrl": self.actuatorUrl,
+            "autoQualityTest": bool(self.autoQualityTest),
+            "autoSchedulePrompt": bool(self.autoSchedulePrompt),
         }
 
 

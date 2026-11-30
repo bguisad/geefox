@@ -111,6 +111,12 @@ function summarizeNodeConfig(node: GFlowNode): React.ReactNode {
   if (node.type === "net.http_request") {
     return <>{cfg.method || "GET"} {displayBinding(cfg.url) ?? "未填 URL"}</>;
   }
+  if (node.type === "net.proxy") {
+    if (cfg.action === "direct") return "切回本机直连";
+    if (cfg.action === "rotate") return `轮换代理${cfg.groupName ? ` · ${cfg.groupName}` : ""}`;
+    if (cfg.action === "custom") return <>自定义 · {displayBinding(cfg.proxyUrl) ?? "未填地址"}</>;
+    return cfg.proxyProfileId === "__default__" ? "切换默认代理" : `切换代理${cfg.proxyProfileId ? ` · ${cfg.proxyProfileId}` : ""}`;
+  }
   if (node.type === "net.notify") {
     return <>消息推送 · {displayBinding(cfg.title) ?? "消息通知"}</>;
   }

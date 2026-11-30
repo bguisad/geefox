@@ -23,6 +23,15 @@ class BrowserProvider(ABC):
     async def new_context(self, **context_kwargs: Any) -> BrowserContext:
         """Create an isolated BrowserContext."""
 
+    async def recreate_context(self, existing: BrowserContext | None = None, **context_kwargs: Any) -> BrowserContext:
+        """Replace an active BrowserContext with a fresh one (e.g. after switching proxy)."""
+        if existing is not None and self.owns_context(existing):
+            try:
+                await existing.close()
+            except Exception:
+                pass
+        return await self.new_context(**context_kwargs)
+
     def owns_context(self, context: BrowserContext) -> bool:
         return True
 
@@ -87,7 +96,10 @@ class StandardPlaywrightProvider(BrowserProvider):
 
     async def new_context(self, **context_kwargs: Any) -> BrowserContext:
         browser = await self.start()
-        if self.proxy_url and "proxy" not in context_kwargs:
+        if "proxy" in context_kwargs:
+            if context_kwargs["proxy"] is None:
+                context_kwargs.pop("proxy", None)
+        elif self.proxy_url:
             context_kwargs["proxy"] = {"server": self.proxy_url}
         context_kwargs.setdefault("ignore_https_errors", True)
         return await browser.new_context(**context_kwargs)
@@ -124,8 +136,10 @@ class CDPBrowserProvider(BrowserProvider):
         return self._browser
 
     async def new_context(self, **context_kwargs: Any) -> BrowserContext:
+        if context_kwargs.get("proxy") is None:
+            context_kwargs.pop("proxy", None)
         browser = await self.start()
-        if browser.contexts:
+        if browser.contexts and self._borrowed_context is None and "proxy" not in context_kwargs:
             self._borrowed_context = browser.contexts[0]
             return self._borrowed_context
         return await browser.new_context(**context_kwargs)

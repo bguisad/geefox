@@ -17,12 +17,14 @@ from playwright.async_api import Error as PlaywrightError
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
+from geefox_actuator.browser.proxy import ProxyResolverContext, ProxySpec, parse_proxy_url
 from geefox_actuator.browser.session import BrowserSession
 from geefox_actuator.engine.compiler import compile_workflow
 from geefox_actuator.engine.custom_nodes import exec_http_template_node, exec_python_handler_node
 from geefox_actuator.engine.debug import StepReplayError
 from geefox_actuator.engine.kernel import ActuatorRunner
 from geefox_actuator.engine.nodes.context_nodes import resolve_navigation_url
+from geefox_actuator.engine.output_sinks import OutputEmitContext
 from geefox_actuator.engine.resolver import resolve_value
 from geefox_actuator.engine.scope import ExecutionScope, StateStore
 from geefox_actuator.engine.step_context import StepHistory, picker_navigation
@@ -94,6 +96,19 @@ class ReconRequest(BaseModel):
     url: str | None = None
     waitUntil: str = "domcontentloaded"
     settleMs: int = 1200
+    proxyMode: Literal["inherit", "profile", "custom", "direct"] | None = None
+    proxyId: str | None = None
+    proxyUrl: str | None = None
+
+
+class ProxySetRequest(BaseModel):
+    mode: Literal["inherit", "profile", "custom", "direct"] = "direct"
+    proxyId: str | None = None
+    proxyUrl: str | None = None
+    applyScope: Literal["all", "http_only", "browser_only"] = "all"
+    preserveBrowserState: bool = True
+    reopenCurrentUrl: bool = False
+    syncTimezone: bool = False
 
 
 class LocatorTestRequest(BaseModel):
@@ -198,6 +213,8 @@ def page_version_check(session: BrowserSession, expected: str | None) -> None:
 def create_actuator_app(
     artifact_dir: str = "artifacts",
     default_capture_step_screenshots: Callable[[], bool] | None = None,
+    emit_context_factory: Callable[[GFlowWorkflow, str], OutputEmitContext | None] | None = None,
+    proxy_context_factory: Callable[[dict[str, Any] | None], ProxyResolverContext | None] | None = None,
 ) -> FastAPI:
     hub = SessionHub(artifact_dir=artifact_dir)
 
@@ -478,6 +495,7 @@ def create_actuator_app(
                 preview_limit=5,
                 node_packages=test_packages,
                 node_manager=node_manager,
+                allow_output_delivery=False,
             )
             report = await runner.run(workflow, session=sess)
             return {
@@ -614,6 +632,7 @@ def create_actuator_app(
             runner = ActuatorRunner(
                 artifact_dir=artifact_dir, capture_step_inputs=True, max_iterations_cap=3,
                 preview_limit=5, node_packages=packages, node_manager=node_manager,
+                allow_output_delivery=False,
             )
             return (await runner.run(workflow, session=sess)).model_dump()
 
@@ -697,9 +716,87 @@ def create_actuator_app(
                 return await session.preview_navigation()
         return {"url": "", "pageVersion": None, "canGoBack": False, "canGoForward": False, "supportsPointerDrag": True}
 
+    def _build_proxy_context(override: dict[str, Any] | None = None) -> ProxyResolverContext | None:
+        if proxy_context_factory is None:
+            return None
+        return proxy_context_factory(override)
+
+    def _resolve_requested_proxy(
+        mode: str,
+        proxy_id: str | None,
+        proxy_url: str | None,
+    ) -> ProxySpec | None:
+        norm = (mode or "direct").strip().lower()
+        if norm in ("direct", "inherit"):
+            return None
+        if norm == "custom":
+            raw = (proxy_url or "").strip()
+            if not raw:
+                raise HTTPException(status_code=422, detail="自定义代理地址不能为空。")
+            try:
+                return parse_proxy_url(raw, name="自定义代理")
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if norm == "profile":
+            ctx = _build_proxy_context()
+            if ctx is None:
+                raise HTTPException(status_code=503, detail="当前运行时未启用代理管理器。")
+            prof = ctx.resolve_profile(proxy_id or "__default__")
+            if not isinstance(prof, dict):
+                raise HTTPException(status_code=404, detail="找不到或未启用指定的代理配置。")
+            return ProxySpec.from_dict(prof)
+        raise HTTPException(status_code=422, detail=f"不支持的代理模式：{mode}")
+
+    @app.put("/sessions/{session_id}/proxy")
+    async def session_set_proxy(
+        session_id: str,
+        req: ProxySetRequest,
+        sess: BrowserSession = Depends(active_session),
+    ) -> dict[str, Any]:
+        target_spec = _resolve_requested_proxy(req.mode, req.proxyId, req.proxyUrl)
+        result = await sess.switch_proxy(
+            target_spec,
+            apply_scope=req.applyScope,
+            preserve_state=req.preserveBrowserState,
+            reopen_url=req.reopenCurrentUrl,
+            sync_timezone=req.syncTimezone,
+        )
+        if result.get("contextRestarted") and sess.is_started:
+            with suppress(Exception):
+                shot = await sess.capture_viewport_base64(quality=65)
+                if shot:
+                    await hub.broadcast(
+                        sess.session_id,
+                        {
+                            "event": "viewport.frame",
+                            "runId": "proxy_switch",
+                            "sessionId": sess.session_id,
+                            "pageUrl": sess.current_page.url,
+                            "pageVersion": sess.page_version,
+                            "screenshotBase64": shot,
+                            "timestamp": utc_now_iso(),
+                        },
+                    )
+        return result
+
     @app.post("/sessions/{session_id}/recon")
     async def session_recon(session_id: str, req: ReconRequest, sess: BrowserSession = Depends(active_session)) -> dict[str, Any]:
+        if req.proxyMode is not None or req.proxyId or req.proxyUrl:
+            mode = req.proxyMode or ("profile" if req.proxyId else "custom")
+            target_spec = _resolve_requested_proxy(mode, req.proxyId, req.proxyUrl)
+            need_switch = (
+                sess.active_browser_proxy != target_spec
+                or (mode == "direct") != sess.explicit_direct_proxy
+            )
+            if need_switch:
+                await sess.switch_proxy(
+                    target_spec,
+                    apply_scope="all",
+                    preserve_state=True,
+                    reopen_url=False,
+                )
         report = await sess.recon_page(url=req.url, wait_until=req.waitUntil, settle_ms=req.settleMs)
+        report["proxy"] = sess.active_browser_proxy.to_summary_dict() if sess.active_browser_proxy else None
         await hub.broadcast(
             sess.session_id,
             {
@@ -848,6 +945,8 @@ def create_actuator_app(
             node_packages=registry.packages,
             node_manager=node_manager,
             human_checkpoints=hub.human_checkpoints,
+            allow_output_delivery=False,
+            proxy_context=_build_proxy_context(),
         )
         try:
             if req.sampleLimit is not None or req.priorOutputs:
@@ -889,19 +988,26 @@ def create_actuator_app(
             if req.sessionId and (on_event is None or req.requestId is None):
                 await hub.broadcast(req.sessionId, evt.model_dump())
 
+        workflow = GFlowWorkflow.model_validate(req.workflow)
+        is_full_run = req.sampleLimit is None
+        emit_ctx = emit_context_factory(workflow, "studio") if (is_full_run and emit_context_factory) else None
+
         runner = ActuatorRunner(
             headless=req.headless,
             artifact_dir=str(hub.artifact_dir),
             on_event=_forward,
             capture_step_frames=req.captureStepFrames,
             capture_step_screenshots=_resolve_step_screenshots(req.captureStepScreenshots, req.captureStepFrames),
-            max_iterations_cap=req.maxIterationsCap if req.sampleLimit is None else min(req.maxIterationsCap or req.sampleLimit, req.sampleLimit),
+            max_iterations_cap=req.maxIterationsCap if is_full_run else min(req.maxIterationsCap or req.sampleLimit, req.sampleLimit),
             capture_step_inputs=req.captureStepInputs,
             preview_limit=req.sampleLimit,
             node_packages=registry.packages,
             node_manager=node_manager,
             human_checkpoints=hub.human_checkpoints,
             auto_skip_human_checkpoint=req.autoSkipHumanCheckpoints,
+            allow_output_delivery=is_full_run,
+            emit_context=emit_ctx,
+            proxy_context=_build_proxy_context(),
         )
         request_id = req.requestId
         if request_id:
@@ -913,7 +1019,6 @@ def create_actuator_app(
         try:
             if req.sessionId:
                 async with hub.use(req.sessionId, headless=req.headless) as sess:
-                    workflow = GFlowWorkflow.model_validate(req.workflow)
                     runner.step_history = StepHistory(workflow.id, req.inputs)
                     hub.step_histories[sess.session_id] = runner.step_history
                     result = await runner.run(workflow, inputs=req.inputs, session=sess)
@@ -922,7 +1027,7 @@ def create_actuator_app(
                         if runner.checkpoints:
                             hub.retain_checkpoint(sess.session_id)
             else:
-                result = await runner.run(req.workflow, inputs=req.inputs)
+                result = await runner.run(workflow, inputs=req.inputs)
             return result.model_dump()
         finally:
             if request_id:
@@ -959,6 +1064,8 @@ def create_actuator_app(
             capture_step_inputs=True,
             artifact_dir=artifact_dir, node_packages=registry.packages,
             node_manager=node_manager, human_checkpoints=hub.human_checkpoints,
+            allow_output_delivery=False,
+            proxy_context=_build_proxy_context(),
         )
         try:
             trace, recovery = await runner.replay_single_step(req.workflow, req.nodeId, sess, checkpoint)

@@ -9,12 +9,18 @@ from typing import Any
 import httpx
 from openai import AsyncOpenAI
 
+from datetime import datetime
 from geefox_actuator.models.events import utc_now_iso
 from geefox_actuator.models.ir import GFlowWorkflow
 from geefox_actuator.protocol import load_node_specs
 from geefox_agent.config import LLMSettings, get_llm_settings
 from geefox_agent.graph_builder import CanvasGraphBuilder
-from geefox_agent.toolkit import OPENAI_TOOLS_SCHEMA, ActuatorToolkit
+from geefox_agent.toolkit import (
+    OPENAI_TOOLS_SCHEMA,
+    PROXY_TOOLS_SCHEMA,
+    SCHEDULE_TOOLS_SCHEMA,
+    ActuatorToolkit,
+)
 from geefox_agent.workspace import (
     CREATE_WORKFLOW_TOOL, WORKSPACE_TOOLS, WORKSPACE_TOOL_NAMES, WorkflowOperations,
     requests_deletion, requests_new_workflow, workflow_operation,
@@ -23,6 +29,7 @@ from geefox_agent.workspace import (
 
 DRY_RUN_TOOL = "actuator_dry_run_workflow"
 OUTPUT_REVIEW_TOOL = "actuator_review_output"
+SCHEDULE_TOOL_NAMES = {"agent_create_schedule", "agent_propose_schedule"}
 GRAPH_EDIT_OPERATIONS = {"add_node", "update_node", "remove_node", "add_edge", "remove_edge", "reset_workflow"}
 ACTIVE_WORKFLOW_TOOLS = {"canvas_set_workflow_meta", "canvas_upsert_node", "canvas_remove_node", DRY_RUN_TOOL,
                          "actuator_inspect_step", "actuator_replay_step", OUTPUT_REVIEW_TOOL}
@@ -31,10 +38,43 @@ MAX_FINAL_REVIEW_TURNS = 2
 FINAL_REVIEW_TOOLS = [tool for tool in OPENAI_TOOLS_SCHEMA if tool["function"]["name"] == OUTPUT_REVIEW_TOOL]
 
 
+async def _detect_desktop_schedules(actuator_url: str) -> bool:
+    try:
+        async with httpx.AsyncClient(timeout=1.5, trust_env=False) as client:
+            resp = await client.get(f"{actuator_url.rstrip('/')}/desktop/health")
+            if resp.is_success:
+                data = resp.json()
+                return isinstance(data, dict) and data.get("service") == "geefox-desktop"
+    except Exception:
+        pass
+    return False
+
+
+async def _fetch_available_proxies(actuator_url: str) -> list[dict[str, Any]]:
+    try:
+        async with httpx.AsyncClient(timeout=1.5, trust_env=False) as client:
+            resp = await client.get(
+                f"{actuator_url.rstrip('/')}/desktop/proxies",
+                params={"enabledOnly": "true"},
+            )
+            if resp.is_success:
+                data = resp.json()
+                items = data.get("proxies") if isinstance(data, dict) else None
+                if isinstance(items, list):
+                    return [p for p in items if isinstance(p, dict)]
+    except Exception:
+        pass
+    return []
+
+
 def build_agent_system_prompt(
     current_workflow: dict[str, Any],
     *,
     workspace_enabled: bool = False,
+    schedules_enabled: bool = False,
+    auto_quality_test: bool = True,
+    auto_schedule_prompt: bool = True,
+    available_proxies: list[dict[str, Any]] | None = None,
     catalog: dict[str, Any] | None = None,
 ) -> str:
     specs = catalog if catalog and catalog.get("nodes") else load_node_specs()
@@ -95,8 +135,69 @@ def build_agent_system_prompt(
 - 打开或新建后，后续画布工具只操作新的当前流程；以操作返回的实际 ID 和节点为准。
 """ if workspace_enabled else ""
 
+    now_local_str = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M (%z)")
+    proxy_lines: list[str] = []
+    for px in available_proxies or []:
+        if not px.get("id") or not px.get("enabled", True):
+            continue
+        last_test = px.get("lastTest") if isinstance(px.get("lastTest"), dict) else {}
+        default_tag = " [默认]" if px.get("isDefault") else ""
+        health_parts: list[str] = []
+        if last_test.get("ok") is True:
+            geo = " ".join(x for x in (last_test.get("countryCode"), last_test.get("city")) if x)
+            ip_text = last_test.get("ipv4") or last_test.get("ipv6") or ""
+            lat = f"{last_test['latencyMs']}ms" if last_test.get("latencyMs") is not None else ""
+            health_parts.append(f"出口可用({'/'.join(x for x in (geo, ip_text, lat) if x) or '已测通'})")
+        elif last_test.get("ok") is False:
+            health_parts.append("上次测试失败")
+        group_part = f" | 分组={px['groupName']}" if px.get("groupName") else ""
+        health_part = f" | {', '.join(health_parts)}" if health_parts else ""
+        proxy_lines.append(
+            f"- `id={px['id']}` ({px.get('name') or px.get('host')}){default_tag}: "
+            f"{px.get('protocol')}://{px.get('host')}:{px.get('port')}{group_part}{health_part}"
+        )
+    proxy_pool_text = "\n".join(proxy_lines) if proxy_lines else "- 暂无已启用的桌面端代理网络"
+
+    proxy_rules = f"""
+## 代理网络策略（默认直连，按需自动回退）
+- **默认直连优先**：除非用户明确指定使用某个代理，或在真机勘探/试跑时遇到网络不通，否则保持本机直连。不要仅因列表中存在 `[默认]` 代理就盲目启用。
+- **网络遇阻自动切换**：若 `actuator_recon_page` 直接访问失败（超时、连接被拒、TLS/DNS 错误等），工具会自动按「默认代理 → 已测通最低延迟启用代理」尝试切换并保留在该会话中（结果字段 `autoProxySwitched` / `proxyUsed` 会说明最终使用的代理）。你也可随时调用 `agent_list_proxies` 查看可用代理列表，或调用 `actuator_set_session_proxy` 手动切换代理或切回直连。
+- **持久化进工作流节点**：当本次目标站点需要代理才能正常访问（无论是你主动切换还是自动回退成功），搭建 `flow.start` 时**必须**设置 `proxyMode: "profile"` 与 `proxyProfileId: "<proxy_id>"`（纯 HTTP 流程的 `net.http_request` 同理），保证后续正式任务执行时也会使用该代理。仅当用户明确要求「流程执行过程中切换 / 轮换代理 IP」时，才插入 `net.proxy` 节点。
+- **计划任务自动延续代理**：当前探索会话或 `flow.start` 使用了代理时，通过计划任务工具创建的任务会自动附带该代理配置。
+
+当前已启用的代理网络（不含敏感凭据）：
+{proxy_pool_text}
+"""
+
+    if not schedules_enabled:
+        schedule_rules = ""
+    elif auto_schedule_prompt:
+        prereq_rule = (
+            "- **必须先确保流程通过验证**：若本次对话新建或修改了流程节点，必须先完成真机试跑与 `actuator_review_output(decision=\"accept\")` 验收，才能创建或推荐计划任务。\n"
+            if auto_quality_test
+            else ""
+        )
+        schedule_rules = f"""
+## 计划任务下发规则（编排完成后 / 定时设置）
+当前本地时间：`{now_local_str}`。桌面端已启用**计划任务**功能，支持 4 种模式：`once`（单次定时）、`interval`（固定间隔）、`window_interval`（日期与时段窗口内循环）、`cron`（5 段表达式），默认防重叠策略 `overlapPolicy="skip"`（跳过本次，等待下次）。
+{prereq_rule}- **用户已明确指定定时时间/周期**（如"每天早上9点运行"、"工作日 9:00-18:00 每30分钟抓一次"、"今晚8点跑一次"等）：在{'试跑验收通过后（或针对未改动且已编排好的现有流程）' if auto_quality_test else '流程编排完成后'}，**直接调用 `agent_create_schedule`** 创建并启用计划任务，不要反问确认。
+- **用户未指定定时时间**：在{'流程首次完成试跑并 `actuator_review_output` 验收通过后' if auto_quality_test else '首次完成流程节点编排后'}，调用 **`agent_propose_schedule`** 询问用户是否需要设置计划任务，并在对话中展示可一键确认的定时卡。
+"""
+    else:
+        schedule_rules = f"""
+## 计划任务下发规则（自动提示已关闭）
+当前本地时间：`{now_local_str}`。桌面端「Agent 偏好 · 任务下发」已关闭：**不要**主动询问或调用 `agent_propose_schedule` 推荐计划任务。仅当用户在对话中**明确提出**定时/周期运行需求时，才调用 `agent_create_schedule` 创建计划任务。
+"""
+
+    quality_step_rules = (
+        """{quality_step_rules}"""
+        if auto_quality_test
+        else """4. **按用户偏好跳过自动测试（质量测试已关闭）**：
+   - 当前「Agent 偏好 · 质量测试」已关闭：搭建或修改完流程节点后，无需主动调用 `actuator_dry_run_workflow` 或 `actuator_review_output`，可直接向用户说明已完成编排的节点方案并结束（仅当用户在消息中明确要求「试跑/测试/验证」时才运行试跑）。"""
+    )
+
     return f"""你是 **GeeFox Agent** —— 专为 `geefox-orchestrator` 与 `geefox-actuator` 设计的浏览器爬虫规则架构师。
-{workspace_rules}
+{workspace_rules}{proxy_rules}{schedule_rules}
 
 ## 节点可用性、多方案提问与非浏览器能力规则（必须遵守）
 - **节点状态感知与配置引导**：上方目录中标为 `[AVAILABLE]` 的节点可直接编排使用；标为 `[UNAVAILABLE | ...]` 的节点当前尚未配置或被停用，**严禁将其传入 `canvas_upsert_node`**。
@@ -127,16 +228,7 @@ def build_agent_system_prompt(
      - 示例：顶层 `extract_list → article_loop → emit_result`。循环内第一步 `detail_tab` 用 `parentId="article_loop"`，省略 `connectFromId`。
      - `read_detail` 用 `parentId="detail_tab"`，省略 `connectFromId`。同一标签页的 `compose_record` 用 `parentId="detail_tab", connectFromId="read_detail"`。若详情页返回后要继续执行循环内的步骤，填写 `parentId="article_loop", connectFromId="detail_tab"`。顶层 `emit_result` 填写 `parentId="", connectFromId="article_loop"`。
      - 每次修改后核对工具返回的 `parentId`、`containerEntry` 和 `incoming`，后续节点以实际落位和连线为准。
-4. **真机试跑闭环验证与自愈**：
-   - 流程搭建后真机试跑。用户明确要求少量记录（最多十条）时，设置足以达到目标的 `maxIterationsCap`。大规模任务先验证代表性样本，交付说明应标注实际验证范围。
-   - 工具返回 `scopeIssues` 时，按报告里的节点、参数、来源作用域修复后重试。若旧图的 `collect_items` 在循环层读取详情页内部的结果，用原 ID 调用 `canvas_upsert_node`，将 `parentId` 改为详情 tab 的 ID 并从 `compose_record` 接入。被预检拦截的试跑没有运行记录，先修图再试跑。试跑后检查汇总节点的真实 `inputValue`、`totalInState` 和输出样本。
-   - `scopeIssues` 中出现 `cross_scope_edge` 时，用原节点 ID 重新提交。根据 `sourceParentId`、`targetParentId`、`repairs` 和 `sameScopePredecessors` 修正接线。普通连线报错时保留业务作用域，从目标层的节点或嵌套容器出口接入。同层没有前置步骤时，容器内部入口只设置 `parentId`。
-   - 试跑失败先用 `actuator_inspect_step` 查看失败节点的配置值、解析后的实际输入、循环项、页面和结果，也可查看上游节点的输出。详情页 URL 为空时，对照实际字段名和循环项类型，修复产生错误的步骤。
-   - 只改了失败节点且有检查点时，先用 `actuator_replay_step` 在保留的循环输入下单步复验。若 `page.tab_scope` 自身打开失败，复验返回实际打开的 URL 和标题。若改了上游或页面依赖，重新试跑以刷新上下文。
-   - 单步通过后复跑当前图。执行通过还要阅读 `outputSamples` 中的真实记录，判断是否符合用户的数量、字段和语义。例如正文应是文章内容，索引摘要、空串、错误页或多条重复链接不能交付。
-   - `sampleRows` 和单步的 `outputSample` 是预览。`textPreviews` 的 `path` 定位被缩短的文本，`originalLength` 是原始字符数，`previewLength` 是截取长度。以原始长度和验收工具的 `minTextLengths` 检查正文；仅预览被缩短时继续使用 `extract.structured`。
-   - 即使试跑完成，也要查看 `failedStep` 中被流程捕获或跳过的错误。若影响用户要求的记录或字段，先修复。允许缺失的情况应在验收理由中说明。
-   - 使用最新 `runId` 调用 `actuator_review_output`，选择 accept 或 repair 并写明基于样本的依据。对数据集声明适用于本任务的数量、必填字段、唯一键、URL 或正文长度检查。验收失败时修正规则后重跑、重新验收。
+{quality_step_rules}
 
 ## 变量引用语法规范（GFlow IR v1）
 - 字符串模板插值：`https://example.com/item/{{{{ loop.item.id }}}}`（使用双花括号 `{{{{ slug.field }}}}`）。
@@ -176,6 +268,7 @@ class GeeFoxRuleAgent:
         max_turns: int = 32,
         workflow_operations: WorkflowOperations | None = None,
         workspace_session_id: str | None = None,
+        schedules_enabled: bool | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         cfg_dict = self.settings.model_dump()
         if llm_override:
@@ -220,12 +313,37 @@ class GeeFoxRuleAgent:
             catalog=catalog,
         )
 
+        auto_quality_test = bool(active_cfg.autoQualityTest)
+        auto_schedule_prompt = bool(active_cfg.autoSchedulePrompt)
         workspace_enabled = workflow_operations is not None
-        available_tools = OPENAI_TOOLS_SCHEMA + WORKSPACE_TOOLS if workspace_enabled else OPENAI_TOOLS_SCHEMA
+        has_schedules = (
+            await _detect_desktop_schedules(active_cfg.actuatorUrl)
+            if schedules_enabled is None
+            else bool(schedules_enabled)
+        )
+        available_proxies = await _fetch_available_proxies(active_cfg.actuatorUrl)
+        available_tools = list(OPENAI_TOOLS_SCHEMA) + list(PROXY_TOOLS_SCHEMA)
+        if workspace_enabled:
+            available_tools += WORKSPACE_TOOLS
+        if has_schedules:
+            if auto_schedule_prompt:
+                available_tools += SCHEDULE_TOOLS_SCHEMA
+            else:
+                available_tools += [
+                    t for t in SCHEDULE_TOOLS_SCHEMA if t["function"]["name"] != "agent_propose_schedule"
+                ]
         latest_user_message = next((message.get("content") for message in reversed(messages) if message.get("role") == "user"), None)
         auto_create = requests_new_workflow(latest_user_message)
         conv: list[dict[str, Any]] = [
-            {"role": "system", "content": build_agent_system_prompt(graph_builder.snapshot_dict(), workspace_enabled=workspace_enabled, catalog=catalog or None)},
+            {"role": "system", "content": build_agent_system_prompt(
+                graph_builder.snapshot_dict(),
+                workspace_enabled=workspace_enabled,
+                schedules_enabled=has_schedules,
+                auto_quality_test=auto_quality_test,
+                auto_schedule_prompt=auto_schedule_prompt,
+                available_proxies=available_proxies,
+                catalog=catalog or None,
+            )},
             *messages,
         ]
         revision = 0
@@ -235,12 +353,14 @@ class GeeFoxRuleAgent:
         last_report: dict[str, Any] | None = None
         last_review: dict[str, Any] | None = None
         verification_required = False
+        workflow_edited = False
         failed_checks = 0
         stops_after_failure = 0
         rejected_scope_edits: dict[str, str] = {}
         last_workspace_error: str | None = None
         waiting_for_workflow = False
         awaiting_user_input = False
+        schedule_action_emitted = False
 
         def needs_check() -> bool:
             return verification_required and verified_revision != revision
@@ -260,8 +380,8 @@ class GeeFoxRuleAgent:
         async def call_tool(
             name: str, args: dict[str, Any], call_id: str | None = None
         ) -> AsyncIterator[dict[str, Any]]:
-            nonlocal revision, checked_revision, verified_revision, last_report, verification_required, failed_checks
-            nonlocal reviewed_revision, last_review, last_workspace_error, waiting_for_workflow
+            nonlocal revision, checked_revision, verified_revision, last_report, verification_required, workflow_edited, failed_checks
+            nonlocal reviewed_revision, last_review, last_workspace_error, waiting_for_workflow, schedule_action_emitted
             yield {"type": "tool_call", "toolName": name, "toolArgs": args, "timestamp": utc_now_iso()}
             try:
                 if name in WORKSPACE_TOOL_NAMES:
@@ -302,11 +422,17 @@ class GeeFoxRuleAgent:
                             checked_revision = verified_revision = reviewed_revision = None
                             last_report = last_review = None
                             verification_required = False
+                            workflow_edited = False
                             failed_checks = 0
                             rejected_scope_edits.clear()
+                            schedule_action_emitted = False
                             updated_prompt = build_agent_system_prompt(
                                 graph_builder.snapshot_dict(),
                                 workspace_enabled=True,
+                                schedules_enabled=has_schedules,
+                                auto_quality_test=auto_quality_test,
+                                auto_schedule_prompt=auto_schedule_prompt,
+                                available_proxies=available_proxies,
                                 catalog=catalog or None,
                             )
                             conv[0] = {"role": "system", "content": updated_prompt}
@@ -317,6 +443,13 @@ class GeeFoxRuleAgent:
                 else:
                     if waiting_for_workflow and name in ACTIVE_WORKFLOW_TOOLS:
                         raise ValueError("目标流程尚未打开。请先重试流程管理操作。")
+                    if name in SCHEDULE_TOOL_NAMES:
+                        if not has_schedules:
+                            raise ValueError("当前环境未启用计划任务功能。")
+                        if name == "agent_propose_schedule" and not auto_schedule_prompt:
+                            raise ValueError("当前 Agent 偏好已关闭自动任务下发询问。")
+                        if rejected_scope_edits or needs_check() or needs_review():
+                            raise ValueError("当前流程尚有未完成试跑或数据验收的改动，请先完成试跑与验收后再配置计划任务。")
                     result, patches, extra = await toolkit.execute_tool(name, args)
             except Exception as exc:
                 result = {"ok": False, "error": str(exc)}
@@ -333,7 +466,9 @@ class GeeFoxRuleAgent:
                     last_workspace_error = None
             if any(patch["op"] in GRAPH_EDIT_OPERATIONS for patch in patches):
                 revision += 1
-                verification_required = True
+                workflow_edited = True
+                if auto_quality_test:
+                    verification_required = True
             if name == "canvas_upsert_node":
                 for issue in result.get("scopeIssues", []):
                     rejected_scope_edits[issue["nodeId"]] = issue["message"]
@@ -360,6 +495,8 @@ class GeeFoxRuleAgent:
             if patches:
                 yield {"type": "graph_patch", "patches": patches, "timestamp": utc_now_iso()}
             if extra:
+                if extra.get("type") == "schedule_action":
+                    schedule_action_emitted = True
                 yield {**extra, "timestamp": utc_now_iso()}
             yield {"type": "tool_result", "toolName": name, "toolResult": result, "timestamp": utc_now_iso()}
 
@@ -556,6 +693,15 @@ class GeeFoxRuleAgent:
                 return
             if verification_required:
                 yield {"type": "status", "content": "verified", "timestamp": utc_now_iso()}
+            if (
+                has_schedules
+                and auto_schedule_prompt
+                and not schedule_action_emitted
+                and (verification_required or (not auto_quality_test and workflow_edited))
+            ):
+                proposal_event = await toolkit.build_default_schedule_proposal(verified=verification_required)
+                schedule_action_emitted = True
+                yield {**proposal_event, "timestamp": utc_now_iso()}
             yield {
                 "type": "done",
                 "workflow": graph_builder.snapshot_dict(),

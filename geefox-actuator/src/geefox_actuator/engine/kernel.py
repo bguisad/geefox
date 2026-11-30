@@ -32,6 +32,7 @@ from geefox_actuator.engine.nodes.context_nodes import (
     resolve_navigation_url,
 )
 from geefox_actuator.engine.nodes.control_nodes import canonical_loop_mode, eval_branch_condition, trigger_loop_exit
+from geefox_actuator.engine.output_sinks import OutputEmitContext
 from geefox_actuator.engine.nodes.data_nodes import (
     _unwrap_items_if_envelope,
     exec_code_script,
@@ -58,7 +59,7 @@ from geefox_actuator.engine.nodes.interact_nodes import (
     exec_interact_pointer,
     exec_interact_scroll_mouse,
 )
-from geefox_actuator.engine.nodes.network_nodes import exec_net_http_request, exec_net_notify
+from geefox_actuator.engine.nodes.network_nodes import exec_net_http_request, exec_net_notify, exec_net_proxy
 from geefox_actuator.engine.nodes.storage_system_nodes import exec_io_database, exec_io_file, exec_system_shell
 from geefox_actuator.engine.nodes.wait_nodes import exec_wait_assert, exec_wait_until
 from geefox_actuator.engine.custom_nodes import (
@@ -106,6 +107,7 @@ _LINEAR_EXECUTORS = {
 
 _MANAGER_EXECUTORS = {
     "net.http_request": exec_net_http_request,
+    "net.proxy": exec_net_proxy,
     "net.notify": exec_net_notify,
     "io.cache": exec_io_cache,
     "ai.llm": exec_ai_llm,
@@ -115,14 +117,14 @@ _MANAGER_EXECUTORS = {
     "system.shell": exec_system_shell,
 }
 
-_REPLAY_EXCLUDED = {"flow.start", "page.network_tap", "extract.media", "code.script", "control.human_checkpoint", "system.shell", "net.notify"}
+_REPLAY_EXCLUDED = {"flow.start", "page.network_tap", "extract.media", "code.script", "control.human_checkpoint", "system.shell", "net.notify", "net.proxy"}
 _READ_ONLY_REPLAY = {
     "extract.scalar", "extract.element_info", "extract.structured", "extract.table",
     "data.transform", "data.text_parse", "data.batch", "doc.parse",
 }
 _BROWSER_MUTATIONS = {
     "flow.start", "page.navigate", "page.emulate", "page.network_tap", "page.storage",
-    "code.script", "control.loop",
+    "code.script", "control.loop", "net.proxy",
 }
 
 
@@ -150,6 +152,9 @@ class ActuatorRunner:
         node_manager: Any = None,
         human_checkpoints: dict[str, tuple[asyncio.Event, dict[str, Any]]] | None = None,
         auto_skip_human_checkpoint: bool = False,
+        allow_output_delivery: bool = True,
+        emit_context: OutputEmitContext | None = None,
+        proxy_context: Any = None,
     ) -> None:
         self.headless = headless
         self.artifact_dir = artifact_dir
@@ -167,6 +172,9 @@ class ActuatorRunner:
         self.node_manager = node_manager
         self.human_checkpoints = human_checkpoints
         self.auto_skip_human_checkpoint = auto_skip_human_checkpoint
+        self.allow_output_delivery = allow_output_delivery
+        self.emit_context = emit_context
+        self.proxy_context = proxy_context
         self.checkpoints: dict[str, StepCheckpoint] = {}
         self.step_history: StepHistory | None = None
         self._step_target: str | None = None
@@ -245,6 +253,18 @@ class ActuatorRunner:
 
         try:
             active_session.set_browser_disabled(False)
+            override = getattr(self.proxy_context, "default_override", None) if self.proxy_context is not None else None
+            if isinstance(override, dict) and override:
+                from geefox_actuator.browser.proxy import ProxySpec
+
+                if override.get("direct"):
+                    await active_session.switch_proxy(None, apply_scope="all", preserve_state=False)
+                else:
+                    await active_session.switch_proxy(
+                        ProxySpec.from_dict(override),
+                        apply_scope="all",
+                        preserve_state=False,
+                    )
             compiled = self._compile(workflow)
             self._check_nodes_availability(compiled)
             await self._emit(ActuatorEvent(event="run.started", runId=run_id, sessionId=active_session.session_id))
@@ -322,6 +342,13 @@ class ActuatorRunner:
                 error=str(exc),
             )
         finally:
+            if self.emit_context and self.emit_context.attach_cache_refs:
+                try:
+                    backfill = state_store.collect_post_emit_cache_refs()
+                    if backfill:
+                        self.emit_context.attach_cache_refs(backfill)
+                except Exception:
+                    pass
             active_session.set_browser_disabled(False)
             active_session.clear_preview_source(run_id)
             if owns_session:
@@ -384,6 +411,8 @@ class ActuatorRunner:
         traces: list[StepTrace] = []
         run_id = f"step_{uuid.uuid4().hex[:8]}"
         await session.start_preview(run_id)
+        prev_allow_delivery = self.allow_output_delivery
+        self.allow_output_delivery = False
         try:
             await self._exec_chain(entries, compiled, session, scope, run_id, traces, {}, {})
         except StepReached:
@@ -392,6 +421,7 @@ class ActuatorRunner:
             if not any(trace.status == "error" for trace in traces):
                 raise ValueError(str(exc)) from exc
         finally:
+            self.allow_output_delivery = prev_allow_delivery
             session.set_browser_disabled(False)
             session.clear_preview_source(run_id)
 
@@ -460,6 +490,8 @@ class ActuatorRunner:
         run_id = f"step_{uuid.uuid4().hex[:8]}"
         if self.capture_step_frames:
             await session.start_preview(run_id)
+        prev_allow_delivery = self.allow_output_delivery
+        self.allow_output_delivery = False
         try:
             await self._exec_node_with_policy(
                 node=node,
@@ -476,10 +508,25 @@ class ActuatorRunner:
             if not traces or traces[-1].nodeId != node_id or traces[-1].status != "error":
                 raise
         finally:
+            self.allow_output_delivery = prev_allow_delivery
             session.clear_preview_source(run_id)
         return traces[-1]
 
     async def replay_single_step(
+        self,
+        workflow: GFlowWorkflow,
+        node_id: str,
+        session: BrowserSession,
+        checkpoint: StepCheckpoint,
+    ) -> tuple[StepTrace, str]:
+        prev_allow_delivery = self.allow_output_delivery
+        self.allow_output_delivery = False
+        try:
+            return await self._replay_single_step_inner(workflow, node_id, session, checkpoint)
+        finally:
+            self.allow_output_delivery = prev_allow_delivery
+
+    async def _replay_single_step_inner(
         self,
         workflow: GFlowWorkflow,
         node_id: str,
@@ -876,6 +923,17 @@ class ActuatorRunner:
                                               child_traces if child_traces is not None else []), "out"
         if nt == "extract.structured" and self.preview_limit is not None:
             return await exec_extract_structured(node, session, scope, preview_limit=self.preview_limit), "out"
+        if nt == "flow.start":
+            return await exec_flow_start(node, session, scope, proxy_context=self.proxy_context), "out"
+        if nt in ("net.http_request", "net.proxy"):
+            mgr_executor = _MANAGER_EXECUTORS[nt]
+            return await mgr_executor(
+                node,
+                session,
+                scope,
+                node_manager=self.node_manager,
+                proxy_context=self.proxy_context,
+            ), "out"
         executor = _LINEAR_EXECUTORS.get(nt)
         if executor:
             return await executor(node, session, scope), "out"
@@ -907,7 +965,16 @@ class ActuatorRunner:
             res = await self._exec_try_catch(node, compiled, session, scope, run_id, traces, datasets, node_outputs)
             return res, "out"
         if nt == "output.emit":
-            out = await exec_output_emit(node, session, scope, datasets, preview_limit=self.preview_limit)
+            out = await exec_output_emit(
+                node,
+                session,
+                scope,
+                datasets,
+                preview_limit=self.preview_limit,
+                allow_output_delivery=self.allow_output_delivery and self._step_target is None,
+                emit_context=self.emit_context,
+                run_id=run_id,
+            )
             await self._emit(
                 ActuatorEvent(
                     event="item.emitted",
@@ -1052,6 +1119,7 @@ class ActuatorRunner:
                 failed = next((trace for trace in reversed(traces) if trace.status == "error"), None)
                 raise ValueError(f"{failed.label} · {exc}" if failed else str(exc)) from exc
             finally:
+                scope.state_store.merge_cache_writes(local.state_store.cache_writes)
                 frame = (node.id, node.type, package.digest, node.parentId, node.config)
                 for key, checkpoint in child.checkpoints.items():
                     checkpoint.composite_path = (frame, *checkpoint.composite_path)

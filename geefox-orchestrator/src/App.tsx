@@ -63,8 +63,7 @@ export function App() {
   const isRunning = useWorkflowStore((s) => s.isRunning);
   const switchingBlocked = useWorkflowStore((s) => s.isRunning && s.manualRunWorkflowId !== s.workflow.id);
   const agentEditing = useWorkflowStore(isAgentEditing);
-  const agentWorkflowId = useWorkflowStore((s) => s.agentWorkflowId);
-  const agentStreaming = useWorkflowStore((s) => s.agentStreaming);
+  const activeAgentWorkflowIds = useWorkflowStore((s) => s.activeAgentWorkflowIds);
   const canUndo = useWorkflowStore((s) => s.past.length > 0);
   const canRedo = useWorkflowStore((s) => s.future.length > 0);
   const [lastRunFeedback, setRunFeedback] = useState<RunFeedback | null>(null);
@@ -212,7 +211,7 @@ export function App() {
               setQuickDrop(null);
               setInsertEdgeId(null);
             }}><FilePlus2 size={16} /><span>新建流程</span></StudioButton>
-          <WorkflowFiles busy={busy} agentWorkflowId={agentWorkflowId} switchingBlocked={switchingBlocked} saveAnchor={saveAnchor} operationsRef={workflowFiles} onSaveFeedback={showSaveFeedback} />
+          <WorkflowFiles busy={busy} activeAgentWorkflowIds={activeAgentWorkflowIds} switchingBlocked={switchingBlocked} saveAnchor={saveAnchor} operationsRef={workflowFiles} onSaveFeedback={showSaveFeedback} />
           <WorkflowRunControls onFeedback={setRunFeedback} />
           <StudioButton className="studio-icon-button theme-switch" aria-label={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"}
             title={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"} onClick={() => {
@@ -285,7 +284,7 @@ export function App() {
         </aside>
         {(!showAgent && !focused) && <StudioButton className="floating-panel panel-launcher agent-launcher"
           data-canvas-obstacle aria-controls="workflow-agent" aria-expanded={false} onClick={toggleAgent}>
-          <Sparkles size={17} aria-hidden="true" /> GeeFox Agent {agentStreaming ? <span className="agent-working" aria-label="运行中" />
+          <Sparkles size={17} aria-hidden="true" /> GeeFox Agent {agentEditing ? <span className="agent-working" aria-label="运行中" />
             : agentFailed && <span className="agent-working" data-failed aria-label="上次运行失败" />}
         </StudioButton>}
 
