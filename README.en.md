@@ -1,186 +1,240 @@
 <div align="center">
-
-# GeeFox
-
-**Visual Crawler — Visual Browser Scraping, AI Agent Orchestration, and Cross-Platform Desktop Workbench**
-
-[简体中文](./README.md) | **English**
-
-[![License](https://img.shields.io/badge/License-Dual%20License-1d4ed8.svg)](#license)
-![Platforms](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS%20(x64%20%2F%20arm64)-475569.svg)
-[![Release](https://img.shields.io/badge/Release-v0.0.1-0f766e.svg)](https://github.com/gee-fox/geefox/releases)
-[![Website](https://img.shields.io/badge/Website-geefox.org-0f172a.svg)](https://geefox.org)
-
+  <img src="./geefox-desktop/build/icon.png" width="96" height="96" alt="GeeFox Logo" />
+  <h1>GeeFox Desktop</h1>
+  <p><strong>Visual Crawler — AI-Powered Visual Browser Scraping &amp; Automation Workbench</strong></p>
+  <p>
+    <a href="./README.md">简体中文</a> |
+    <a href="./README.en.md"><strong>English</strong></a> |
+    <a href="https://github.com/gee-fox/geefox/releases/tag/v0.0.1">Download v0.0.1</a> |
+    <a href="./LICENSE">License (Dual)</a> |
+    <a href="https://geefox.org">Website</a>
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/Version-0.0.1-2563EB?style=flat-square" alt="Version 0.0.1" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0F172A?style=flat-square" alt="Platforms" />
+    <img src="https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square" alt="Architectures" />
+    <img src="https://img.shields.io/badge/License-Non--Commercial%20%2B%20Commercial-059669?style=flat-square" alt="Dual License" />
+  </p>
 </div>
 
----
+GeeFox Desktop is an out-of-the-box cross-platform **Visual Crawler** that unifies a **visual workflow canvas**, an **AI scraping copilot (GeeFox Agent)**, a **real &amp; anti-detection browser runtime**, a **cron &amp; interval task scheduler**, a **centralized data hub**, and a **proxy network pool** in one native application. Automate complex multi-page extraction, monitor dynamic sites, and deliver clean data pipelines without writing boilerplate crawler scripts.
 
-## Contents
-
-- [Overview](#overview)
-- [Key Features](#key-features)
-- [Supported Installers and Architectures](#supported-installers-and-architectures)
-- [Repository Structure](#repository-structure)
-- [Local Development](#local-development)
-- [Installer Packaging and CI Releases](#installer-packaging-and-ci-releases)
-- [Testing and Verification](#testing-and-verification)
-- [Feedback and Commercial Support](#feedback-and-commercial-support)
-- [License](#license)
+<p align="center">
+  <img src="./docs/images/01-studio-agent-light.png" alt="GeeFox Desktop Visual Canvas and AI Agent Copilot" width="100%" />
+</p>
 
 ---
 
-## Overview
+## Table of Contents
 
-**GeeFox** (Visual Crawler) is an end-to-end visual browser scraping workbench combining a FlowGram-based workflow studio, Playwright execution kernel, AI Agent reconnaissance and authoring copilot, and a cross-platform Electron desktop application maintained by `geefox.org`.
-
-This unified repository contains the full stack:
-- Desktop workbench (`geefox-desktop/`): Electron shell, task scheduler, data center, runtime manager, and proxy pool backend;
-- Visual studio UI (`geefox-orchestrator/`): Shared Arco Design and FlowGram.AI workflow canvas and live debugger;
-- Execution and Agent services (`geefox-actuator/`, `geefox-agent/`, `protocol/`): Playwright runtime, custom node loader, and LLM agent tooling.
-
----
-
-## Key Features
-
-### 1. Visual Workflow Authoring
-- **Node-Based Canvas**: Design GFlow scraping pipelines on FlowGram.AI with draft auto-save, cloning, and JSON import/export.
-- **Encapsulated Custom Nodes (`.gfn`)**: Package reusable subgraphs into custom node modules and manage node packages and cache backends (SQLite / Redis) via the Node Manager.
-- **Debugging and Checkpoints**: Execute sample runs or production tasks, inspect step-by-step inputs and outputs, and replay from recoverable checkpoints.
-
-### 2. Agent Copilot
-- **OpenAI-Compatible Models**: Connect any OpenAI-compatible chat and tool-calling endpoint with streaming output, model discovery, and connectivity checks.
-- **Per-Workflow Session Isolation**: Author and switch across multiple workflows concurrently without sharing or interrupting unrelated Agent runs.
-- **Smart Probing and Preferences**:
-  - Automatically falls back to enabled proxies during site reconnaissance if direct access fails.
-  - Configurable **Auto Quality Test** and **Schedule Dispatch Prompt** preferences under **Settings -> Agent**.
-
-### 3. Task Center and Scheduled Automation
-- **Concurrent Execution and Checkpoints**: Configure concurrency limits, monitor live browser frames, toggle step screenshots, inspect historical read-only workflow snapshots, and intervene at human checkpoints.
-- **Cron and One-Time Schedules**: Schedule recurring or one-shot runs with misfire catch-up policies and per-schedule input, browser runtime, and proxy overrides.
-
-### 4. Data Center
-- **Query, Pagination, and Unified JSON Viewer**: Filter emitted records by workflow, dataset, date, keyword, or delivery status, and inspect payloads with a consistent light/dark tree JSON viewer.
-- **Data-to-Cache Provenance**: Track deduplication cache keys linked to emitted records with default-checked cascade cache cleanup upon deletion.
-- **Storage Engines and Output Sinks**: Switch between **SQLite**, **MySQL**, and **PostgreSQL** with guided data migration, and stream outputs to **Kafka**, **RabbitMQ**, **Redis Stream**, or **HTTP Webhook**.
-
-### 5. Runtime Environments and Proxy Network
-- **Browser Backends**: Manage local Chrome / Edge (`local-cdp` or dedicated launch), Playwright Chromium, and **CloakBrowser** anti-detection runtimes.
-- **Proxy Pool**: Manage `HTTP`, `HTTPS`, and `SOCKS5` proxies with quick import, IPv4/IPv6 exit and geolocation checks, multi-select batch test/enable/disable/delete, global defaults, and in-workflow proxy switching (`net.proxy`).
+- [Key Highlights](#key-highlights)
+- [Feature &amp; UI Showcase](#feature--ui-showcase)
+  - [Dual-Theme Visual Studio: AI Copilot &amp; Execution Replay](#dual-theme-visual-studio-ai-copilot--execution-replay)
+  - [Workflows Overview &amp; Live Task Center](#workflows-overview--live-task-center)
+  - [Scheduled Automation &amp; Data Center](#scheduled-automation--data-center)
+  - [Proxy Network Pool &amp; Browser Runtimes](#proxy-network-pool--browser-runtimes)
+- [Download &amp; Installation](#download--installation)
+- [User Guide](#user-guide)
+  - [1. Configure Browser Runtime](#1-configure-browser-runtime)
+  - [2. Set Up Proxy Pool (Optional)](#2-set-up-proxy-pool-optional)
+  - [3. Build Workflows via AI Agent or Drag-and-Drop Canvas](#3-build-workflows-via-ai-agent-or-drag-and-drop-canvas)
+  - [4. Live Dry Run &amp; Step-by-Step Trace Debugging](#4-live-dry-run--step-by-step-trace-debugging)
+  - [5. Execute Tasks &amp; Configure Schedules](#5-execute-tasks--configure-schedules)
+  - [6. Inspect Data, Deduplication Cache &amp; External Sinks](#6-inspect-data-deduplication-cache--external-sinks)
+  - [7. Custom Compound Nodes (.gfn) &amp; Workspace Settings](#7-custom-compound-nodes-gfn--workspace-settings)
+- [FAQ &amp; Support](#faq--support)
+- [Licensing](#licensing)
 
 ---
 
-## Supported Installers and Architectures
+## Key Highlights
 
-Official releases publish **out-of-the-box native installers only**. Every architecture package embeds a standalone Python `3.13` runtime and all core backend dependencies:
-
-| Operating System | Architectures | Installer Formats |
-| :--- | :--- | :--- |
-| **Windows** | `x64`, `arm64` | NSIS Installer (`.exe`) |
-| **Linux** | `x64`, `arm64` | `AppImage`, `.deb` |
-| **macOS** | `arm64` (Apple Silicon), `x64` (Intel) | `.dmg` |
-
-> Note: Packaged installers embed all Python services and dependencies out of the box; browser binaries can use existing Chrome/Edge installations or be installed directly inside **Runtime Environments**.
-
----
-
-## Repository Structure
-
-| Path | Description |
-| :--- | :--- |
-| `geefox-desktop/` | Electron client, local FastAPI desktop backend, scheduler, data center, proxy manager, and packaging scripts |
-| `geefox-orchestrator/` | Shared visual workflow editor UI (React + Arco Design + FlowGram.AI) |
-| `geefox-actuator/` | Playwright workflow engine, session/proxy management, `.gfn` custom nodes, and output sinks |
-| `geefox-agent/` | AI site reconnaissance and workflow authoring agent service |
-| `protocol/` | Shared `node-specs.json` specifications and GFlow contracts |
-| `.github/workflows/` | GitHub Actions 6-target installer build and Release automation |
-| `LICENSE` / `LICENSE.zh-CN.md` | GeeFox Dual License texts (English and Simplified Chinese) |
+- **Prompt-to-Workflow AI Copilot**: Built-in GeeFox Agent inspects live pages, assembles nodes, inserts proxy nodes automatically when blocks are detected, executes real browser dry runs, reviews output quality, and proposes ready-to-confirm schedule presets.
+- **Visual Free-Layout Canvas &amp; Structured Extraction**: Design multi-step navigation, pagination loops (`control.loop`), multi-strategy resilient selectors (CSS / XPath fallback), and structured list extraction with live node-execution highlighting.
+- **Full Task Replay &amp; Time-Travel Debugger**: Every manual or scheduled run archives its exact workflow snapshot, per-node duration, input/output JSON payloads, and optional step screenshots in both Light and Dark themes.
+- **Zero-Setup Multi-Browser Execution**: Official installers bundle the isolated desktop runtime out of the box, supporting system Chrome, Microsoft Edge, Chromium, and anti-detection **CloakBrowser** with randomized fingerprints or CDP attachment to existing authenticated sessions.
+- **Managed Proxy Network &amp; Bulk Operations**: Organize HTTP, HTTPS, and SOCKS5 profiles by group, verify live egress IP, geo location, and round-trip latency, and run cross-page bulk testing, enabling, disabling, or deletion.
+- **Resilient Scheduler with Misfire Recovery**: Automate workflows by one-shot timestamp, fixed interval, time window, or Cron expression; keep schedules running cleanly in the system tray and recover missed runs gracefully on relaunch.
+- **Unified Data Center &amp; Sink Delivery Receipts**: Inspect collected records in summary table or interactive JSON tree view, export CSV / JSON / JSONL, purge linked SQLite / Redis dedup cache keys alongside records, and replay failed Webhook / HTTP API / Kafka / PostgreSQL / MySQL deliveries.
+- **Portable Compound Nodes (`.gfn`)**: Package reusable multi-node subgraphs (e.g., login sequences or paginators) into standalone `.gfn` packages that can be exported, shared, and dropped into any workflow.
 
 ---
 
-## Local Development
+## Feature &amp; UI Showcase
 
-### Prerequisites
+### Dual-Theme Visual Studio: AI Copilot &amp; Execution Replay
 
-- **Python**: `>= 3.12`
-- **uv**: Python package and workspace manager
-- **Node.js**: `>= 22`
-- **pnpm**: Package manager (`10.x`)
+Author workflows visually alongside GeeFox Agent (from prompt to node assembly, dry run, quality review, and schedule proposal), or switch to Dark Mode to replay any historical task trace with structured I/O JSON inspection.
 
-### 1. Install Dependencies
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Light Mode · Studio Canvas &amp; AI Agent Copilot</strong><br /><br />
+      <img src="./docs/images/01-studio-agent-light.png" alt="GeeFox Light Studio and AI Copilot" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <strong>Dark Mode · Task Replay &amp; Live Debug Dock</strong><br /><br />
+      <img src="./docs/images/02-studio-dark-debug.png" alt="GeeFox Dark Mode Task Replay and Debugger" width="100%" />
+    </td>
+  </tr>
+</table>
 
-```bash
-uv sync --locked --all-packages --all-extras
-uv run playwright install chromium
-pnpm --dir geefox-orchestrator install --frozen-lockfile
-pnpm --dir geefox-desktop install --frozen-lockfile
-```
+### Workflows Overview &amp; Live Task Center
 
-### 2. Run the Desktop Client Locally
+Browse mini pipeline previews, schedule badges, and dataset counts across all saved workflows, and track every running, queued, paused, or completed execution in real time inside the Task Center.
 
-```bash
-pnpm --dir geefox-desktop run build:web
-pnpm --dir geefox-desktop start
-```
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Workflows · Visual Cards &amp; Quick Actions</strong><br /><br />
+      <img src="./docs/images/03-workflows-overview.png" alt="GeeFox Workflows Overview" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <strong>Task Center · Live Progress &amp; Proxy Attribution</strong><br /><br />
+      <img src="./docs/images/04-task-center.png" alt="GeeFox Task Center" width="100%" />
+    </td>
+  </tr>
+</table>
 
-Or run the standalone Core services and web studio (default ports `8765` / `8766` / `5173`):
+### Scheduled Automation &amp; Data Center
 
-```bash
-uv run geefox-actuator serve
-uv run geefox-agent
-pnpm --dir geefox-orchestrator dev
-```
+Configure Cron, interval, or one-time schedules with per-schedule runtime/proxy overrides and overlap policies. Inspect persisted output records with delivery receipts, linked cache keys, and the unified searchable JSON viewer.
 
----
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Schedules · Cron, Interval &amp; Next-Run Tracking</strong><br /><br />
+      <img src="./docs/images/05-schedules.png" alt="GeeFox Schedules View" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <strong>Data Center · Record Drawer, Cache Refs &amp; JSON Viewer</strong><br /><br />
+      <img src="./docs/images/06-data-center-json.png" alt="GeeFox Data Center and JSON Viewer" width="100%" />
+    </td>
+  </tr>
+</table>
 
-## Installer Packaging and CI Releases
+### Proxy Network Pool &amp; Browser Runtimes
 
-Run platform build scripts on the matching host OS (outputs are written to `geefox-desktop/release/`):
+Monitor proxy availability and latency across full-width KPI cards with cross-page bulk actions, and manage local Chrome, Edge, Chromium, or CloakBrowser profiles cleanly from one settings screen.
 
-```bash
-# Windows (x64 and arm64 NSIS installers)
-pnpm --dir geefox-desktop run dist:win
-# Single-arch targets: dist:win:x64 / dist:win:arm64
-
-# Linux (x64 and arm64 AppImage + .deb installers; run on Linux)
-pnpm --dir geefox-desktop run dist:linux
-# Single-arch targets: dist:linux:x64 / dist:linux:arm64
-
-# macOS (Apple Silicon arm64 and Intel x64 .dmg installers; run on macOS)
-pnpm --dir geefox-desktop run dist:mac
-# Single-arch targets: dist:mac:arm64 / dist:mac:x64
-```
-
-The repository includes [build-desktop.yml](.github/workflows/build-desktop.yml), which builds all 6 platform/architecture installers in parallel on `workflow_dispatch` or `v*` tag pushes and automatically creates/updates the GitHub Release for tagged builds.
-
----
-
-## Testing and Verification
-
-```bash
-uv run --no-sync --directory geefox-desktop pytest tests -q
-uv run --no-sync pytest geefox-actuator/tests -q
-uv run --no-sync pytest geefox-agent/tests -q
-pnpm --dir geefox-orchestrator run typecheck
-pnpm --dir geefox-desktop run build:web
-```
-
----
-
-## Feedback and Commercial Support
-
-- Website: [https://geefox.org](https://geefox.org)
-- Email and Commercial Licensing: `feedback@geefox.org`
-- Issue Tracker: [GitHub Issues](https://github.com/gee-fox/geefox/issues)
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Proxy Network · Full-Width Metrics &amp; Bulk Management</strong><br /><br />
+      <img src="./docs/images/07-proxy-network.png" alt="GeeFox Proxy Network Management" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <strong>Runtimes · Chrome, Edge &amp; CloakBrowser Configuration</strong><br /><br />
+      <img src="./docs/images/08-runtime-environments.png" alt="GeeFox Browser Runtime Environments" width="100%" />
+    </td>
+  </tr>
+</table>
 
 ---
 
-## License
+## Download &amp; Installation
 
-This software is governed by the **GeeFox Dual License (Non-Commercial Source License + Commercial License)**, not MIT or another permissive open-source license:
+Download the native installer for your operating system and CPU architecture from [GitHub Releases v0.0.1](https://github.com/gee-fox/geefox/releases/tag/v0.0.1). Every release package includes the embedded desktop backend and isolated runtime dependencies so you can launch immediately with no Python or developer tooling pre-installed.
 
-- **Non-Commercial Use**: Personal learning, academic research, non-profit projects, and limited private evaluation may view, compile, modify, and non-commercially redistribute the software free of charge under Part I of the license, subject to keeping all copyright and license notices intact.
-- **Commercial Use**: Any production deployment by for-profit organizations, commercial data operations, SaaS/API/hosted scraping services, OEM bundling, or proprietary commercial redistribution requires a separate written **Commercial License** from `geefox.org` (`feedback@geefox.org`).
+| Operating System | Architecture | Installer Artifact | Installation Method |
+| :--- | :--- | :--- | :--- |
+| Windows | x86_64 (`x64`) | `GeeFox-Desktop-Setup-0.0.1-x64.exe` | Run the `.exe` setup wizard to install and create shortcuts |
+| Windows | ARM64 (`arm64`) | `GeeFox-Desktop-Setup-0.0.1-arm64.exe` | Run the `.exe` setup wizard on Windows on ARM devices |
+| macOS | Apple Silicon (`arm64`) | `GeeFox-Desktop-0.0.1-macOS-arm64.dmg` | Open `.dmg` and drag GeeFox Desktop into `Applications` |
+| macOS | Intel (`x64`) | `GeeFox-Desktop-0.0.1-macOS-x64.dmg` | Open `.dmg` and drag GeeFox Desktop into `Applications` |
+| Linux | x86_64 (`amd64`) | `GeeFox-Desktop-0.0.1-Linux-amd64.deb` | Install via `sudo apt install ./GeeFox-Desktop-0.0.1-Linux-amd64.deb` |
+| Linux | x86_64 (`x86_64`) | `GeeFox-Desktop-0.0.1-Linux-x86_64.AppImage` | Run `chmod +x GeeFox-Desktop-0.0.1-Linux-x86_64.AppImage` then launch |
+| Linux | ARM64 (`arm64`) | `GeeFox-Desktop-0.0.1-Linux-arm64.deb` | Install via `sudo apt install ./GeeFox-Desktop-0.0.1-Linux-arm64.deb` |
+| Linux | ARM64 (`arm64`) | `GeeFox-Desktop-0.0.1-Linux-arm64.AppImage` | Run `chmod +x GeeFox-Desktop-0.0.1-Linux-arm64.AppImage` then launch |
 
-See [LICENSE](./LICENSE) (English) and [LICENSE.zh-CN.md](./LICENSE.zh-CN.md) (Simplified Chinese) for full terms.
+> **First-Launch Notes**
+> - **macOS**: Because the `.dmg` is not yet Apple-notarized, if Gatekeeper displays an unidentified developer warning after copying into `/Applications`, run once in Terminal: `xattr -cr "/Applications/GeeFox Desktop.app"`, then open normally.
+> - **Windows**: If SmartScreen prompts on first launch, choose **More info** -> **Run anyway**.
 
-`Copyright (c) 2026 geefox.org`
+---
+
+## User Guide
+
+### 1. Configure Browser Runtime
+
+On first launch, open **Runtime Environments** in the left navigation dock to confirm your browser setup:
+
+1. GeeFox Desktop automatically detects installed **Chrome**, **Edge**, and **CloakBrowser** (open-source anti-fingerprinting Chromium browser).
+2. Select **Set as Default** on CloakBrowser for anti-bot-protected websites, or Chrome/Edge for standard scraping flows.
+3. Optionally adjust the executable path, persistent user-data directory (to retain login sessions), and the headless toggle. You can inspect live page interactions inside the embedded **Browser Preview** tab even during headless runs.
+4. Click **Re-probe** and confirm the top header badge turns green (**System Status: Normal**).
+
+### 2. Set Up Proxy Pool (Optional)
+
+If your target websites impose rate limits or regional geo-restrictions, open **Proxy Network**:
+
+1. Click **New Proxy** or **Batch Import** to add HTTP, HTTPS, or SOCKS5 endpoints with optional authentication and custom group labels.
+2. Select multiple rows across pages to run **Bulk Test**, **Bulk Enable**, **Bulk Disable**, or **Bulk Delete**, or click individual row actions to verify egress IP, region/city, and latency.
+3. Star any reliable node as **Default Proxy**. Direct connection remains the global default for all workflows unless a workflow explicitly includes a `net.proxy` node, a task/schedule overrides proxy policy, or GeeFox Agent falls back after detecting a block.
+
+### 3. Build Workflows via AI Agent or Drag-and-Drop Canvas
+
+From **Workflows**, click any rule card to open Studio or click **New Workflow**:
+
+- **AI-Assisted Generation (GeeFox Agent)**:
+  1. Configure an OpenAI-compatible endpoint and API key (including local models such as Ollama) under **Settings -> Agent Configuration**.
+  2. Describe what you want to extract in the Agent sidebar prompt box—for example: target URLs, fields to collect, pagination depth, proxy preference, and schedule cadence.
+  3. GeeFox Agent inspects the live DOM, constructs the node graph, executes a real browser dry run, validates output quality, and surfaces a one-click schedule confirmation card.
+
+- **Manual Canvas Authoring**:
+  - Combine navigation, click, input, scroll, dropdown, wait, conditional branch, and `control.loop` container nodes freely on the canvas.
+  - Use **Structured Extract** with primary + fallback CSS/XPath locators to build resilient scrapers.
+  - Insert **Human Checkpoint** nodes wherever manual CAPTCHA or QR login intervention is required; running tasks pause cleanly until you complete the prompt and click resume.
+
+### 4. Live Dry Run &amp; Step-by-Step Trace Debugging
+
+Click **Dry Run** or **Run** in the top Studio toolbar:
+
+- Active nodes pulse on the canvas in real time while the **Browser Preview** tab mirrors rendered viewport frames.
+- Expand the bottom **Debug Dock** to inspect every executed node's duration, resolved input/output JSON, optional step screenshots, and emitted **Collected Datasets** tabs before publishing to schedules.
+
+### 5. Execute Tasks &amp; Configure Schedules
+
+- **Task Execution &amp; Replay**: Monitor live concurrency, pause/resume/stop controls, and completed runs in **Task Center**. Clicking any completed or failed row opens a read-only replay view with its exact historical workflow snapshot.
+- **Automated Schedules**: Open **Schedules** to create one-time, interval, time-window, or Cron schedules with independent runtime/proxy overrides and overlap policies (`skip`, `allow`, or `queue`). Enable tray minimization in **Settings** to keep schedules firing silently in the background; any schedules missed while powered off trigger an explicit catch-up confirmation banner when GeeFox relaunches.
+
+### 6. Inspect Data, Deduplication Cache &amp; External Sinks
+
+All records written by **Emit Output** nodes (`output.emit`) appear in **Data Center**:
+
+1. Switch between **Summary View** and **Structured Table**, filter across datasets and runs, or click any row to inspect **Raw JSON** via the searchable syntax-highlighted tree viewer.
+2. Manage deduplication and external pipelines in **Connector Manager**:
+   - **Dedup Caches (SQLite / Redis)**: Skip already-seen keys across incremental runs and optionally purge linked cache keys when deleting rows in Data Center.
+   - **External Delivery Sinks**: Stream rows automatically to **Webhook**, **HTTP API**, **Kafka**, **PostgreSQL**, or **MySQL**; per-row delivery receipts appear inside the detail drawer, with one-click filtering and **Bulk Replay** for failed deliveries.
+
+### 7. Custom Compound Nodes (`.gfn`) &amp; Workspace Settings
+
+- **Package `.gfn` Compound Nodes**: Select connected nodes on the canvas or open **Node Manager** to bundle multi-step subflows into reusable `.gfn` packages with typed inputs/outputs that can be exported and imported across machines.
+- **Workspace &amp; Storage Migration**: Customize light/dark theme, floating dock alignment, window close behavior, task concurrency caps, and migrate your local data directory cleanly via the built-in migration wizard under **Settings**.
+
+---
+
+## FAQ &amp; Support
+
+- **Does GeeFox Desktop require cloud connectivity for core scraping?**  
+  No. Visual editing, browser automation, proxy routing, scheduled execution, and local SQLite persistence run 100% locally on your machine. Network access is only needed for target websites and optional remote LLM/sink endpoints.
+- **Where can I report bugs or request enterprise licensing?**  
+  Open an issue on GitHub (attaching relevant logs from the workspace `logs/` directory if applicable) or contact **feedback@geefox.org**.
+
+---
+
+## Licensing
+
+GeeFox is distributed under a **Dual Licensing Model**:
+
+1. **GeeFox Non-Commercial Source-Available License v1.0**  
+   Free for personal study, academic research, evaluation, and non-profit usage under the terms of [LICENSE](./LICENSE). Commercial production use, paid SaaS hosting, or unauthorized redistribution is strictly prohibited without a separate commercial agreement.
+2. **Commercial License**  
+   Required for any company, organization, or individual using GeeFox for commercial operations, paid client deliverables, internal business production, or commercial data services.
+
+Full license texts:
+- [English License (LICENSE)](./LICENSE)
+- [Chinese Reference Translation (LICENSE.zh-CN.md)](./LICENSE.zh-CN.md)
+
+Commercial licensing inquiries: `feedback@geefox.org` · [https://geefox.org](https://geefox.org)  
+Copyright (c) 2026 geefox.org. All rights reserved.
