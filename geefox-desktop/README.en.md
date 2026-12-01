@@ -6,7 +6,7 @@
     <a href="./README.md">简体中文</a> |
     <a href="./README.en.md"><strong>English</strong></a> |
     <a href="../README.en.md">Repository Home</a> |
-    <a href="https://github.com/gee-fox/geefox/releases/tag/v0.0.1">Download v0.0.1</a> |
+    <a href="https://github.com/gee-fox/geefox/releases">Releases</a> |
     <a href="../LICENSE">License</a>
   </p>
 </div>
@@ -70,11 +70,11 @@ GeeFox Desktop is the cross-platform native desktop application for the Visual C
 
 ## Quick Start
 
-Download the native installer for your platform from [GitHub Releases v0.0.1](https://github.com/gee-fox/geefox/releases/tag/v0.0.1) (no external Python environment setup required):
+Download the latest native installer for your platform from [GitHub Releases](https://github.com/gee-fox/geefox/releases) (no external Python environment setup required):
 
-- **Windows (`x64` / `arm64`)**: `GeeFox-Desktop-Setup-0.0.1-x64.exe` / `GeeFox-Desktop-Setup-0.0.1-arm64.exe`
-- **macOS (`arm64` / `x64`)**: `GeeFox-Desktop-0.0.1-macOS-arm64.dmg` / `GeeFox-Desktop-0.0.1-macOS-x64.dmg` (if Gatekeeper warns after moving to `/Applications`, run once: `xattr -cr "/Applications/GeeFox Desktop.app"`)
-- **Linux (`amd64` / `arm64`)**: Native `.deb` packages and `.AppImage` bundles
+- **Windows (`x64` / `arm64`)**: `GeeFox-Desktop-*-Windows-x64.exe` / `GeeFox-Desktop-*-Windows-arm64.exe`
+- **macOS (`AppleSilicon` / `Intel`)**: `GeeFox-Desktop-*-macOS-AppleSilicon-arm64.dmg` / `GeeFox-Desktop-*-macOS-Intel-x64.dmg` (if Gatekeeper warns after moving to `/Applications`, run once: `xattr -cr "/Applications/GeeFox Desktop.app"` or trust it in System Settings)
+- **Linux (`x64` / `arm64`)**: `GeeFox-Desktop-*-Linux-x64.deb` / `.AppImage` and `GeeFox-Desktop-*-Linux-arm64.deb` / `.AppImage`
 
 1. **Select Runtime**: Verify Chrome, Edge, or **CloakBrowser** in **Runtime Environments** until the header status pill reads green (**Normal**).
 2. **Add Proxies (Optional)**: Import or add proxies in **Proxy Network** and verify latency; direct connection stays default unless overridden per node, task, schedule, or Agent fallback.

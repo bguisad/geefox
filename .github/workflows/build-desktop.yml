@@ -91,6 +91,9 @@ jobs:
           fi
           pnpm --dir geefox-desktop run ${{ matrix.dist_script }}
 
+      - name: Normalize installer filenames
+        run: node geefox-desktop/scripts/normalize-release-names.mjs
+
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -138,9 +141,9 @@ jobs:
 
           Out-of-the-box installers (each includes an embedded standalone Python 3.13 runtime):
 
-          - Windows: `Setup-*-x64.exe`, `Setup-*-arm64.exe`
-          - Linux: `Linux-x64.AppImage`, `Linux-arm64.AppImage`, `Linux-amd64.deb`, `Linux-arm64.deb`
-          - macOS: `macOS-arm64.dmg` (Apple Silicon), `macOS-x64.dmg` (Intel)
+          - Windows: `GeeFox-Desktop-*-Windows-x64.exe`, `GeeFox-Desktop-*-Windows-arm64.exe`
+          - Linux: `GeeFox-Desktop-*-Linux-x64.AppImage`, `GeeFox-Desktop-*-Linux-arm64.AppImage`, `GeeFox-Desktop-*-Linux-x64.deb`, `GeeFox-Desktop-*-Linux-arm64.deb`
+          - macOS: `GeeFox-Desktop-*-macOS-AppleSilicon-arm64.dmg`, `GeeFox-Desktop-*-macOS-Intel-x64.dmg`
 
           Licensed under the **GeeFox Dual License** (Non-Commercial Source License + Commercial License).
           For commercial licensing inquiries, contact `feedback@geefox.org` or visit https://geefox.org.
@@ -148,6 +151,9 @@ jobs:
           fi
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            for old_asset in $(gh release view "$TAG" --repo "${{ github.repository }}" --json assets -q '.assets[].name'); do
+              gh release delete-asset "$TAG" "$old_asset" -y --repo "${{ github.repository }}" || true
+            done
             gh release edit "$TAG" --notes-file "$NOTES_FILE" --repo "${{ github.repository }}"
             gh release upload "$TAG" release-assets/* --clobber --repo "${{ github.repository }}"
           else

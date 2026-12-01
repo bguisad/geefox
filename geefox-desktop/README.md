@@ -6,7 +6,7 @@
     <a href="./README.md"><strong>简体中文</strong></a> |
     <a href="./README.en.md">English</a> |
     <a href="../README.md">仓库主页</a> |
-    <a href="https://github.com/gee-fox/geefox/releases/tag/v0.0.1">下载 v0.0.1</a> |
+    <a href="https://github.com/gee-fox/geefox/releases">下载安装包</a> |
     <a href="../LICENSE.zh-CN.md">许可协议</a>
   </p>
 </div>
@@ -70,11 +70,11 @@ GeeFox Desktop 是 Visual Crawler 系列的跨平台原生桌面客户端，整�
 
 ## 获取安装包与快速上手
 
-请前往 [GitHub Releases v0.0.1](https://github.com/gee-fox/geefox/releases/tag/v0.0.1) 获取对应平台安装包（内置运行环境，无需独立配置 Python）：
+请前往 [GitHub Releases](https://github.com/gee-fox/geefox/releases) 获取最新对应平台安装包（内置运行环境，无需独立配置 Python）：
 
-- **Windows (`x64` / `arm64`)**：`GeeFox-Desktop-Setup-0.0.1-x64.exe` / `GeeFox-Desktop-Setup-0.0.1-arm64.exe`
-- **macOS (`arm64` / `x64`)**：`GeeFox-Desktop-0.0.1-macOS-arm64.dmg` / `GeeFox-Desktop-0.0.1-macOS-x64.dmg`（首次拖入「应用程序」后若提示签名校验，可在终端执行一次 `xattr -cr "/Applications/GeeFox Desktop.app"`）
-- **Linux (`amd64` / `arm64`)**：提供 `.deb` 安装包与可独立运行的 `.AppImage` 安装包
+- **Windows (`x64` / `arm64`)**：`GeeFox-Desktop-*-Windows-x64.exe` / `GeeFox-Desktop-*-Windows-arm64.exe`
+- **macOS (苹果芯片 `AppleSilicon` / Intel `x64`)**：`GeeFox-Desktop-*-macOS-AppleSilicon-arm64.dmg` / `GeeFox-Desktop-*-macOS-Intel-x64.dmg`（首次拖入「应用程序」后若提示签名校验，可在终端执行一次 `xattr -cr "/Applications/GeeFox Desktop.app"` 或在系统设置中手动信任）
+- **Linux (`x64` / `arm64`)**：`GeeFox-Desktop-*-Linux-x64.deb` / `.AppImage` 与 `GeeFox-Desktop-*-Linux-arm64.deb` / `.AppImage`
 
 ### 上手四步流程
 

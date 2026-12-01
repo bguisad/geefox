@@ -57,7 +57,7 @@ win:
       arch:
         - x64
         - arm64
-  artifactName: "GeeFox-Desktop-${version}-Win-${arch}.${ext}"
+  artifactName: "GeeFox-Desktop-${version}-Windows-${arch}.${ext}"
 
 nsis:
   oneClick: false
@@ -67,7 +67,7 @@ nsis:
   createStartMenuShortcut: true
   shortcutName: "GeeFox Desktop"
   include: build/installer.nsh
-  artifactName: "GeeFox-Desktop-Setup-${version}-${arch}.${ext}"
+  artifactName: "GeeFox-Desktop-${version}-Windows-${arch}.${ext}"
 
 mac:
   icon: build/icon.png

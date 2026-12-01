@@ -5,12 +5,12 @@
   <p>
     <a href="./README.md"><strong>简体中文</strong></a> |
     <a href="./README.en.md">English</a> |
-    <a href="https://github.com/gee-fox/geefox/releases/tag/v0.0.1">下载 v0.0.1</a> |
+    <a href="https://github.com/gee-fox/geefox/releases">下载安装包</a> |
     <a href="./LICENSE.zh-CN.md">许可协议</a> |
     <a href="https://geefox.org">官方网站</a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/Version-0.0.1-2563EB?style=flat-square" alt="Version 0.0.1" />
+    <a href="https://github.com/gee-fox/geefox/releases"><img src="https://img.shields.io/github/v/release/gee-fox/geefox?style=flat-square&amp;color=2563EB&amp;label=Release" alt="Latest Release" /></a>
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0F172A?style=flat-square" alt="Platforms" />
     <img src="https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square" alt="Architectures" />
     <img src="https://img.shields.io/badge/License-Non--Commercial%20%2B%20Commercial-059669?style=flat-square" alt="Dual License" />
@@ -134,18 +134,18 @@ GeeFox Desktop 是一款开箱即用的跨平台桌面应用，将 **可视化�
 
 ## 下载与安装
 
-请前往 [GitHub Releases v0.0.1](https://github.com/gee-fox/geefox/releases/tag/v0.0.1) 下载对应系统与 CPU 架构的官方安装包。所有发行包均为原生安装器形态，内置桌面核心运行时，安装完成后即可离线直接启动使用，无需预先配置 Python 环境。
+请前往 [GitHub Releases](https://github.com/gee-fox/geefox/releases) 页面获取最新版本的官方安装包。所有发行包均为原生安装器形态，内置桌面核心运行时，安装完成后即可离线直接启动使用，无需预先配置 Python 环境。
 
-| 操作系统 | 芯片 / 架构 | 安装包文件 | 安装方式说明 |
+| 操作系统 | 芯片 / 架构 | 安装包命名格式 | 安装方式说明 |
 | :--- | :--- | :--- | :--- |
-| Windows | x86_64 (`x64`) | `GeeFox-Desktop-Setup-0.0.1-x64.exe` | 双击 `.exe` 向导安装并创建桌面快捷方式 |
-| Windows | ARM64 (`arm64`) | `GeeFox-Desktop-Setup-0.0.1-arm64.exe` | 双击 `.exe` 向导安装（适用于 Windows on ARM 设备） |
-| macOS | Apple Silicon (`arm64`) | `GeeFox-Desktop-0.0.1-macOS-arm64.dmg` | 打开 `.dmg` 将 GeeFox Desktop 拖入「应用程序」文件夹 |
-| macOS | Intel (`x64`) | `GeeFox-Desktop-0.0.1-macOS-x64.dmg` | 打开 `.dmg` 将 GeeFox Desktop 拖入「应用程序」文件夹 |
-| Linux | x86_64 (`amd64`) | `GeeFox-Desktop-0.0.1-Linux-amd64.deb` | 使用 `sudo apt install ./GeeFox-Desktop-0.0.1-Linux-amd64.deb` 安装 |
-| Linux | x86_64 (`x86_64`) | `GeeFox-Desktop-0.0.1-Linux-x86_64.AppImage` | 执行 `chmod +x GeeFox-Desktop-0.0.1-Linux-x86_64.AppImage` 后直接运行 |
-| Linux | ARM64 (`arm64`) | `GeeFox-Desktop-0.0.1-Linux-arm64.deb` | 使用 `sudo apt install ./GeeFox-Desktop-0.0.1-Linux-arm64.deb` 安装 |
-| Linux | ARM64 (`arm64`) | `GeeFox-Desktop-0.0.1-Linux-arm64.AppImage` | 执行 `chmod +x GeeFox-Desktop-0.0.1-Linux-arm64.AppImage` 后直接运行 |
+| Windows | x86_64 (`x64`) | [`GeeFox-Desktop-*-Windows-x64.exe`](https://github.com/gee-fox/geefox/releases) | 双击 `.exe` 向导安装并创建桌面快捷方式 |
+| Windows | ARM64 (`arm64`) | [`GeeFox-Desktop-*-Windows-arm64.exe`](https://github.com/gee-fox/geefox/releases) | 双击 `.exe` 向导安装（适用于 Windows on ARM 设备） |
+| macOS | 苹果芯片 Apple Silicon (`arm64`) | [`GeeFox-Desktop-*-macOS-AppleSilicon-arm64.dmg`](https://github.com/gee-fox/geefox/releases) | 打开 `.dmg` 将 GeeFox Desktop 拖入「应用程序」文件夹 |
+| macOS | Intel 芯片 (`x64`) | [`GeeFox-Desktop-*-macOS-Intel-x64.dmg`](https://github.com/gee-fox/geefox/releases) | 打开 `.dmg` 将 GeeFox Desktop 拖入「应用程序」文件夹 |
+| Linux | x86_64 (`x64`) | [`GeeFox-Desktop-*-Linux-x64.deb`](https://github.com/gee-fox/geefox/releases) | 使用 `sudo apt install ./GeeFox-Desktop-*-Linux-x64.deb` 安装 |
+| Linux | x86_64 (`x64`) | [`GeeFox-Desktop-*-Linux-x64.AppImage`](https://github.com/gee-fox/geefox/releases) | 执行 `chmod +x GeeFox-Desktop-*-Linux-x64.AppImage` 后直接运行 |
+| Linux | ARM64 (`arm64`) | [`GeeFox-Desktop-*-Linux-arm64.deb`](https://github.com/gee-fox/geefox/releases) | 使用 `sudo apt install ./GeeFox-Desktop-*-Linux-arm64.deb` 安装 |
+| Linux | ARM64 (`arm64`) | [`GeeFox-Desktop-*-Linux-arm64.AppImage`](https://github.com/gee-fox/geefox/releases) | 执行 `chmod +x GeeFox-Desktop-*-Linux-arm64.AppImage` 后直接运行 |
 
 > **系统首次打开提示说明**
 > - **macOS**：由于应用尚未经过 Apple 公证，如提示「无法验证开发者」或「已损坏」，请在安装至「应用程序」后于终端执行一次：`xattr -cr "/Applications/GeeFox Desktop.app"`，或在设置中手动信任，随后即可正常启动。

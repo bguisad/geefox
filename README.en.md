@@ -5,12 +5,12 @@
   <p>
     <a href="./README.md">简体中文</a> |
     <a href="./README.en.md"><strong>English</strong></a> |
-    <a href="https://github.com/gee-fox/geefox/releases/tag/v0.0.1">Download v0.0.1</a> |
+    <a href="https://github.com/gee-fox/geefox/releases">Releases</a> |
     <a href="./LICENSE">License</a> |
     <a href="https://geefox.org">Website</a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/Version-0.0.1-2563EB?style=flat-square" alt="Version 0.0.1" />
+    <a href="https://github.com/gee-fox/geefox/releases"><img src="https://img.shields.io/github/v/release/gee-fox/geefox?style=flat-square&amp;color=2563EB&amp;label=Release" alt="Latest Release" /></a>
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0F172A?style=flat-square" alt="Platforms" />
     <img src="https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square" alt="Architectures" />
     <img src="https://img.shields.io/badge/License-Non--Commercial%20%2B%20Commercial-059669?style=flat-square" alt="Dual License" />
@@ -134,18 +134,18 @@ Monitor proxy availability and latency across full-width KPI cards with cross-pa
 
 ## Download &amp; Installation
 
-Download the native installer for your operating system and CPU architecture from [GitHub Releases v0.0.1](https://github.com/gee-fox/geefox/releases/tag/v0.0.1). Every release package includes the embedded desktop backend and isolated runtime dependencies so you can launch immediately with no Python or developer tooling pre-installed.
+Download the latest native installer for your operating system and CPU architecture from [GitHub Releases](https://github.com/gee-fox/geefox/releases). Every release package includes the embedded desktop backend and isolated runtime dependencies so you can launch immediately with no Python or developer tooling pre-installed.
 
-| Operating System | Architecture | Installer Artifact | Installation Method |
+| Operating System | Architecture | Installer Artifact Pattern | Installation Method |
 | :--- | :--- | :--- | :--- |
-| Windows | x86_64 (`x64`) | `GeeFox-Desktop-Setup-0.0.1-x64.exe` | Run the `.exe` setup wizard to install and create shortcuts |
-| Windows | ARM64 (`arm64`) | `GeeFox-Desktop-Setup-0.0.1-arm64.exe` | Run the `.exe` setup wizard on Windows on ARM devices |
-| macOS | Apple Silicon (`arm64`) | `GeeFox-Desktop-0.0.1-macOS-arm64.dmg` | Open `.dmg` and drag GeeFox Desktop into `Applications` |
-| macOS | Intel (`x64`) | `GeeFox-Desktop-0.0.1-macOS-x64.dmg` | Open `.dmg` and drag GeeFox Desktop into `Applications` |
-| Linux | x86_64 (`amd64`) | `GeeFox-Desktop-0.0.1-Linux-amd64.deb` | Install via `sudo apt install ./GeeFox-Desktop-0.0.1-Linux-amd64.deb` |
-| Linux | x86_64 (`x86_64`) | `GeeFox-Desktop-0.0.1-Linux-x86_64.AppImage` | Run `chmod +x GeeFox-Desktop-0.0.1-Linux-x86_64.AppImage` then launch |
-| Linux | ARM64 (`arm64`) | `GeeFox-Desktop-0.0.1-Linux-arm64.deb` | Install via `sudo apt install ./GeeFox-Desktop-0.0.1-Linux-arm64.deb` |
-| Linux | ARM64 (`arm64`) | `GeeFox-Desktop-0.0.1-Linux-arm64.AppImage` | Run `chmod +x GeeFox-Desktop-0.0.1-Linux-arm64.AppImage` then launch |
+| Windows | x86_64 (`x64`) | [`GeeFox-Desktop-*-Windows-x64.exe`](https://github.com/gee-fox/geefox/releases) | Run the `.exe` setup wizard to install and create shortcuts |
+| Windows | ARM64 (`arm64`) | [`GeeFox-Desktop-*-Windows-arm64.exe`](https://github.com/gee-fox/geefox/releases) | Run the `.exe` setup wizard on Windows on ARM devices |
+| macOS | Apple Silicon (`arm64`) | [`GeeFox-Desktop-*-macOS-AppleSilicon-arm64.dmg`](https://github.com/gee-fox/geefox/releases) | Open `.dmg` and drag GeeFox Desktop into `Applications` |
+| macOS | Intel (`x64`) | [`GeeFox-Desktop-*-macOS-Intel-x64.dmg`](https://github.com/gee-fox/geefox/releases) | Open `.dmg` and drag GeeFox Desktop into `Applications` |
+| Linux | x86_64 (`x64`) | [`GeeFox-Desktop-*-Linux-x64.deb`](https://github.com/gee-fox/geefox/releases) | Install via `sudo apt install ./GeeFox-Desktop-*-Linux-x64.deb` |
+| Linux | x86_64 (`x64`) | [`GeeFox-Desktop-*-Linux-x64.AppImage`](https://github.com/gee-fox/geefox/releases) | Run `chmod +x GeeFox-Desktop-*-Linux-x64.AppImage` then launch |
+| Linux | ARM64 (`arm64`) | [`GeeFox-Desktop-*-Linux-arm64.deb`](https://github.com/gee-fox/geefox/releases) | Install via `sudo apt install ./GeeFox-Desktop-*-Linux-arm64.deb` |
+| Linux | ARM64 (`arm64`) | [`GeeFox-Desktop-*-Linux-arm64.AppImage`](https://github.com/gee-fox/geefox/releases) | Run `chmod +x GeeFox-Desktop-*-Linux-arm64.AppImage` then launch |
 
 > **First-Launch Notes**
 > - **macOS**: Because the `.dmg` is not yet Apple-notarized, if Gatekeeper displays an unidentified developer warning after copying into `/Applications`, run once in Terminal: `xattr -cr "/Applications/GeeFox Desktop.app"`, or manually trust it in System Settings, then open normally.
