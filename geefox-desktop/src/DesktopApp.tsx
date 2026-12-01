@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "@arco-design/web-react";
-import { ArrowLeft, CalendarClock, ChevronsRight, Database, Globe, ListChecks, LoaderCircle, MonitorCog, Moon, Play, Settings, ShieldAlert, Sun, Waypoints } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, CalendarClock, ChevronsRight, Database, Github, Globe, ListChecks, LoaderCircle, MonitorCog, Moon, Play, Settings, ShieldAlert, Sun, Waypoints } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
 import { StudioTooltipLayer } from "@/components/ui/StudioTooltipLayer";
@@ -1400,6 +1400,13 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             <div />
 
             <div className="header-actions">
+              <a className="studio-button desktop-github-link"
+                href="https://github.com/gee-fox/geefox" target="_blank" rel="noopener noreferrer"
+                aria-label="在浏览器中打开 GeeFox 的 GitHub 仓库" data-tooltip="打开 GitHub 仓库">
+                <Github size={16} aria-hidden="true" />
+                <span>GitHub</span>
+                <ArrowUpRight className="desktop-github-arrow" size={13} aria-hidden="true" />
+              </a>
               <DesktopSystemStatus actuatorOnline={actuatorOnline} agentOnline={agentOnline} runtimeReady={runtimeReady}
                 runtimeName={activeRuntime?.name || "未选择"} runtimeAvailability={runtimeAvailability} onSwitchRuntime={() => setNavTab("runtime")} />
               <StudioButton

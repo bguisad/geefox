@@ -250,6 +250,8 @@
 }
 .desktop-island-toggle svg { transition: transform var(--desktop-island-motion); }
 .desktop-workbench[data-menu-expanded="true"] .desktop-island-toggle svg { transform: rotate(180deg); }
+.studio-button.desktop-github-link { background: transparent; text-decoration: none; }
+.desktop-github-arrow { color: var(--muted); }
 .desktop-system-status { position: relative; flex: none; white-space: nowrap; }
 .studio-button.desktop-system-status-button { gap: 7px; }
 .desktop-status-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
