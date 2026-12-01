@@ -87,7 +87,7 @@ See the [Repository Overview README](../README.en.md) for the complete end-user 
 
 ## License &amp; Contact
 
-GeeFox Desktop is distributed under the **GeeFox Dual License v1.0** (Non-Commercial Source-Available License + Commercial License). Personal learning and non-profit evaluation are permitted under [LICENSE](../LICENSE); commercial operations or paid services require a commercial agreement.
+GeeFox Desktop is distributed under the **GeeFox Dual License v1.0** (Non-Commercial Source-Available License + Commercial License). Personal learning and non-profit evaluation are permitted. Individuals and company employees can use the unmodified official direct installers for everyday personal or internal workplace use with no per-seat fee for standard features. Other commercial uses require a written agreement. See [LICENSE](../LICENSE) for details.
 
 Website: [https://geefox.org](https://geefox.org) · Email: `feedback@geefox.org`  
-Copyright (c) 2026 geefox.org. All rights reserved.
+Copyright (c) 2026 Yansong Zhu (朱岩松). All rights reserved.

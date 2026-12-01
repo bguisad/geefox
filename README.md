@@ -234,13 +234,15 @@ GeeFox Desktop 是一款开箱即用的跨平台桌面应用，将 **可视化�
 本项目采用 **双许可模式（Dual Licensing Model）**：
 
 1. **非商业个人使用与源代码许可（GeeFox Non-Commercial Source-Available License v1.0）**  
-   个人用户、学生及科研/非营利组织可在符合协议条款的前提下免费使用、学习与调试源码及安装包；严禁用于任何直接或间接的商业盈利目的、商业 SaaS 服务或未授权的二次分发。
+   个人用户、学生及科研/非营利组织可按协议免费使用、学习与调试源码及安装包。第一部分仅授予非商业使用权限，二次分发须符合协议条款。
 2. **商业授权许可（Commercial License）**  
-   任何企业、团队或个人用于商业经营、内部商业生产环境、商业交付或盈利性数据服务，均需联系官方取得正式商业授权。
+   除下述官方直装包免费使用范围外，商业经营、内部商业生产、商业交付或盈利性数据服务须取得书面商业授权。
+
+个人及企业员工可使用未经修改的官方直装包在桌面电脑上进行日常个人使用或内部办公，标准功能免按席位计费。软件包管理器索引和安装包分发规则见许可协议第十节。
 
 完整协议文本请参阅：
 - [英文正式条款 (LICENSE)](./LICENSE)
 - [中文参考译本 (LICENSE.zh-CN.md)](./LICENSE.zh-CN.md)
 
 商业授权与合作咨询：`feedback@geefox.org` · [https://geefox.org](https://geefox.org)  
-Copyright (c) 2026 geefox.org. All rights reserved.
+Copyright (c) 2026 Yansong Zhu (朱岩松). All rights reserved.

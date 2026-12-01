@@ -1,6 +1,6 @@
 appId: com.geefox.desktop
 productName: GeeFox Desktop
-copyright: Copyright © 2026 geefox.org
+copyright: Copyright © 2026 Yansong Zhu (朱岩松)
 asar: true
 afterPack: ./scripts/after-pack.mjs
 

@@ -89,7 +89,7 @@ GeeFox Desktop 是 Visual Crawler 系列的跨平台原生桌面客户端，整�
 
 ## 版权与许可
 
-GeeFox Desktop 采用 **非商业源码可用 + 商业授权（Dual License v1.0）** 双许可模式：个人学习、科研及非营利场景可按协议免费使用；用于商业运营、商业交付或盈利性服务须取得正式商业授权。详情请阅读 [LICENSE](../LICENSE) 与 [LICENSE.zh-CN.md](../LICENSE.zh-CN.md)。
+GeeFox Desktop 采用 **非商业源码可用 + 商业授权（Dual License v1.0）**。个人学习、科研及非营利场景可按协议免费使用。个人和企业员工使用未经修改的官方直装包进行日常个人使用或内部办公时，标准功能免按席位计费。其他商业使用须取得书面商业授权。详情见 [LICENSE](../LICENSE) 与 [LICENSE.zh-CN.md](../LICENSE.zh-CN.md)。
 
 官方站点：[https://geefox.org](https://geefox.org) · 联系与支持：`feedback@geefox.org`  
-Copyright (c) 2026 geefox.org. All rights reserved.
+Copyright (c) 2026 Yansong Zhu (朱岩松). All rights reserved.

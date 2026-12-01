@@ -230,13 +230,15 @@ All records written by **Emit Output** nodes (`output.emit`) appear in **Data Ce
 GeeFox is distributed under a **Dual Licensing Model**:
 
 1. **GeeFox Non-Commercial Source-Available License v1.0**  
-   Free for personal study, academic research, evaluation, and non-profit usage under the terms of [LICENSE](./LICENSE). Commercial production use, paid SaaS hosting, or unauthorized redistribution is strictly prohibited without a separate commercial agreement.
+   Free for personal study, academic research, evaluation, and non-profit usage under the terms of [LICENSE](./LICENSE). Part I limits use to non-commercial purposes and sets conditions for redistribution.
 2. **Commercial License**  
-   Required for any company, organization, or individual using GeeFox for commercial operations, paid client deliverables, internal business production, or commercial data services.
+   Required for commercial operations, paid client deliverables, internal business production, and commercial data services outside the free desktop use described below.
+
+Individuals and company employees may use the unmodified official direct installers on desktop computers for everyday personal or internal workplace use. Standard features require no per-seat fee in this scope. See Section 10 of the license for indexing and installer distribution terms.
 
 Full license texts:
 - [English License (LICENSE)](./LICENSE)
 - [Chinese Reference Translation (LICENSE.zh-CN.md)](./LICENSE.zh-CN.md)
 
 Commercial licensing inquiries: `feedback@geefox.org` · [https://geefox.org](https://geefox.org)  
-Copyright (c) 2026 geefox.org. All rights reserved.
+Copyright (c) 2026 Yansong Zhu (朱岩松). All rights reserved.
