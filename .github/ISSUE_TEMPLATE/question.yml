@@ -1,0 +1,49 @@
+name: 使用咨询 / Usage Question
+description: 咨询功能用法、流程节点配置、代理/CloakBrowser 调优或部署问题 / Ask about workflow configuration, proxy setup, or general usage
+title: "[Question]: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提问前建议先查阅项目主说明文档（README）中的「软件使用指南」与常见问题。
+        Before asking, please check the User Guide and FAQ in README.md / README.en.md.
+
+  - type: dropdown
+    id: topic
+    attributes:
+      label: 咨询主题 / Question Topic
+      options:
+        - 流程节点写法与数据结构 (Nodes & Data Mapping)
+        - GeeFox Agent 模型配置 (AI Model Setup)
+        - CloakBrowser / Chrome 运行环境 (Browser Runtimes)
+        - 代理网络与定时调度 (Proxy & Schedules)
+        - 数据导出、缓存去重与外部连接器 (Data Center & Connectors)
+        - 许可协议与商业授权说明 (Licensing)
+        - 其他使用问题 / Other
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: 系统环境与版本 / OS & App Version
+      placeholder: "例如 / e.g. Windows x64, v0.0.1"
+    validations:
+      required: false
+
+  - type: textarea
+    id: question
+    attributes:
+      label: 问题详情 / Question Details
+      description: 请描述你的目标以及目前卡在哪一步，注意隐藏个人敏感密钥 / Describe what you want to achieve and where you got stuck (redact secrets)
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: docs_checked
+    attributes:
+      label: 自查确认 / Checklist
+      options:
+        - label: 我已阅读 README 使用指南并搜索过相关 Issues / I have checked the User Guide and searched existing issues
+          required: true

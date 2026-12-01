@@ -1,0 +1,58 @@
+name: 功能建议 / Feature Request
+description: 提出新功能构想、新节点能力、交互体验改进或外部连接器需求 / Propose a new feature, node capability, or UX improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出改进建议，帮助 GeeFox 变得更好用！
+        We welcome feature proposals and workflow improvements for GeeFox.
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: 建议归属板块 / Feature Category
+      options:
+        - 流程编排与内置节点 (Workflow Studio & Nodes)
+        - GeeFox Agent 智能能力 (AI Copilot)
+        - 反检测与浏览器运行环境 (Anti-Detection & Runtimes)
+        - 任务执行与计划调度 (Execution & Schedules)
+        - 数据中心、缓存与外部投递 (Data Center, Cache & Sinks)
+        - 代理网络管理 (Proxy Pool)
+        - 界面交互与易用性 (UI / UX)
+        - 文档或生态工具 (Documentation & Ecosystem)
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: 使用场景与痛点 / Use Case & Motivation
+      description: 请描述你当前遇到什么业务场景限制或高频操作不便 / Explain what problem this feature solves or what workflow is currently inconvenient
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案 / Proposed Solution
+      description: 请详细描述你希望软件如何工作、支持哪些配置项或交互表现 / Describe how you envision this feature working
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 备选方案或参考案例 / Alternatives & References
+      description: 如已知变通方法或其他产品的优秀实践，欢迎补充参考 / Any workarounds or reference designs
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: pr_willingness
+    attributes:
+      label: 参与意向 / Contribution Willingness
+      options:
+        - label: 如方案确认可行，我愿意尝试参与 PR 实现（可选） / I am interested in helping implement this via a PR (optional)
+          required: false

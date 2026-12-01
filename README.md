@@ -224,8 +224,8 @@ GeeFox Desktop 是一款开箱即用的跨平台桌面应用，将 **可视化�
 
 - **支持离线运行核心功能吗？**  
   支持。除了访问外网目标页面和调用外部云端大模型接口（Agent 模块支持对接本地部署模型如 Ollama 等）外，流程编排、本地浏览器控制、任务调度与数据持久化完全在本地独立运行。
-- **使用过程中遇到问题如何反馈？**  
-  可通过 GitHub Issues 提交问题并附上运行日志（可在数据目录 `logs/` 下找到），或发送邮件至官方支持邮箱 `feedback@geefox.org`。
+- **使用过程中遇到问题或希望参与贡献？**  
+  可通过 [GitHub Issues 模板](https://github.com/gee-fox/geefox/issues/new/choose) 提交问题反馈、功能建议或使用咨询（附带 `logs/` 脱敏日志），也可阅读 [贡献指南 (CONTRIBUTING.md)](./CONTRIBUTING.md) 参与共建，或发送邮件至 `feedback@geefox.org`。
 
 ---
 

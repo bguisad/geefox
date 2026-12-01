@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞私密上报 / Security Vulnerability Report
+    url: https://github.com/gee-fox/geefox/blob/main/SECURITY.md
+    about: 如发现安全漏洞，请勿提交公开 Issue，请按安全策略私密联系 feedback@geefox.org。 / Do not disclose security vulnerabilities publicly; please see SECURITY.md.
+  - name: 官方网站与商业授权 / Website & Commercial Licensing
+    url: https://geefox.org
+    about: 访问 geefox.org 了解产品资讯或联系 feedback@geefox.org 获取商业授权。 / Visit geefox.org or email feedback@geefox.org for commercial licensing.

@@ -220,8 +220,8 @@ All records written by **Emit Output** nodes (`output.emit`) appear in **Data Ce
 
 - **Does GeeFox Desktop require cloud connectivity for core scraping?**  
   No. Visual editing, browser automation, proxy routing, scheduled execution, and local SQLite persistence run 100% locally on your machine. Network access is only needed for target websites and optional remote LLM/sink endpoints.
-- **Where can I report bugs or request enterprise licensing?**  
-  Open an issue on GitHub (attaching relevant logs from the workspace `logs/` directory if applicable) or contact **feedback@geefox.org**.
+- **Where can I report bugs, contribute, or request enterprise licensing?**  
+  Submit bug reports, feature proposals, or questions via our [GitHub Issue Templates](https://github.com/gee-fox/geefox/issues/new/choose) (attaching redacted logs from workspace `logs/` if applicable), review [CONTRIBUTING.md](./CONTRIBUTING.md) to participate, or contact **feedback@geefox.org**.
 
 ---
 

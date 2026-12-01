@@ -1,0 +1,111 @@
+name: 问题反馈 / Bug Report
+description: 报告 GeeFox Desktop 的功能异常、界面问题、兼容性故障或崩溃问题 / Report a bug, crash, or compatibility issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢提交问题反馈！请按以下模板填写必要环境与复现信息，这能帮助我们更快定位与解决。
+        Thank you for reporting an issue. Please provide the details below so we can reproduce and resolve it promptly.
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: 涉及模块 / Affected Module
+      options:
+        - 可视化流程编排 (Studio Canvas)
+        - GeeFox Agent (AI 助手)
+        - 任务中心 / 调试回放 (Task Center & Replay)
+        - 计划任务调度 (Schedules)
+        - 数据中心 / 去重缓存 / 外部投递 (Data Center & Sinks)
+        - 浏览器运行环境 (CloakBrowser / Chrome / Edge)
+        - 代理网络池 (Proxy Network)
+        - 安装包启动 / 更新 / 系统托盘 (Installer & Runtime)
+        - 其他 / Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 操作系统与架构 / OS & Architecture
+      options:
+        - Windows x64
+        - Windows ARM64
+        - macOS Apple Silicon (ARM64)
+        - macOS Intel (x64)
+        - Linux x64 (.deb / .AppImage)
+        - Linux ARM64 (.deb / .AppImage)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 软件版本 / App Version
+      description: 可在安装包文件名、Release 页面或应用关于信息中查看 / Found in installer filename or GitHub Releases
+      placeholder: "例如 / e.g. v0.0.1"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: browser_runtime
+    attributes:
+      label: 浏览器运行环境 / Browser Runtime
+      options:
+        - CloakBrowser (指纹浏览器)
+        - 本机 Chrome / Local Chrome
+        - 本机 Edge / Local Edge
+        - Chromium (Playwright)
+        - 本机 CDP 接管 / Local CDP
+        - 不涉及浏览器 / N/A
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述 / Issue Description
+      description: 请简明扼要地描述异常现象与当前结果 / Describe what happened clearly
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to Reproduce
+      description: 请列出可复现该问题的操作步骤 / List exact steps to trigger this behavior
+      value: |
+        1. 
+        2. 
+        3. 
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为 / Expected Behavior
+      description: 请说明原本预期的正确结果 / Describe what you expected to happen
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志与截图 / Logs & Screenshots
+      description: 请粘贴相关报错日志（可在工作区 logs/ 目录查看）或拖拽上传脱敏后的界面截图 / Paste logs (from workspace logs/) or drag images here
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认 / Pre-submit Checklist
+      options:
+        - label: 我已检索现有 Issues，确认该问题尚未被重复提交 / I have searched existing issues to avoid duplicates
+          required: true
+        - label: 我已确认日志与截图中不包含 API Key、代理账号密码、个人 Token 等敏感信息 / I have removed API keys, proxy credentials, and tokens
+          required: true
