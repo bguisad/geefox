@@ -12,6 +12,8 @@ venv/
 # Node / Frontend
 node_modules/
 geefox-orchestrator/dist/
+website/doc_build/
+website/.rspress/
 .vite/
 *.tsbuildinfo
 
