@@ -22,6 +22,17 @@ declare global {
       chooseBrowserExecutable?: (defaultPath?: string) => Promise<{ path: string } | { error: string } | null>;
       chooseBrowserProfileDirectory?: (defaultPath?: string) => Promise<{ path: string } | { error: string } | null>;
       openExternalUrl?: (url: string) => Promise<{ ok: true } | { error: string }>;
+      getUpdateRuntime?: () => Promise<{
+        version: string;
+        platform: string;
+        arch: string;
+        targetKey: string;
+        installKind: string;
+        macosTranslocated: boolean;
+        isPackaged: boolean;
+      } | null>;
+      installUpdate?: (payload: { installerPath: string; installKind?: string }) => Promise<{ ok?: boolean; quitting?: boolean; revealed?: boolean; path?: string; error?: string }>;
+      revealFile?: (filePath: string) => Promise<{ ok?: boolean; error?: string }>;
     };
   }
 }

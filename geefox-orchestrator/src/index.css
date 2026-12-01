@@ -213,6 +213,7 @@ code, kbd { font-family: var(--font-mono); }
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
   gap: 7px;
   flex-shrink: 0;
   border-radius: 8px;
@@ -223,11 +224,10 @@ code, kbd { font-family: var(--font-mono); }
   transition: background-color .15s, border-color .15s, color .15s, box-shadow .15s;
 }
 .studio-button { min-height: 34px; padding: 0 11px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); }
-.studio-icon-button { width: 33px; height: 33px; color: var(--muted); }
+.studio-icon-button { width: 34px; height: 34px; color: var(--muted); }
 .studio-button:hover:not(:disabled), .studio-icon-button:hover:not(:disabled) { border-color: var(--line-strong); background: var(--surface-hover); color: var(--fg); }
 .studio-button:disabled, .studio-icon-button:disabled { opacity: .4; }
 .primary-button {
-  min-height: 37px;
   padding: 0 14px;
   border-color: transparent;
   background: var(--accent-button);
@@ -236,7 +236,7 @@ code, kbd { font-family: var(--font-mono); }
 }
 .primary-button:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--accent-button) 88%, var(--fg)); color: var(--accent-on); }
 .new-workflow-button {
-  min-height: 37px; padding-inline: 12px; color: var(--accent-ink); background: var(--accent-soft);
+  padding-inline: 12px; color: var(--accent-ink); background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 23%, var(--line)); font-weight: 680;
 }
 .new-workflow-button:hover:not(:disabled) {

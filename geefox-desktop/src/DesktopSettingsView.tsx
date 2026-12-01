@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { InputNumber, Modal, Switch, Tabs } from "@arco-design/web-react";
-import { AlertTriangle, CheckCircle2, Database, FolderOpen, LoaderCircle, Monitor, Moon, PanelLeft, PanelTop, Save, Settings2, Sun, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Database, Download, ExternalLink, FolderOpen, Globe, LoaderCircle, Monitor, Moon, PanelLeft, PanelTop, RefreshCw, Save, Settings2, Sparkles, Sun, Wifi, XCircle } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
 import { useWorkflowStore } from "@/store/useWorkflowStore";
@@ -9,6 +9,15 @@ import { SETTINGS_SAVED_TITLE, type OperationNotice } from "./DesktopNotice";
 import { DesktopPageHeading } from "./DesktopPageHeading";
 import { formatDuration } from "./formatDuration";
 import { rememberDataMigration, type DesktopGeneralSettings, type DesktopPage, type DesktopTheme } from "./desktopPreferences";
+import {
+  DEFAULT_UPDATE_PREFERENCES,
+  formatBytes,
+  getFallbackUpdateRuntime,
+  type DesktopUpdatePreferences,
+  type DesktopUpdaterState,
+  type DesktopUpdateRuntimeInfo,
+  type UpdateNetworkMode,
+} from "./updatePreferences";
 import type { DesktopSchedulerSettings, RecurringMisfirePolicy } from "./scheduleTypes";
 import {
   OUTPUT_TARGET_KIND_LABELS,
@@ -67,6 +76,8 @@ function storageDraftFromStatus(status: StorageStatus | null | undefined): Stora
 export default function DesktopSettingsView({
   general, startupMenus, dataDir, maxParallel, captureStepScreenshots, schedulerSettings,
   storageStatus, outputTargets, initialTab,
+  updatePrefs, updateState, updateRuntime,
+  onSaveUpdatePrefs, onCheckUpdateManual, onOpenUpdateModal, onOpenExternalUrl,
   onSaveGeneral, onSaveTaskSettings, onPreviewTheme, onNotice, onStorageUpdated, onOpenOutputTargets,
 }: {
   general: DesktopGeneralSettings;
@@ -77,7 +88,14 @@ export default function DesktopSettingsView({
   schedulerSettings: DesktopSchedulerSettings;
   storageStatus?: StorageStatus | null;
   outputTargets?: OutputTargetProfile[];
-  initialTab?: { tab: "general" | "editor" | "task" | "storage" | "agent"; seq: number } | null;
+  initialTab?: { tab: "general" | "editor" | "task" | "storage" | "agent" | "about"; seq: number } | null;
+  updatePrefs?: DesktopUpdatePreferences;
+  updateState?: DesktopUpdaterState | null;
+  updateRuntime?: DesktopUpdateRuntimeInfo | null;
+  onSaveUpdatePrefs?: (next: DesktopUpdatePreferences) => void;
+  onCheckUpdateManual?: () => void;
+  onOpenUpdateModal?: () => void;
+  onOpenExternalUrl?: (url: string) => void;
   onSaveGeneral: (settings: DesktopGeneralSettings) => void;
   onSaveTaskSettings: (settings: {
     maxParallel?: number;
@@ -89,7 +107,7 @@ export default function DesktopSettingsView({
   onStorageUpdated?: (status: StorageStatus) => void;
   onOpenOutputTargets?: (kind?: OutputTargetKind) => void;
 }) {
-  const [tab, setTab] = useState<"general" | "editor" | "task" | "storage" | "agent">(() => initialTab?.tab ?? "general");
+  const [tab, setTab] = useState<"general" | "editor" | "task" | "storage" | "agent" | "about">(() => initialTab?.tab ?? "general");
   const [storageDraft, setStorageDraft] = useState<StorageConfigDraft>(() => storageDraftFromStatus(storageStatus));
   const [storageMigrate, setStorageMigrate] = useState(true);
   const [storageBusy, setStorageBusy] = useState<"test" | "apply" | null>(null);
@@ -420,7 +438,7 @@ export default function DesktopSettingsView({
           <span>保存设置</span>
         </StudioButton>
       </DesktopPageHeading>
-      <Tabs className="desktop-settings-tabs" activeTab={tab} onChange={(next) => setTab(next as "general" | "editor" | "task" | "storage" | "agent")}>
+      <Tabs className="desktop-settings-tabs" activeTab={tab} onChange={(next) => setTab(next as "general" | "editor" | "task" | "storage" | "agent" | "about")}>
         <Tabs.TabPane key="general" title="通用">
           <div className="desktop-settings-groups">
             <section aria-labelledby="desktop-settings-appearance">
@@ -997,6 +1015,148 @@ export default function DesktopSettingsView({
               </div>
             )}
           </section>
+        </Tabs.TabPane>
+        <Tabs.TabPane key="about" title="关于与更新">
+          {(() => {
+            const prefs = updatePrefs ?? DEFAULT_UPDATE_PREFERENCES;
+            const rt = updateRuntime ?? getFallbackUpdateRuntime();
+            const isChecking = updateState?.status === "checking";
+            const isDownloading = updateState?.status === "downloading" || updateState?.status === "verifying";
+            const hasUpdate = (updateState?.status === "available" || updateState?.status === "ready") && updateState.latest;
+            const networkOptions: ReadonlyArray<{ value: UpdateNetworkMode; label: string; Icon: typeof Globe }> = [
+              { value: "system", label: "跟随系统代理", Icon: Globe },
+              { value: "direct", label: "直连", Icon: Wifi },
+            ];
+            return (
+              <div className="desktop-settings-groups">
+                <section aria-labelledby="desktop-settings-version">
+                  <div className="flex items-center justify-between gap-3 mb-2">
+                    <h3 id="desktop-settings-version" className="m-0">软件版本</h3>
+                    <div className="flex items-center gap-2">
+                      <StudioButton
+                        className="studio-button"
+                        onClick={() => onOpenExternalUrl?.("https://github.com/gee-fox/geefox/releases")}
+                      >
+                        <ExternalLink size={14} aria-hidden="true" />
+                        <span>查看 GitHub Releases</span>
+                      </StudioButton>
+                      <StudioButton
+                        className="studio-button primary-button"
+                        disabled={isChecking || isDownloading}
+                        onClick={() => onCheckUpdateManual?.()}
+                      >
+                        {isChecking
+                          ? <LoaderCircle size={14} className="motion-safe:animate-spin" aria-hidden="true" />
+                          : <RefreshCw size={14} aria-hidden="true" />}
+                        <span>{isChecking ? "正在检查…" : "检查更新"}</span>
+                      </StudioButton>
+                    </div>
+                  </div>
+                  <div className="desktop-settings-group">
+                    <div className="desktop-settings-row">
+                      <div>
+                        <strong>GeeFox Desktop</strong>
+                        <p>
+                          当前版本 <code className="tabular-nums">v{rt.version}</code> · 架构 <code>{rt.targetKey}</code>
+                          {prefs.lastCheckAt ? ` · 上次检查：${new Date(prefs.lastCheckAt).toLocaleString()}` : ""}
+                        </p>
+                      </div>
+                      {hasUpdate ? (
+                        <StudioButton className="studio-button primary-button" onClick={() => onOpenUpdateModal?.()}>
+                          <Sparkles size={14} aria-hidden="true" />
+                          <span>
+                            {updateState?.status === "ready"
+                              ? `安装 v${updateState.latest?.version}`
+                              : `下载 v${updateState?.latest?.version}`}
+                          </span>
+                        </StudioButton>
+                      ) : isDownloading ? (
+                        <StudioButton className="studio-button" onClick={() => onOpenUpdateModal?.()}>
+                          <Download size={14} aria-hidden="true" />
+                          <span>下载中 {updateState?.percent ?? 0}%</span>
+                        </StudioButton>
+                      ) : updateState?.status === "up_to_date" ? (
+                        <span className="desktop-badge desktop-badge-success">已是最新版本</span>
+                      ) : null}
+                    </div>
+                    {updateState?.status === "error" && updateState.error && (
+                      <div className="desktop-settings-row">
+                        <div className="text-xs text-[var(--danger)] flex items-center gap-1.5" role="alert">
+                          <AlertTriangle size={14} aria-hidden="true" />
+                          <span>{updateState.error}</span>
+                        </div>
+                        <StudioButton className="studio-button" onClick={() => onOpenUpdateModal?.()}>
+                          <span>查看详情</span>
+                        </StudioButton>
+                      </div>
+                    )}
+                    {isDownloading && updateState && (
+                      <div className="desktop-settings-row">
+                        <div>
+                          <strong>正在下载 v{updateState.latest?.version}</strong>
+                          <p className="tabular-nums">
+                            {formatBytes(updateState.downloadedBytes)} / {formatBytes(updateState.totalBytes)} ({updateState.percent}%)
+                          </p>
+                        </div>
+                        <StudioButton className="studio-button" onClick={() => onOpenUpdateModal?.()}>
+                          <span>查看进度</span>
+                        </StudioButton>
+                      </div>
+                    )}
+                  </div>
+                </section>
+                <section aria-labelledby="desktop-settings-update-policy">
+                  <h3 id="desktop-settings-update-policy">更新策略与网络</h3>
+                  <div className="desktop-settings-group">
+                    <div className="desktop-settings-row">
+                      <div>
+                        <strong>自动检查更新</strong>
+                        <p>每次启动应用时静默检测 GitHub Releases 新版本。</p>
+                      </div>
+                      <Switch
+                        checked={prefs.autoCheck}
+                        aria-label="自动检查更新"
+                        onChange={(checked) => onSaveUpdatePrefs?.({ ...prefs, autoCheck: checked })}
+                      />
+                    </div>
+                    <div className="desktop-settings-row">
+                      <div>
+                        <strong>更新网络策略</strong>
+                        <p>选择检查更新和下载安装包时跟随操作系统代理或直接连接 GitHub。</p>
+                      </div>
+                      <div className="canvas-view-tabs desktop-settings-theme" role="group" aria-label="更新网络策略">
+                        {networkOptions.map(({ value, label, Icon }) => (
+                          <StudioButton
+                            key={value}
+                            className="canvas-view-tab"
+                            aria-pressed={prefs.networkMode === value}
+                            onClick={() => onSaveUpdatePrefs?.({ ...prefs, networkMode: value })}
+                          >
+                            <Icon size={14} aria-hidden="true" />
+                            <span>{label}</span>
+                          </StudioButton>
+                        ))}
+                      </div>
+                    </div>
+                    {prefs.skippedVersion && (
+                      <div className="desktop-settings-row">
+                        <div>
+                          <strong>已跳过的版本</strong>
+                          <p>已暂不自动弹窗提示 <code>v{prefs.skippedVersion}</code></p>
+                        </div>
+                        <StudioButton
+                          className="studio-button"
+                          onClick={() => onSaveUpdatePrefs?.({ ...prefs, skippedVersion: null })}
+                        >
+                          <span>取消跳过</span>
+                        </StudioButton>
+                      </div>
+                    )}
+                  </div>
+                </section>
+              </div>
+            );
+          })()}
         </Tabs.TabPane>
       </Tabs>
       {storageConfirmOpen && <Modal visible alignCenter className="workbench-modal" title="应用工作台存储引擎"

@@ -518,7 +518,92 @@ function emitShutdownProgress(pct, label) {
   mainWindow.webContents.send("geefox:shutdown-progress", { pct, label });
 }
 
-async function requestQuit() {
+function getDesktopUpdateRuntime() {
+  const platform = process.platform;
+  const arch = process.arch === "arm64" ? "arm64" : "x64";
+  let installKind = "nsis";
+  let targetKey = `${platform}-${arch}`;
+  if (platform === "win32") {
+    installKind = "nsis";
+    targetKey = `win32-${arch}`;
+  } else if (platform === "darwin") {
+    installKind = "dmg";
+    targetKey = `darwin-${arch}`;
+  } else if (platform === "linux") {
+    installKind = process.env.APPIMAGE ? "appimage" : "deb";
+    targetKey = `linux-${arch}-${installKind}`;
+  }
+  const macosTranslocated = platform === "darwin" && process.execPath.includes("AppTranslocation");
+  return {
+    version: app.getVersion(),
+    platform,
+    arch,
+    targetKey,
+    installKind,
+    macosTranslocated,
+    isPackaged: app.isPackaged,
+  };
+}
+
+function validateUpdateInstallerPath(rawPath) {
+  if (typeof rawPath !== "string" || !rawPath.trim()) {
+    throw new Error("无效的安装包路径。");
+  }
+  const resolved = path.resolve(rawPath);
+  if (!path.isAbsolute(resolved)) {
+    throw new Error("安装包路径必须为绝对路径。");
+  }
+  const updatesDirName = path.basename(path.dirname(path.dirname(resolved))).toLowerCase();
+  if (updatesDirName !== "updates") {
+    throw new Error("仅允许启动更新缓存目录中的安装包。");
+  }
+  const ext = path.extname(resolved).toLowerCase();
+  if (![".exe", ".dmg", ".appimage", ".deb"].includes(ext)) {
+    throw new Error("不支持的安装包文件格式。");
+  }
+  if (!fs.statSync(resolved).isFile()) {
+    throw new Error("安装包文件不存在或已被移除。");
+  }
+  return resolved;
+}
+
+async function launchDownloadedInstaller(installerPath, installKind) {
+  const kind = installKind || getDesktopUpdateRuntime().installKind;
+  if (process.platform === "win32" || kind === "nsis") {
+    const child = spawn(installerPath, [], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: false,
+    });
+    child.unref();
+    return;
+  }
+  if (process.platform === "darwin" || kind === "dmg") {
+    await shell.openPath(installerPath);
+    return;
+  }
+  if (process.platform === "linux" && kind === "appimage") {
+    fs.chmodSync(installerPath, 0o755);
+    const currentAppImage = process.env.APPIMAGE;
+    if (currentAppImage && path.isAbsolute(currentAppImage)) {
+      const helperScript = 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; cp -f "$2" "$3" && chmod +x "$3" && nohup "$3" >/dev/null 2>&1 &';
+      const child = spawn("/bin/sh", ["-c", helperScript, "geefox-updater", String(process.pid), installerPath, currentAppImage], {
+        detached: true,
+        stdio: "ignore",
+      });
+      child.unref();
+    } else {
+      shell.showItemInFolder(installerPath);
+    }
+    return;
+  }
+  shell.showItemInFolder(installerPath);
+}
+
+async function requestQuit(options = {}) {
+  const isUpdateMode = options?.mode === "update" && typeof options?.installerPath === "string";
+  const installerPath = isUpdateMode ? options.installerPath : null;
+  const installKind = isUpdateMode ? options.installKind : null;
   if (quitInProgress) {
     if (shutdownUiShown) revealWindowForShutdown();
     return;
@@ -537,7 +622,7 @@ async function requestQuit() {
     mainWindow?.hide();
   } else {
     const { visible, wasHidden } = revealWindowForShutdown();
-    emitShutdownProgress(16, "正在准备退出");
+    emitShutdownProgress(16, isUpdateMode ? "正在准备更新" : "正在准备退出");
     if (visible) {
       await waitForShutdownOverlayPainted(300);
       if (wasHidden) await sleep(100);
@@ -550,8 +635,8 @@ async function requestQuit() {
 
   try {
     const hasAgent = Boolean((agentProcess && workerIsRunning(agentProcess)) || readAgentPort() > 0);
-    if (hasAgent) emitStage(28, "正在关闭 Agent 服务");
-    emitStage(hasAgent ? 44 : 32, "正在关闭桌面服务与浏览器进程");
+    if (hasAgent) emitStage(28, isUpdateMode ? "正在准备更新 · 关闭 Agent 服务" : "正在关闭 Agent 服务");
+    emitStage(hasAgent ? 44 : 32, isUpdateMode ? "正在准备更新 · 关闭桌面服务与浏览器进程" : "正在关闭桌面服务与浏览器进程");
 
     await Promise.allSettled([
       isDesktopBackendAlive().then((alive) => alive
@@ -576,22 +661,29 @@ async function requestQuit() {
             : "other";
       if (stage !== lastStage) {
         lastStage = stage;
-        if (stage === "both") emitStage(58, "正在等待桌面服务与 Agent 退出");
-        else if (stage === "backend") emitStage(65, "正在关闭桌面服务与浏览器进程");
-        else if (stage === "agent") emitStage(65, "正在等待 Agent 服务退出");
-        else emitStage(70, "正在等待子进程退出");
+        if (stage === "both") emitStage(58, isUpdateMode ? "正在准备更新 · 等待桌面服务与 Agent 退出" : "正在等待桌面服务与 Agent 退出");
+        else if (stage === "backend") emitStage(65, isUpdateMode ? "正在准备更新 · 关闭桌面服务与浏览器进程" : "正在关闭桌面服务与浏览器进程");
+        else if (stage === "agent") emitStage(65, isUpdateMode ? "正在准备更新 · 等待 Agent 服务退出" : "正在等待 Agent 服务退出");
+        else emitStage(70, isUpdateMode ? "正在准备更新 · 等待子进程退出" : "正在等待子进程退出");
       }
       await sleep(120);
     }
     if (sidecars.length || lastPythonEnv) {
-      emitStage(82, "正在清理后台子进程");
+      emitStage(82, isUpdateMode ? "正在准备更新 · 清理后台子进程" : "正在清理后台子进程");
       await stopRemainingWorkers();
     }
   } finally {
-    emitStage(96, "正在完成退出清理");
+    emitStage(96, isUpdateMode ? "正在准备更新 · 即将启动安装包" : "正在完成退出清理");
     tray?.destroy();
     tray = null;
-    emitStage(100, "正在退出 GeeFox Desktop");
+    if (isUpdateMode && installerPath) {
+      try {
+        await launchDownloadedInstaller(installerPath, installKind);
+      } catch (err) {
+        console.error("[updater] Failed to launch installer:", err);
+      }
+    }
+    emitStage(100, isUpdateMode ? "正在准备更新" : "正在退出 GeeFox Desktop");
     if (showShutdownUi && mainWindow && !mainWindow.isDestroyed()) await sleep(90);
     flushShutdownPaintedWaiters();
     quitReady = true;
@@ -1281,6 +1373,39 @@ function setupWindowIpc() {
       if (quitRequested) void requestQuit();
       else if (backendStarting || backendProcess) scheduleReadinessPoll(0);
       else await startBackendSidecars();
+    }
+  });
+  ipcMain.handle("geefox:get-update-runtime", (event) => {
+    if (!isDesktopMainFrame(event)) return null;
+    return getDesktopUpdateRuntime();
+  });
+  ipcMain.handle("geefox:install-update", (event, payload) => {
+    if (!isDesktopMainFrame(event) || dataMigrationRunning) {
+      return { error: "当前无法启动更新安装包。" };
+    }
+    try {
+      const validPath = validateUpdateInstallerPath(payload?.installerPath);
+      const kind = typeof payload?.installKind === "string" && payload.installKind
+        ? payload.installKind
+        : getDesktopUpdateRuntime().installKind;
+      if (process.platform === "linux" && kind === "deb") {
+        shell.showItemInFolder(validPath);
+        return { ok: true, revealed: true, path: validPath };
+      }
+      void requestQuit({ mode: "update", installerPath: validPath, installKind: kind });
+      return { ok: true, quitting: true };
+    } catch (error) {
+      return { error: error.message };
+    }
+  });
+  ipcMain.handle("geefox:reveal-file", (event, filePath) => {
+    if (!isDesktopMainFrame(event)) return { error: "无权打开本地目录。" };
+    try {
+      const validPath = validateUpdateInstallerPath(filePath);
+      shell.showItemInFolder(validPath);
+      return { ok: true };
+    } catch (error) {
+      return { error: error.message };
     }
   });
 }

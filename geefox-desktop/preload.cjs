@@ -36,4 +36,7 @@ contextBridge.exposeInMainWorld("geefoxDesktop", {
   chooseBrowserExecutable: (defaultPath) => ipcRenderer.invoke("geefox:choose-browser-executable", defaultPath),
   chooseBrowserProfileDirectory: (defaultPath) => ipcRenderer.invoke("geefox:choose-browser-profile-dir", defaultPath),
   openExternalUrl: (url) => ipcRenderer.invoke("geefox:open-external-url", url),
+  getUpdateRuntime: () => ipcRenderer.invoke("geefox:get-update-runtime"),
+  installUpdate: (payload) => ipcRenderer.invoke("geefox:install-update", payload),
+  revealFile: (filePath) => ipcRenderer.invoke("geefox:reveal-file", filePath),
 });

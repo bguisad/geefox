@@ -62,6 +62,7 @@ from backend.db_adapter import DatabaseAdapter
 from backend.sidecar_ports import bind_sidecar_socket, read_sidecar_port, write_sidecar_status
 from backend.store import DesktopStore, MAX_TASK_PARALLELISM
 from backend.task_queue import DesktopTaskQueue, TaskExecution, own_task_queue
+from backend.updater import DesktopUpdaterService
 from backend.windows_sidecars import contain_sidecar
 from geefox_actuator.browser.proxy import (
     ProxyResolverContext,
@@ -215,6 +216,21 @@ class ProxyBatchEnabledRequest(ProxyBatchIdsRequest):
 
 class ScheduleEnabledRequest(BaseModel):
     enabled: bool
+
+
+class UpdaterCheckRequest(BaseModel):
+    currentVersion: str = Field(min_length=1, max_length=64)
+    targetKey: str = Field(min_length=1, max_length=64)
+    networkMode: Literal["system", "direct"] = "system"
+    source: Literal["auto", "manual"] = "manual"
+
+
+class UpdaterDownloadRequest(BaseModel):
+    networkMode: Literal["system", "direct"] | None = None
+
+
+class UpdaterCleanupRequest(BaseModel):
+    currentVersion: str = Field(min_length=1, max_length=64)
 
 
 class StorageConfigRequest(BaseModel):
@@ -661,9 +677,11 @@ def create_desktop_router(
     cloak_installer: CloakBrowserInstaller | None = None,
     scheduler: DesktopScheduler | None = None,
     node_manager: Any = None,
+    updater_service: DesktopUpdaterService | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/desktop", tags=["desktop"])
     installer = cloak_installer if cloak_installer is not None else CloakBrowserInstaller()
+    updater = updater_service if updater_service is not None else DesktopUpdaterService(store.data_dir)
 
     @router.get("/health")
     async def desktop_health(request: Request) -> dict[str, str]:
@@ -892,6 +910,58 @@ def create_desktop_router(
         )
         queue.kick()
         return task_record
+
+    @router.post("/tasks/stop-all")
+    async def stop_all_active_tasks() -> dict[str, Any]:
+        stopped_ids: set[str] = set()
+        # 1. Cancel all queued tasks first so they do not claim freed slots.
+        while True:
+            queued_batch = store.task_page(page=1, page_size=200, status="queued").get("tasks") or []
+            if not queued_batch:
+                break
+            progressed = False
+            for item in queued_batch:
+                rid = item.get("runId")
+                if rid and store.cancel_queued_task(rid):
+                    stopped_ids.add(rid)
+                    progressed = True
+            if not progressed:
+                break
+
+        # 2. Request stop on every active running/paused task and wait briefly for cleanup.
+        active_tasks: list[asyncio.Task[Any]] = []
+        for rid, (_, task) in list(queue._active.items()):  # noqa: SLF001
+            if queue.stop(rid):
+                stopped_ids.add(rid)
+                active_tasks.append(task)
+        if active_tasks:
+            try:
+                await asyncio.wait_for(asyncio.gather(*active_tasks, return_exceptions=True), timeout=3.0)
+            except asyncio.TimeoutError:
+                pass
+
+        # 3. Clean up any remaining non-queued active rows not tracked by the in-memory pool.
+        for status_filter in ("running", "pausing", "paused"):
+            remaining = store.task_page(page=1, page_size=200, status=status_filter).get("tasks") or []
+            for item in remaining:
+                rid = item.get("runId")
+                if not rid or queue.stop(rid):
+                    if rid:
+                        stopped_ids.add(rid)
+                    continue
+                try:
+                    store.finalize_task_run(
+                        rid,
+                        rule_id=item["ruleId"],
+                        status="stopped",
+                        duration_ms=0.0,
+                        traces=[],
+                        datasets={},
+                    )
+                    stopped_ids.add(rid)
+                except Exception:
+                    pass
+        return {"stoppedCount": len(stopped_ids)}
 
     @router.post("/tasks/{run_id}/stop")
     async def stop_task_run(run_id: str) -> dict[str, Any]:
@@ -1796,6 +1866,43 @@ def create_desktop_router(
         updated = store.save_proxy_test_result(proxy_id, result)
         return {"proxy": updated, "result": result}
 
+    def _active_task_count() -> int:
+        stats = store.task_page(page=1, page_size=1).get("stats") or {}
+        return int(stats.get("running") or 0) + int(stats.get("queued") or 0) + int(stats.get("paused") or 0)
+
+    def _updater_payload(state: dict[str, Any]) -> dict[str, Any]:
+        return {**state, "activeTaskCount": _active_task_count()}
+
+    @router.get("/updater/state")
+    async def get_updater_state() -> dict[str, Any]:
+        return _updater_payload(updater.snapshot())
+
+    @router.post("/updater/check")
+    async def check_for_updates(req: UpdaterCheckRequest) -> dict[str, Any]:
+        state = await updater.check_for_updates(
+            current_version=req.currentVersion,
+            target_key=req.targetKey,
+            network_mode=req.networkMode,
+            source=req.source,
+        )
+        return _updater_payload(state)
+
+    @router.post("/updater/download")
+    async def download_update(req: UpdaterDownloadRequest | None = None) -> dict[str, Any]:
+        try:
+            state = await updater.start_download(network_mode=req.networkMode if req else None)
+            return _updater_payload(state)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/updater/cancel")
+    async def cancel_update_download() -> dict[str, Any]:
+        return _updater_payload(await updater.cancel_download())
+
+    @router.post("/updater/cleanup")
+    async def cleanup_old_updates(req: UpdaterCleanupRequest) -> dict[str, Any]:
+        return updater.cleanup_old_updates(req.currentVersion)
+
     return router
 
 
@@ -1818,6 +1925,7 @@ def create_desktop_app(
         report_boot_stage("actuator")
     browsers = DesktopBrowserPool()
     cloak_installer = CloakBrowserInstaller()
+    updater_service = DesktopUpdaterService(resolved_data)
 
     core_app = create_actuator_app(
         artifact_dir=str(resolved_data / "artifacts"),
@@ -1852,6 +1960,7 @@ def create_desktop_app(
                     yield
                 finally:
                     cloak_installer.cancel()
+                    await updater_service.cancel_download()
                     await scheduler.close()
                     await queue.close()
 
@@ -1863,6 +1972,7 @@ def create_desktop_app(
         cloak_installer=cloak_installer,
         scheduler=scheduler,
         node_manager=node_manager,
+        updater_service=updater_service,
     )
     core_app.include_router(desktop_router)
     core_app.state.desktop_store = store

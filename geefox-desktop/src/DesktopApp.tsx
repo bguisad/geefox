@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "@arco-design/web-react";
-import { ArrowLeft, ArrowUpRight, CalendarClock, ChevronsRight, Database, Github, Globe, ListChecks, LoaderCircle, MonitorCog, Moon, Play, Settings, ShieldAlert, Sun, Waypoints } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, CalendarClock, ChevronsRight, Database, Download, Github, Globe, ListChecks, LoaderCircle, MonitorCog, Moon, Play, Settings, ShieldAlert, Sparkles, Sun, Waypoints } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
 import { StudioTooltipLayer } from "@/components/ui/StudioTooltipLayer";
@@ -10,6 +10,18 @@ import { DesktopSystemStatus } from "./DesktopSystemStatus";
 import { DesktopWorkflowList } from "./DesktopWorkflowList";
 import { clearDataMigrationNotice, readDataMigrationNotice, readDesktopGeneralSettings, readLastDesktopPage, saveDesktopGeneralSettings,
   type DesktopGeneralSettings, type DesktopPage, type DesktopTheme } from "./desktopPreferences";
+import { UpdateActiveTasksModal, UpdateModal, UpdateReadyToast, VersionJumpModal } from "./UpdateDialog";
+import {
+  compareVersions,
+  getFallbackUpdateRuntime,
+  readDesktopUpdatePreferences,
+  saveDesktopUpdatePreferences,
+  shouldAutoCheckUpdates,
+  type DesktopUpdatePreferences,
+  type DesktopUpdaterState,
+  type DesktopUpdateRuntimeInfo,
+  type UpdateNetworkMode,
+} from "./updatePreferences";
 import type { RunFeedback } from "@/components/WorkflowRunControls";
 import {
   RulesManagerView,
@@ -236,7 +248,23 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     captureStepScreenshots: initialBootstrap?.taskCaptureStepScreenshots ?? true,
     pendingCheckpoints: initialBootstrap?.pendingCheckpoints ?? [],
   }));
-  const [settingsTabRequest, setSettingsTabRequest] = useState<{ tab: "general" | "editor" | "task" | "storage" | "agent"; seq: number } | null>(null);
+  const [settingsTabRequest, setSettingsTabRequest] = useState<{ tab: "general" | "editor" | "task" | "storage" | "agent" | "about"; seq: number } | null>(null);
+  const [updateRuntime, setUpdateRuntime] = useState<DesktopUpdateRuntimeInfo>(() => getFallbackUpdateRuntime());
+  const [updateRuntimeReady, setUpdateRuntimeReady] = useState(false);
+  const [updatePrefs, setUpdatePrefs] = useState<DesktopUpdatePreferences>(() => readDesktopUpdatePreferences());
+  const [updateState, setUpdateState] = useState<DesktopUpdaterState | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateToastDismissed, setUpdateToastDismissed] = useState(false);
+  const [activeTasksConfirm, setActiveTasksConfirm] = useState<{ visible: boolean; activeTaskCount: number; stopping: boolean }>({
+    visible: false,
+    activeTaskCount: 0,
+    stopping: false,
+  });
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [versionJumpInfo, setVersionJumpInfo] = useState<{ previousVersion: string; currentVersion: string } | null>(null);
+  const promptedUpdateVersionsRef = useRef<Set<string>>(new Set());
+  const autoUpdateCheckedRef = useRef(false);
+  const prevUpdateStatusRef = useRef<string | null>(null);
   const [storageStatus, setStorageStatus] = useState<StorageStatus | null>(
     () => initialBootstrap?.storageStatus ?? null,
   );
@@ -1192,10 +1220,280 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     reloadTasks((revision) => revision + 1);
   };
 
-  const openSettingsPage = (tab: "general" | "editor" | "task" | "storage" | "agent" = "general") => {
+  const openSettingsPage = (tab: "general" | "editor" | "task" | "storage" | "agent" | "about" = "general") => {
     setSettingsTabRequest((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }));
     setNavTab("settings");
   };
+
+  const handleSaveUpdatePrefs = useCallback((next: DesktopUpdatePreferences) => {
+    saveDesktopUpdatePreferences(next);
+    setUpdatePrefs(next);
+  }, []);
+
+  const openExternalSafe = useCallback(async (url: string) => {
+    if (window.geefoxDesktop?.openExternalUrl) {
+      await window.geefoxDesktop.openExternalUrl(url);
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const initRuntime = async () => {
+      try {
+        const rt = (await window.geefoxDesktop?.getUpdateRuntime?.().catch(() => null)) ?? getFallbackUpdateRuntime();
+        if (!active || !rt) return;
+        setUpdateRuntime(rt);
+        const currentPrefs = readDesktopUpdatePreferences();
+        if (currentPrefs.lastRunVersion && compareVersions(rt.version, currentPrefs.lastRunVersion) > 0) {
+          setVersionJumpInfo({ previousVersion: currentPrefs.lastRunVersion, currentVersion: rt.version });
+          void fetch("/api/actuator/desktop/updater/cleanup", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ currentVersion: rt.version }),
+          }).catch(() => {});
+        }
+        if (currentPrefs.lastRunVersion !== rt.version) {
+          const updatedPrefs = { ...currentPrefs, lastRunVersion: rt.version };
+          saveDesktopUpdatePreferences(updatedPrefs);
+          setUpdatePrefs(updatedPrefs);
+        }
+      } finally {
+        if (active) setUpdateRuntimeReady(true);
+      }
+    };
+    void initRuntime();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleCheckForUpdates = useCallback(async (source: "auto" | "manual", overrideNetwork?: UpdateNetworkMode) => {
+    const mode = overrideNetwork ?? updatePrefs.networkMode;
+    setUpdateState((prev) => ({
+      status: "checking",
+      source,
+      currentVersion: updateRuntime.version,
+      targetKey: updateRuntime.targetKey,
+      networkMode: mode,
+      latest: prev?.latest ?? null,
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      speedBytesPerSec: 0,
+      retryAttempt: 0,
+      retryTotal: 0,
+      installerPath: prev?.installerPath ?? null,
+      error: null,
+      errorDetail: null,
+      checkedAt: prev?.checkedAt ?? null,
+      activeTaskCount: prev?.activeTaskCount ?? 0,
+    }));
+    try {
+      const resp = await fetch("/api/actuator/desktop/updater/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          currentVersion: updateRuntime.version,
+          targetKey: updateRuntime.targetKey,
+          networkMode: mode,
+          source,
+        }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = (await resp.json()) as DesktopUpdaterState;
+      setUpdateState(data);
+      const nextPrefs = { ...readDesktopUpdatePreferences(), networkMode: mode, lastCheckAt: data.checkedAt || new Date().toISOString() };
+      saveDesktopUpdatePreferences(nextPrefs);
+      setUpdatePrefs(nextPrefs);
+
+      if (data.status === "error") {
+        if (source === "manual") setUpdateModalOpen(true);
+        return;
+      }
+      if (data.status === "up_to_date") {
+        if (source === "manual") {
+          setOperationNotice({ state: "success", title: "当前已是最新版本", detail: `v${updateRuntime.version}` });
+        }
+        return;
+      }
+      if ((data.status === "available" || data.status === "ready") && data.latest) {
+        if (source === "manual") {
+          setUpdateModalOpen(true);
+        } else if (
+          data.latest.version !== nextPrefs.skippedVersion &&
+          !promptedUpdateVersionsRef.current.has(data.latest.version)
+        ) {
+          promptedUpdateVersionsRef.current.add(data.latest.version);
+          setUpdateModalOpen(true);
+        }
+      }
+    } catch {
+      const errState: DesktopUpdaterState = {
+        status: "error",
+        source,
+        currentVersion: updateRuntime.version,
+        targetKey: updateRuntime.targetKey,
+        networkMode: mode,
+        latest: null,
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        speedBytesPerSec: 0,
+        retryAttempt: 0,
+        retryTotal: 0,
+        installerPath: null,
+        error: "检查更新失败，您的网络环境似乎无法连接到Github",
+        errorDetail: "Unable to reach desktop update endpoint.",
+        checkedAt: new Date().toISOString(),
+        activeTaskCount: 0,
+      };
+      setUpdateState(errState);
+      if (source === "manual") setUpdateModalOpen(true);
+    }
+  }, [updatePrefs.networkMode, updateRuntime.targetKey, updateRuntime.version]);
+
+  const handleCheckForUpdatesRef = useRef(handleCheckForUpdates);
+  handleCheckForUpdatesRef.current = handleCheckForUpdates;
+
+  useEffect(() => {
+    if (!actuatorOnline || !updateRuntimeReady || autoUpdateCheckedRef.current) return;
+    autoUpdateCheckedRef.current = true;
+    if (!shouldAutoCheckUpdates(readDesktopUpdatePreferences())) return;
+    const timer = window.setTimeout(() => {
+      if (!shouldAutoCheckUpdates(readDesktopUpdatePreferences())) return;
+      void handleCheckForUpdatesRef.current("auto");
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [actuatorOnline, updateRuntimeReady]);
+
+  useEffect(() => {
+    const status = updateState?.status ?? null;
+    if (
+      (prevUpdateStatusRef.current === "downloading" || prevUpdateStatusRef.current === "verifying") &&
+      status === "ready"
+    ) {
+      setUpdateToastDismissed(false);
+    }
+    prevUpdateStatusRef.current = status;
+  }, [updateState?.status]);
+
+  useEffect(() => {
+    const status = updateState?.status;
+    if (status !== "checking" && status !== "downloading" && status !== "verifying") return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const resp = await fetch("/api/actuator/desktop/updater/state", { cache: "no-store" });
+        if (!resp.ok || cancelled) return;
+        const data = (await resp.json()) as DesktopUpdaterState;
+        if (!cancelled) setUpdateState(data);
+      } catch {
+        // Poll will retry on next interval.
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [updateState?.status]);
+
+  const handleStartUpdateDownload = useCallback(async () => {
+    setUpdateToastDismissed(false);
+    const resp = await fetch("/api/actuator/desktop/updater/download", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ networkMode: updatePrefs.networkMode }),
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok) {
+      setOperationNotice({ state: "error", title: "启动更新下载失败", detail: data?.detail || undefined });
+      return;
+    }
+    setUpdateState(data as DesktopUpdaterState);
+  }, [updatePrefs.networkMode]);
+
+  const handleCancelUpdateDownload = useCallback(async () => {
+    const resp = await fetch("/api/actuator/desktop/updater/cancel", { method: "POST" });
+    const data = await resp.json().catch(() => null);
+    if (resp.ok && data) setUpdateState(data as DesktopUpdaterState);
+  }, []);
+
+  const performInstallUpdate = useCallback(async (installerPath: string | null) => {
+    if (!installerPath) return;
+    setInstallingUpdate(true);
+    try {
+      const bridge = window.geefoxDesktop;
+      if (!bridge?.installUpdate) {
+        setOperationNotice({ state: "warning", title: "当前运行在浏览器开发模式", detail: `安装包已就绪：${installerPath}` });
+        setInstallingUpdate(false);
+        return;
+      }
+      const res = await bridge.installUpdate({ installerPath, installKind: updateRuntime.installKind });
+      if (res?.error) {
+        setOperationNotice({ state: "error", title: "启动更新安装失败", detail: res.error });
+        setInstallingUpdate(false);
+        return;
+      }
+      if (res?.revealed) {
+        setUpdateModalOpen(false);
+        setOperationNotice({
+          state: "success",
+          title: "已打开安装包所在目录",
+          detail: "请使用包管理器（例如 sudo apt install）完成覆盖安装。",
+        });
+        setInstallingUpdate(false);
+      }
+    } catch (err) {
+      setOperationNotice({
+        state: "error",
+        title: "启动更新安装失败",
+        detail: err instanceof Error ? err.message : String(err),
+      });
+      setInstallingUpdate(false);
+    }
+  }, [updateRuntime.installKind]);
+
+  const handleRequestInstallUpdate = useCallback(async () => {
+    let latestState = updateState;
+    try {
+      const resp = await fetch("/api/actuator/desktop/updater/state", { cache: "no-store" });
+      if (resp.ok) {
+        latestState = (await resp.json()) as DesktopUpdaterState;
+        setUpdateState(latestState);
+      }
+    } catch {
+      // Fallback to last known state if endpoint temporarily unavailable.
+    }
+    const installerPath = latestState?.installerPath ?? null;
+    if (!installerPath) return;
+    const fallbackActiveCount =
+      taskResult.stats.running + (taskResult.stats.queued ?? 0) + (taskResult.stats.paused ?? 0);
+    const liveActiveCount = latestState?.activeTaskCount ?? fallbackActiveCount;
+    if (liveActiveCount > 0) {
+      setActiveTasksConfirm({ visible: true, activeTaskCount: liveActiveCount, stopping: false });
+      return;
+    }
+    await performInstallUpdate(installerPath);
+  }, [performInstallUpdate, taskResult.stats.paused, taskResult.stats.queued, taskResult.stats.running, updateState]);
+
+  const handleConfirmStopTasksAndUpdate = useCallback(async () => {
+    setActiveTasksConfirm((prev) => ({ ...prev, stopping: true }));
+    try {
+      await fetch("/api/actuator/desktop/tasks/stop-all", { method: "POST" });
+      reloadTasks((rev) => rev + 1);
+      setActiveTasksConfirm({ visible: false, activeTaskCount: 0, stopping: false });
+      await performInstallUpdate(updateState?.installerPath ?? null);
+    } catch (err) {
+      setActiveTasksConfirm((prev) => ({ ...prev, stopping: false }));
+      setOperationNotice({
+        state: "error",
+        title: "停止任务失败",
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }, [performInstallUpdate, reloadTasks, updateState?.installerPath]);
 
   const handleSetDefaultRuntime = async (runtimeId: string) => {
     const resp = await fetch(`/api/actuator/desktop/runtimes/${encodeURIComponent(runtimeId)}/default`, {
@@ -1400,6 +1698,34 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             <div />
 
             <div className="header-actions">
+              {(updateState?.status === "available" ||
+                updateState?.status === "downloading" ||
+                updateState?.status === "verifying" ||
+                updateState?.status === "ready") && updateState.latest && (
+                <StudioButton
+                  className="studio-button desktop-update-pill"
+                  data-status={updateState.status}
+                  aria-label="软件更新状态"
+                  onClick={() => setUpdateModalOpen(true)}
+                >
+                  {updateState.status === "downloading" || updateState.status === "verifying" ? (
+                    <>
+                      <Download size={14} aria-hidden="true" />
+                      <span className="tabular-nums">更新 {updateState.percent}%</span>
+                    </>
+                  ) : updateState.status === "ready" ? (
+                    <>
+                      <Download size={14} aria-hidden="true" />
+                      <span>更新就绪 · v{updateState.latest.version}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles size={14} aria-hidden="true" />
+                      <span>新版本 v{updateState.latest.version}</span>
+                    </>
+                  )}
+                </StudioButton>
+              )}
               <a className="studio-button desktop-github-link"
                 href="https://github.com/gee-fox/geefox" target="_blank" rel="noopener noreferrer"
                 aria-label="在浏览器中打开 GeeFox 的 GitHub 仓库" data-tooltip="打开 GitHub 仓库">
@@ -1574,6 +1900,13 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                   storageStatus={storageStatus}
                   outputTargets={outputTargets}
                   initialTab={settingsTabRequest}
+                  updatePrefs={updatePrefs}
+                  updateState={updateState}
+                  updateRuntime={updateRuntime}
+                  onSaveUpdatePrefs={handleSaveUpdatePrefs}
+                  onCheckUpdateManual={() => void handleCheckForUpdates("manual")}
+                  onOpenUpdateModal={() => setUpdateModalOpen(true)}
+                  onOpenExternalUrl={(url) => void openExternalSafe(url)}
                   onSaveGeneral={handleSaveGeneral} onSaveTaskSettings={handleSaveTaskSettings} onPreviewTheme={setThemePreview}
                   onStorageUpdated={(nextStatus) => {
                     setStorageStatus(nextStatus);
@@ -1815,6 +2148,61 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         workflowContext={navTab === "studio-edit" || navTab === "studio-readonly" ? currentWorkflow : null}
         actuatorOnline={actuatorOnline}
       />
+      {updateState && (
+        <UpdateModal
+          visible={updateModalOpen}
+          state={updateState}
+          runtime={updateRuntime}
+          installing={installingUpdate}
+          onClose={() => setUpdateModalOpen(false)}
+          onCheck={(overrideNetwork) => void handleCheckForUpdates("manual", overrideNetwork)}
+          onDownload={() => void handleStartUpdateDownload()}
+          onCancelDownload={() => void handleCancelUpdateDownload()}
+          onInstall={() => void handleRequestInstallUpdate()}
+          onSkipVersion={(ver) => {
+            handleSaveUpdatePrefs({ ...updatePrefs, skippedVersion: ver });
+            setUpdateModalOpen(false);
+          }}
+          onSwitchNetworkAndRetry={() => {
+            const nextMode: UpdateNetworkMode = updatePrefs.networkMode === "system" ? "direct" : "system";
+            handleSaveUpdatePrefs({ ...updatePrefs, networkMode: nextMode });
+            void handleCheckForUpdates("manual", nextMode);
+          }}
+          onOpenExternal={(url) => void openExternalSafe(url)}
+          onRevealInstaller={(filePath) => {
+            void window.geefoxDesktop?.revealFile?.(filePath);
+          }}
+        />
+      )}
+      <UpdateActiveTasksModal
+        visible={activeTasksConfirm.visible}
+        activeTaskCount={activeTasksConfirm.activeTaskCount}
+        stoppingTasks={activeTasksConfirm.stopping}
+        onCancel={() => setActiveTasksConfirm({ visible: false, activeTaskCount: 0, stopping: false })}
+        onConfirmStopAndUpdate={() => void handleConfirmStopTasksAndUpdate()}
+      />
+      {updateState?.status === "ready" &&
+        updateState.latest &&
+        !updateModalOpen &&
+        !updateToastDismissed && (
+          <UpdateReadyToast
+            version={updateState.latest.version}
+            onLater={() => setUpdateToastDismissed(true)}
+            onInstallNow={() => void handleRequestInstallUpdate()}
+          />
+        )}
+      {versionJumpInfo && (
+        <VersionJumpModal
+          visible
+          previousVersion={versionJumpInfo.previousVersion}
+          currentVersion={versionJumpInfo.currentVersion}
+          onClose={() => setVersionJumpInfo(null)}
+          onOpenReleases={() => {
+            void openExternalSafe("https://github.com/gee-fox/geefox/releases");
+            setVersionJumpInfo(null);
+          }}
+        />
+      )}
       <StudioTooltipLayer />
     </>
   );

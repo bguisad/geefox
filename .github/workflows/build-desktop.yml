@@ -122,6 +122,11 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: List downloaded installers
         run: ls -lh release-assets
 
@@ -149,6 +154,12 @@ jobs:
           For commercial licensing inquiries, contact `feedback@geefox.org` or visit https://geefox.org.
           EOF
           fi
+
+          node geefox-desktop/scripts/generate-update-manifest.mjs \
+            --dir release-assets \
+            --tag "$TAG" \
+            --repo "${{ github.repository }}" \
+            --notes-file "$NOTES_FILE"
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             for old_asset in $(gh release view "$TAG" --repo "${{ github.repository }}" --json assets -q '.assets[].name'); do
