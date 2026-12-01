@@ -1,12 +1,12 @@
 <div align="center">
   <img src="./geefox-desktop/build/icon.png" width="96" height="96" alt="GeeFox Logo" />
-  <h1>GeeFox Desktop</h1>
-  <p><strong>Visual Crawler — AI-Powered Visual Browser Scraping &amp; Automation Workbench</strong></p>
+  <h1>GeeFox</h1>
+  <p><strong>Visual Crawler Workbench for the Agent Era</strong></p>
   <p>
     <a href="./README.md">简体中文</a> |
     <a href="./README.en.md"><strong>English</strong></a> |
     <a href="https://github.com/gee-fox/geefox/releases/tag/v0.0.1">Download v0.0.1</a> |
-    <a href="./LICENSE">License (Dual)</a> |
+    <a href="./LICENSE">License</a> |
     <a href="https://geefox.org">Website</a>
   </p>
   <p>
@@ -17,7 +17,7 @@
   </p>
 </div>
 
-GeeFox Desktop is an out-of-the-box cross-platform **Visual Crawler** that unifies a **visual workflow canvas**, an **AI scraping copilot (GeeFox Agent)**, a **real &amp; anti-detection browser runtime**, a **cron &amp; interval task scheduler**, a **centralized data hub**, and a **proxy network pool** in one native application. Automate complex multi-page extraction, monitor dynamic sites, and deliver clean data pipelines without writing boilerplate crawler scripts.
+GeeFox Desktop is an out-of-the-box cross-platform desktop application that unifies a **visual workflow canvas**, an **AI scraping copilot (GeeFox Agent)**, a **real &amp; anti-detection browser runtime**, a **cron &amp; interval task scheduler**, a **centralized data hub**, and a **proxy network pool** in one native application. Automate complex multi-page extraction, monitor dynamic sites, and deliver clean data pipelines without writing boilerplate crawler scripts.
 
 <p align="center">
   <img src="./docs/images/01-studio-agent-light.png" alt="GeeFox Desktop Visual Canvas and AI Agent Copilot" width="100%" />
@@ -50,13 +50,13 @@ GeeFox Desktop is an out-of-the-box cross-platform **Visual Crawler** that unifi
 ## Key Highlights
 
 - **Prompt-to-Workflow AI Copilot**: Built-in GeeFox Agent inspects live pages, assembles nodes, inserts proxy nodes automatically when blocks are detected, executes real browser dry runs, reviews output quality, and proposes ready-to-confirm schedule presets.
-- **Visual Free-Layout Canvas &amp; Structured Extraction**: Design multi-step navigation, pagination loops (`control.loop`), multi-strategy resilient selectors (CSS / XPath fallback), and structured list extraction with live node-execution highlighting.
+- **Visual Free-Layout Canvas &amp; Structured Extraction**: Design multi-step navigation, pagination loops, multi-strategy resilient selectors (CSS / XPath fallback), and structured list extraction with live node-execution highlighting.
 - **Full Task Replay &amp; Time-Travel Debugger**: Every manual or scheduled run archives its exact workflow snapshot, per-node duration, input/output JSON payloads, and optional step screenshots in both Light and Dark themes.
 - **Zero-Setup Multi-Browser Execution**: Official installers bundle the isolated desktop runtime out of the box, supporting system Chrome, Microsoft Edge, Chromium, and anti-detection **CloakBrowser** with randomized fingerprints or CDP attachment to existing authenticated sessions.
 - **Managed Proxy Network &amp; Bulk Operations**: Organize HTTP, HTTPS, and SOCKS5 profiles by group, verify live egress IP, geo location, and round-trip latency, and run cross-page bulk testing, enabling, disabling, or deletion.
 - **Resilient Scheduler with Misfire Recovery**: Automate workflows by one-shot timestamp, fixed interval, time window, or Cron expression; keep schedules running cleanly in the system tray and recover missed runs gracefully on relaunch.
 - **Unified Data Center &amp; Sink Delivery Receipts**: Inspect collected records in summary table or interactive JSON tree view, export CSV / JSON / JSONL, purge linked SQLite / Redis dedup cache keys alongside records, and replay failed Webhook / HTTP API / Kafka / PostgreSQL / MySQL deliveries.
-- **Portable Compound Nodes (`.gfn`)**: Package reusable multi-node subgraphs (e.g., login sequences or paginators) into standalone `.gfn` packages that can be exported, shared, and dropped into any workflow.
+- **Portable Compound Nodes**: Package reusable multi-node subgraphs (e.g., login sequences or paginators) into standalone `.gfn` packages that can be exported, shared, and dropped into any workflow.
 
 ---
 
@@ -148,7 +148,7 @@ Download the native installer for your operating system and CPU architecture fro
 | Linux | ARM64 (`arm64`) | `GeeFox-Desktop-0.0.1-Linux-arm64.AppImage` | Run `chmod +x GeeFox-Desktop-0.0.1-Linux-arm64.AppImage` then launch |
 
 > **First-Launch Notes**
-> - **macOS**: Because the `.dmg` is not yet Apple-notarized, if Gatekeeper displays an unidentified developer warning after copying into `/Applications`, run once in Terminal: `xattr -cr "/Applications/GeeFox Desktop.app"`, then open normally.
+> - **macOS**: Because the `.dmg` is not yet Apple-notarized, if Gatekeeper displays an unidentified developer warning after copying into `/Applications`, run once in Terminal: `xattr -cr "/Applications/GeeFox Desktop.app"`, or manually trust it in System Settings, then open normally.
 > - **Windows**: If SmartScreen prompts on first launch, choose **More info** -> **Run anyway**.
 
 ---
@@ -163,6 +163,8 @@ On first launch, open **Runtime Environments** in the left navigation dock to co
 2. Select **Set as Default** on CloakBrowser for anti-bot-protected websites, or Chrome/Edge for standard scraping flows.
 3. Optionally adjust the executable path, persistent user-data directory (to retain login sessions), and the headless toggle. You can inspect live page interactions inside the embedded **Browser Preview** tab even during headless runs.
 4. Click **Re-probe** and confirm the top header badge turns green (**System Status: Normal**).
+
+We recommend **CloakBrowser**, an open-source anti-fingerprinting browser patched at the source level so your crawler requests appear as authentic as real user traffic.
 
 ### 2. Set Up Proxy Pool (Optional)
 
@@ -184,7 +186,7 @@ From **Workflows**, click any rule card to open Studio or click **New Workflow**
 - **Manual Canvas Authoring**:
   - Combine navigation, click, input, scroll, dropdown, wait, conditional branch, and `control.loop` container nodes freely on the canvas.
   - Use **Structured Extract** with primary + fallback CSS/XPath locators to build resilient scrapers.
-  - Insert **Human Checkpoint** nodes wherever manual CAPTCHA or QR login intervention is required; running tasks pause cleanly until you complete the prompt and click resume.
+  - Insert **Human Checkpoint** nodes wherever one-time QR login or CAPTCHA verification requiring human intervention is encountered; running tasks pause cleanly until you complete the prompt and click resume.
 
 ### 4. Live Dry Run &amp; Step-by-Step Trace Debugging
 
