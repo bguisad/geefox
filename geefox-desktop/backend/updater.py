@@ -165,7 +165,7 @@ class DesktopUpdaterService:
         self._state: dict[str, Any] = {
             "status": "idle",
             "source": None,
-            "currentVersion": "0.0.3",
+            "currentVersion": "0.0.4",
             "targetKey": "",
             "networkMode": "system",
             "latest": None,
