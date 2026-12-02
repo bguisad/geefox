@@ -1,3 +1,5 @@
+import { t } from "@/i18n";
+
 export type ProxyProtocol = "http" | "https" | "socks5" | "socks5h" | "socks4";
 export type ProxyDispatchMode = "inherit" | "default" | "profile" | "direct";
 
@@ -64,15 +66,15 @@ function normalizeProtocol(raw: string): ProxyProtocol {
   if (clean === "http" || clean === "https" || clean === "socks5" || clean === "socks5h" || clean === "socks4") {
     return clean;
   }
-  throw new Error(`不支持的代理协议：${raw}`);
+  throw new Error(t("不支持的代理协议：{protocol}").replace("{protocol}", () => raw));
 }
 
 function validHostPort(host: string, port: number) {
   if (!host || /\s/.test(host)) {
-    throw new Error("代理主机地址无效。");
+    throw new Error(t("代理主机地址无效。"));
   }
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error("代理端口必须在 1–65535 之间。");
+    throw new Error(t("代理端口必须在 1–65535 之间。"));
   }
 }
 
@@ -82,7 +84,7 @@ export function parseSingleProxyLine(
 ): ParsedProxyDraft {
   let text = raw.trim();
   if (!text) {
-    throw new Error("请输入代理地址或连接串。");
+    throw new Error(t("请输入代理地址或连接串。"));
   }
   let name: string | undefined;
   const pipeIdx = text.indexOf("|");
@@ -102,7 +104,7 @@ export function parseSingleProxyLine(
     try {
       parsedUrl = new URL(`http://${text.slice(schemeEnd + 3)}`);
     } catch {
-      throw new Error("无法解析代理 URL 格式。");
+      throw new Error(t("无法解析代理 URL 格式。"));
     }
     const host = parsedUrl.hostname.replace(/^\[|\]$/g, "");
     const port = Number(parsedUrl.port || 0);
@@ -122,7 +124,7 @@ export function parseSingleProxyLine(
     try {
       parsedUrl = new URL(`http://${text}`);
     } catch {
-      throw new Error("无法解析 user:pass@host:port 格式。");
+      throw new Error(t("无法解析 user:pass@host:port 格式。"));
     }
     const host = parsedUrl.hostname.replace(/^\[|\]$/g, "");
     const port = Number(parsedUrl.port || 0);
@@ -167,7 +169,7 @@ export function parseSingleProxyLine(
     validHostPort(host, port);
     return { name, protocol: defaultProtocol, host, port, username, password };
   }
-  throw new Error("无法识别的代理格式，支持 protocol://user:pass@host:port 或 host:port:user:pass。");
+  throw new Error(t("无法识别的代理格式，支持 protocol://user:pass@host:port 或 host:port:user:pass。"));
 }
 
 export function formatProxyGeo(test?: ProxyTestResult | null): string {

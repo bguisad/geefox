@@ -1,3 +1,5 @@
+import { getLocale, t } from "@/i18n";
+import { localizeNodeSpec } from "@/i18n/nodeSpecsI18n";
 import { NODE_SPEC_MAP, type GFlowWorkflow } from "@/protocol/types";
 
 const STORAGE_KEY = "geefox.workflow-drafts.v1";
@@ -12,8 +14,8 @@ interface Drafts {
   entries: WorkflowDraft[];
 }
 
-export function createWorkflow(name = "新建爬虫编排规则", withStart = false): GFlowWorkflow {
-  const start = NODE_SPEC_MAP["flow.start"];
+export function createWorkflow(name = t("新建爬虫编排规则"), withStart = false): GFlowWorkflow {
+  const start = localizeNodeSpec(NODE_SPEC_MAP["flow.start"], getLocale());
   return {
     version: "1.0",
     id: `wf_${crypto.randomUUID()}`,
@@ -40,7 +42,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 export function parseWorkflow(value: unknown): GFlowWorkflow {
   if (!isObject(value) || typeof value.id !== "string" || !value.id || typeof value.name !== "string"
     || value.version !== "1.0" || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) {
-    throw new Error("请选择 GeeFox 1.0 工作流 JSON。");
+    throw new Error(t("请选择 GeeFox 1.0 工作流 JSON。"));
   }
   const parents = new Map<string, string | null>();
   for (const node of value.nodes) {
@@ -48,27 +50,27 @@ export function parseWorkflow(value: unknown): GFlowWorkflow {
       || [node.type, node.slug, node.label].some((field) => typeof field !== "string")
       || !isObject(node.position) || !Number.isFinite(node.position.x) || !Number.isFinite(node.position.y)
       || !isObject(node.config) || (node.parentId != null && typeof node.parentId !== "string")) {
-      throw new Error("工作流中存在无效或重复的节点。");
+      throw new Error(t("工作流中存在无效或重复的节点。"));
     }
     parents.set(node.id, typeof node.parentId === "string" ? node.parentId : null);
   }
   for (const id of parents.keys()) {
     const visited = new Set([id]);
     for (let parent = parents.get(id); parent; parent = parents.get(parent)) {
-      if (!parents.has(parent) || visited.has(parent)) throw new Error("工作流的容器层级无效。");
+      if (!parents.has(parent) || visited.has(parent)) throw new Error(t("工作流的容器层级无效。"));
       visited.add(parent);
     }
   }
   if (!value.edges.every((edge) => isObject(edge) && typeof edge.id === "string"
     && typeof edge.source === "string" && parents.has(edge.source)
     && typeof edge.target === "string" && parents.has(edge.target))) {
-    throw new Error("工作流中存在无效的连线。");
+    throw new Error(t("工作流中存在无效的连线。"));
   }
   for (const key of ["inputs", "stateSchema"]) {
     const fields = value[key];
     if (fields !== undefined && (!Array.isArray(fields) || !fields.every((field) => isObject(field)
       && typeof field.name === "string" && typeof field.type === "string"))) {
-      throw new Error("工作流中的输入或全局变量定义无效。");
+      throw new Error(t("工作流中的输入或全局变量定义无效。"));
     }
   }
   return { inputs: [], stateSchema: [], ...value } as unknown as GFlowWorkflow;

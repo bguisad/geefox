@@ -21,6 +21,7 @@ import { analyzeWorkflowDiagnostics } from "@/engine/diagnostics";
 import { refreshNodeCatalog, useNodeCatalog } from "@/engine/nodePackages";
 import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { readPreference, savePreference } from "@/engine/appearance";
+import { useI18n } from "@/i18n";
 
 async function serviceOnline(service: "actuator" | "agent", signal: AbortSignal) {
   try {
@@ -32,15 +33,17 @@ async function serviceOnline(service: "actuator" | "agent", signal: AbortSignal)
 }
 
 function ServiceStatus({ name, online }: { name: string; online: boolean }) {
+  const { t } = useI18n();
   return (
     <span className="service-status" data-online={online}>
       <span className="service-light" aria-hidden="true" />
-      <span>{name} {online ? "在线" : "离线"}</span>
+      <span>{name} {online ? t("在线") : t("离线")}</span>
     </span>
   );
 }
 
 export function App() {
+  const { t, locale } = useI18n();
   const workflow = useWorkflowStore((s) => s.workflow);
   const inspectorOpen = useWorkflowStore((s) => s.inspectorOpen);
   const selectedId = useWorkflowStore((s) => s.selectedNodeId);
@@ -70,9 +73,9 @@ export function App() {
   const runFeedback = lastRunFeedback?.workflowId === workflow.id ? lastRunFeedback : null;
   const [saveFeedback, setSaveFeedback] = useState<Omit<RunFeedback, "workflowId"> | null>(null);
   const showSaveFeedback = useCallback((saved: boolean) => {
-    setSaveFeedback(saved ? { state: "success", title: "流程保存成功" }
-      : { state: "error", title: "流程保存失败", detail: "请重试或导出 JSON。" });
-  }, []);
+    setSaveFeedback(saved ? { state: "success", title: t("流程保存成功") }
+      : { state: "error", title: t("流程保存失败"), detail: t("请重试或导出 JSON。") });
+  }, [t]);
   useEffect(() => {
     if (saveFeedback?.state !== "success") return;
     const timer = window.setTimeout(() => setSaveFeedback(null), 2600);
@@ -123,7 +126,7 @@ export function App() {
     savePreference("agent-open", String(!showAgent));
   };
   const showPalette = centerView === "flow" && libraryOpen && !focused;
-  const issues = useMemo(() => analyzeWorkflowDiagnostics(workflow), [workflow, catalog]);
+  const issues = useMemo(() => analyzeWorkflowDiagnostics(workflow), [workflow, catalog, locale]);
   const busy = isRunning || agentEditing;
   const [themePreference, setThemePreference] = useState<"system" | "light" | "dark">(() => {
     const saved = readPreference("theme");
@@ -190,31 +193,31 @@ export function App() {
         <div className="workbench-identity">
           <div className="workbench-brand"><span className="brand-mark"><img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" /></span><h1>GeeFox</h1></div>
           <label className="workflow-name">
-            <span className="sr-only">工作流名称</span>
+            <span className="sr-only">{t("工作流名称")}</span>
             <Input value={workflow.name} disabled={busy} spellCheck={false}
               onChange={(name) => useWorkflowStore.getState().updateWorkflowMeta({ name })} />
           </label>
           <span className="workflow-save-anchor" ref={setSaveAnchor} />
         </div>
-        <nav className="canvas-view-tabs" aria-label="工作区视图">
-          <StudioButton className="canvas-view-tab" aria-label="流程画布" aria-pressed={centerView === "flow"}
-            onClick={() => setCenterView("flow")}><Waypoints size={15} /><span>流程画布</span></StudioButton>
-          <StudioButton className="canvas-view-tab" aria-label="浏览器预览" aria-pressed={centerView === "browser"}
-            onClick={() => setCenterView("browser")}><Monitor size={15} /><span>浏览器预览</span></StudioButton>
+        <nav className="canvas-view-tabs" aria-label={t("工作区视图")}>
+          <StudioButton className="canvas-view-tab" aria-label={t("流程画布")} aria-pressed={centerView === "flow"}
+            onClick={() => setCenterView("flow")}><Waypoints size={15} /><span>{t("流程画布")}</span></StudioButton>
+          <StudioButton className="canvas-view-tab" aria-label={t("浏览器预览")} aria-pressed={centerView === "browser"}
+            onClick={() => setCenterView("browser")}><Monitor size={15} /><span>{t("浏览器预览")}</span></StudioButton>
         </nav>
         <div className="header-actions">
-          <StudioButton className="studio-button new-workflow-button" aria-label="新建流程" title="新建流程" disabled={busy}
+          <StudioButton className="studio-button new-workflow-button" aria-label={t("新建流程")} title={t("新建流程")} disabled={busy}
             onClick={() => {
               useWorkflowStore.getState().clearCanvas();
               setCenterView("flow");
               setLibraryOpen(false);
               setQuickDrop(null);
               setInsertEdgeId(null);
-            }}><FilePlus2 size={16} /><span>新建流程</span></StudioButton>
+            }}><FilePlus2 size={16} /><span>{t("新建流程")}</span></StudioButton>
           <WorkflowFiles busy={busy} activeAgentWorkflowIds={activeAgentWorkflowIds} switchingBlocked={switchingBlocked} saveAnchor={saveAnchor} operationsRef={workflowFiles} onSaveFeedback={showSaveFeedback} />
           <WorkflowRunControls onFeedback={setRunFeedback} />
-          <StudioButton className="studio-icon-button theme-switch" aria-label={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"}
-            title={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"} onClick={() => {
+          <StudioButton className="studio-icon-button theme-switch" aria-label={theme === "dark" ? t("切换到亮色模式") : t("切换到深色模式")}
+            title={theme === "dark" ? t("切换到亮色模式") : t("切换到深色模式")} onClick={() => {
               const next = theme === "dark" ? "light" : "dark";
               setThemePreference(next);
               savePreference("theme", next);
@@ -234,19 +237,19 @@ export function App() {
         </div>
         {centerView === "browser" && <div className="canvas-view browser-workspace"><BrowserPreview /></div>}
 
-        {centerView === "flow" && <div className="canvas-tool-rail floating-panel" data-canvas-obstacle aria-label="画布工具">
-          <StudioButton ref={libraryButton} className="studio-icon-button" aria-label="节点库" title="节点库（/）"
+        {centerView === "flow" && <div className="canvas-tool-rail floating-panel" data-canvas-obstacle aria-label={t("画布工具")}>
+          <StudioButton ref={libraryButton} className="studio-icon-button" aria-label={t("节点库")} title={t("节点库（/）")}
             aria-controls="workflow-library" aria-expanded={showPalette} disabled={busy}
             onClick={() => showPalette ? hideLibrary() : showLibrary()}><Plus size={20} /></StudioButton>
-          <StudioButton className="studio-icon-button" aria-label="撤销" title="撤销" disabled={busy || !canUndo}
+          <StudioButton className="studio-icon-button" aria-label={t("撤销")} title={t("撤销")} disabled={busy || !canUndo}
             onClick={() => useWorkflowStore.getState().undo()}><Undo2 size={16} /></StudioButton>
-          <StudioButton className="studio-icon-button" aria-label="重做" title="重做" disabled={busy || !canRedo}
+          <StudioButton className="studio-icon-button" aria-label={t("重做")} title={t("重做")} disabled={busy || !canRedo}
             onClick={() => useWorkflowStore.getState().redo()}><Redo2 size={16} /></StudioButton>
           <span className="rail-divider" aria-hidden="true" />
-          <StudioButton className="studio-icon-button" aria-label="自动排版" title="自动排版" disabled={busy || !workflow.nodes.length}
+          <StudioButton className="studio-icon-button" aria-label={t("自动排版")} title={t("自动排版")} disabled={busy || !workflow.nodes.length}
             onClick={() => useWorkflowStore.getState().autoLayout()}><LayoutDashboard size={16} /></StudioButton>
-          <StudioButton className="studio-icon-button follow-control" aria-label="自动跟随" aria-pressed={autoFollow}
-            title={autoFollow ? "暂停自动跟随" : "开启自动跟随"} onClick={() => setAutoFollow(!autoFollow)}><ScanLine size={16} /></StudioButton>
+          <StudioButton className="studio-icon-button follow-control" aria-label={t("自动跟随")} aria-pressed={autoFollow}
+            title={autoFollow ? t("暂停自动跟随") : t("开启自动跟随")} onClick={() => setAutoFollow(!autoFollow)}><ScanLine size={16} /></StudioButton>
         </div>}
 
         <section id="workflow-library" className="floating-panel library-panel" data-quick={Boolean(quickDrop)}
@@ -254,15 +257,15 @@ export function App() {
             left: `clamp(8px, ${quickDrop.menu.x}px, calc(100% - min(285px, 100% - 16px) - 8px))`,
             top: `clamp(8px, ${quickDrop.menu.y}px, calc(100% - min(380px, 100% - 16px) - 8px))`,
           } : undefined} data-canvas-obstacle hidden={!showPalette}
-          inert={busy} aria-label="节点库" onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented) hideLibrary(); }}>
+          inert={busy} aria-label={t("节点库")} onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented) hideLibrary(); }}>
           <NodePaletteSidebar onInsert={hideLibrary} onSearch={showLibrary} onClose={hideLibrary}
             edgeId={insertEdgeId} quickDrop={quickDrop} />
         </section>
 
         <aside id="workflow-agent" className="floating-panel agent-panel" data-canvas-obstacle hidden={!showAgent} aria-labelledby="agent-panel-title">
-          <div className="agent-resize" role="separator" tabIndex={0} aria-label="调整 GeeFox Agent 面板宽度"
+          <div className="agent-resize" role="separator" tabIndex={0} aria-label={t("调整 GeeFox Agent 面板宽度")}
             aria-orientation="vertical" aria-valuemin={minAgentWidth} aria-valuemax={maxAgentWidth} aria-valuenow={shownAgentWidth}
-            data-tooltip="拖动调整 GeeFox Agent 宽度"
+            data-tooltip={t("拖动调整 GeeFox Agent 宽度")}
             onPointerDown={(event) => {
               if (event.button !== 0) return;
               event.currentTarget.setPointerCapture(event.pointerId);
@@ -280,16 +283,16 @@ export function App() {
             }} />
           <AgentCopilotPanel onCollapse={toggleAgent} onFailure={setAgentFailed}
             onWorkflowOperation={(operation) => workflowFiles.current?.runOperation(operation)
-              ?? { ok: false, error: "流程管理器尚未加载。" }} />
+              ?? { ok: false, error: t("流程管理器尚未加载。") }} />
         </aside>
         {(!showAgent && !focused) && <StudioButton className="floating-panel panel-launcher agent-launcher"
           data-canvas-obstacle aria-controls="workflow-agent" aria-expanded={false} onClick={toggleAgent}>
-          <Sparkles size={17} aria-hidden="true" /> GeeFox Agent {agentEditing ? <span className="agent-working" aria-label="运行中" />
-            : agentFailed && <span className="agent-working" data-failed aria-label="上次运行失败" />}
+          <Sparkles size={17} aria-hidden="true" /> GeeFox Agent {agentEditing ? <span className="agent-working" aria-label={t("运行中")} />
+            : agentFailed && <span className="agent-working" data-failed aria-label={t("上次运行失败")} />}
         </StudioButton>}
 
         {selectedNode && inspectorOpen && <aside className="floating-panel inspector-panel" data-canvas-obstacle
-          hidden={!showInspector} aria-label="节点检查器" onFocusCapture={(event) => {
+          hidden={!showInspector} aria-label={t("节点检查器")} onFocusCapture={(event) => {
             const state = useWorkflowStore.getState();
             if (state.autoFollow && busy && event.target.matches("input, textarea, select, [contenteditable=true]")) {
               state.setAutoFollow(false);
@@ -311,16 +314,16 @@ export function App() {
             setDiagnosticsOpen(false);
             event.currentTarget.querySelector("button")?.focus();
           }}>
-            <StudioButton className="workspace-info-trigger" title="流程诊断" aria-label="流程诊断"
+            <StudioButton className="workspace-info-trigger" title={t("流程诊断")} aria-label={t("流程诊断")}
               aria-expanded={diagnosticsOpen} aria-controls="workflow-diagnostics"
               onClick={() => setDiagnosticsOpen(!diagnosticsOpen)}>
               <AudioLines size={15} />{issues.length > 0 && <span className="text-amber-300">{issues.length}</span>}
             </StudioButton>
-            <section id="workflow-diagnostics" className="floating-panel diagnostic-popover" aria-label="流程诊断"
+            <section id="workflow-diagnostics" className="floating-panel diagnostic-popover" aria-label={t("流程诊断")}
               data-open={diagnosticsOpen} inert={!diagnosticsOpen}>
               <div className="flex flex-wrap gap-3"><ServiceStatus name="Actuator" online={actuatorOnline} /><ServiceStatus name="GeeFox Agent" online={agentOnline} /></div>
               <ul>
-                {!issues.length && <li>未发现静态问题</li>}
+                {!issues.length && <li>{t("未发现静态问题")}</li>}
                 {issues.map((issue, index) => (
                   <li key={index} className={issue.severity === "error" ? "text-rose-300" : "text-amber-300"}>
                     <StudioButton type="button" disabled={!issue.nodeId} onClick={() => {
@@ -333,12 +336,12 @@ export function App() {
               </ul>
             </section>
           </div>
-          <StudioButton className="studio-icon-button" aria-pressed={focused} aria-label={focused ? "恢复工作区面板" : "专注画布"}
-            title={focused ? "恢复工作区面板" : "专注画布"} onClick={() => setFocused(!focused)}>{focused ? <PanelRight size={16} /> : <Focus size={16} />}</StudioButton>
+          <StudioButton className="studio-icon-button" aria-pressed={focused} aria-label={focused ? t("恢复工作区面板") : t("专注画布")}
+            title={focused ? t("恢复工作区面板") : t("专注画布")} onClick={() => setFocused(!focused)}>{focused ? <PanelRight size={16} /> : <Focus size={16} />}</StudioButton>
         </div>
         {(runFeedback || saveFeedback) && <div className="workspace-notices">
-          {runFeedback && <WorkspaceNotice feedback={runFeedback} dismissLabel="关闭运行提示" onDismiss={() => setRunFeedback(null)} />}
-          {saveFeedback && <WorkspaceNotice feedback={saveFeedback} dismissLabel="关闭保存提示" onDismiss={() => setSaveFeedback(null)} />}
+          {runFeedback && <WorkspaceNotice feedback={runFeedback} dismissLabel={t("关闭运行提示")} onDismiss={() => setRunFeedback(null)} />}
+          {saveFeedback && <WorkspaceNotice feedback={saveFeedback} dismissLabel={t("关闭保存提示")} onDismiss={() => setSaveFeedback(null)} />}
         </div>}
       </main>
       <NodeManagerModal workflowContext={workflow} actuatorOnline={actuatorOnline} />
@@ -349,14 +352,15 @@ export function App() {
 }
 
 function WorkspaceNotice({ feedback, dismissLabel, onDismiss }: { feedback: Omit<RunFeedback, "workflowId">; dismissLabel: string; onDismiss: () => void }) {
+  const { t, translateRuntimeMessage } = useI18n();
   const Icon = { running: LoaderCircle, success: Check, stopped: Square, error: CircleAlert }[feedback.state];
-  const metadata = [feedback.rows == null ? null : `${feedback.rows} 条数据`,
+  const metadata = [feedback.rows == null ? null : t("{count} 条数据", { count: feedback.rows }),
     feedback.durationMs == null ? null : `${feedback.durationMs} ms`].filter(Boolean).join(" · ");
   return <div className="floating-panel run-feedback" data-state={feedback.state}>
     <span className="run-feedback-icon"><Icon size={15} aria-hidden="true" /></span>
     <div className="run-feedback-copy" role={feedback.state === "error" ? "alert" : "status"}>
-      <strong>{feedback.title}</strong>
-      {(feedback.detail || metadata) && <span>{feedback.detail || metadata}</span>}
+      <strong>{translateRuntimeMessage(feedback.title)}</strong>
+      {(feedback.detail || metadata) && <span>{feedback.detail ? translateRuntimeMessage(feedback.detail) : metadata}</span>}
     </div>
     <StudioButton className="studio-icon-button" aria-label={dismissLabel} onClick={onDismiss}><X size={14} /></StudioButton>
   </div>;

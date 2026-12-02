@@ -1,6 +1,8 @@
+import "./i18n/en-US";
 import { createRoot } from "react-dom/client";
 import { ConfigProvider } from "@arco-design/web-react";
 import zhCN from "@arco-design/web-react/es/locale/zh-CN";
+import enUS from "@arco-design/web-react/es/locale/en-US";
 import "@arco-design/web-react/es/Button/style/css.js";
 import "@arco-design/web-react/es/Card/style/css.js";
 import "@arco-design/web-react/es/DatePicker/style/css.js";
@@ -20,6 +22,7 @@ import "./desktop.css";
 import { DesktopApp } from "./DesktopApp";
 import { refreshNodeCatalog } from "@/engine/nodePackages";
 import { useWorkflowStore } from "@/store/useWorkflowStore";
+import { syncLocaleFromEnvironment, useLocale } from "@/i18n";
 import type { InitialBootstrapPayload } from "./boot";
 
 // Resolve the owned Actuator port per connection, including when the service restarts.
@@ -56,9 +59,19 @@ export async function warmNodeCatalog() {
   }
 }
 
+function LocalizedDesktopRoot({ initialBootstrap }: { initialBootstrap?: InitialBootstrapPayload | null }) {
+  const locale = useLocale();
+  return (
+    <ConfigProvider locale={locale === "en-US" ? enUS : zhCN} size="small">
+      <DesktopApp initialBootstrap={initialBootstrap} />
+    </ConfigProvider>
+  );
+}
+
 // Match geefox-orchestrator/src/main.tsx: omit React.StrictMode because FlowGram registers
 // renderer and pointer/drag services during editor initialization.
 export function mountDesktopApp(rootEl: HTMLElement, initialBootstrap?: InitialBootstrapPayload | null) {
+  syncLocaleFromEnvironment();
   if (initialBootstrap) {
     const act = initialBootstrap.actuatorOnline ?? Boolean(initialBootstrap.fromLive);
     const ag = Boolean(initialBootstrap.agentOnline);
@@ -66,9 +79,5 @@ export function mountDesktopApp(rootEl: HTMLElement, initialBootstrap?: InitialB
       useWorkflowStore.getState().setServiceHealth(act, ag);
     }
   }
-  createRoot(rootEl).render(
-    <ConfigProvider locale={zhCN} size="small">
-      <DesktopApp initialBootstrap={initialBootstrap} />
-    </ConfigProvider>,
-  );
+  createRoot(rootEl).render(<LocalizedDesktopRoot initialBootstrap={initialBootstrap} />);
 }

@@ -5,6 +5,7 @@ import { ArrowLeft, ArrowRight, ArrowUp, Check, Copy, Crosshair, Eye, EyeOff, Li
 import type { BrowserDiscovery, BrowserElement, PickerSelectorStrategy } from "@/protocol/types";
 import { isAgentEditing, useWorkflowStore, type ElementPickerOptions } from "@/store/useWorkflowStore";
 import { usePreviewStream, type PreviewViewport } from "./usePreviewStream";
+import { useI18n, t, translateRuntimeMessage } from "@/i18n";
 
 interface Size { width: number; height: number }
 interface Point { x: number; y: number }
@@ -104,6 +105,7 @@ function ElementHierarchy({ element, navigating, pathLength, onNavigate }: {
   pathLength: number;
   onNavigate: (step: ElementStep | "reset") => void;
 }) {
+  useI18n();
   const children = element.children ?? [];
   const id = element.attributes?.find(attribute => attribute.name === "id")?.value;
   const disabled = navigating || pathLength >= 64;
@@ -111,22 +113,22 @@ function ElementHierarchy({ element, navigating, pathLength, onNavigate }: {
     <li key={index}>
       <StudioButton className="studio-button preview-tree-row" disabled={disabled} onClick={() => onNavigate(index)}>
         <code>&lt;{tag}&gt;{childId && <span>#{childId}</span>}</code>
-        {children.length > 1 && <small>第 {index + 1} 个</small>}
+        {children.length > 1 && <small>{t("第 {index} 个", { index: index + 1 })}</small>}
       </StudioButton>
     </li>
   );
   const current = <li>
     <div className="preview-tree-row preview-tree-current" aria-current="true">
       <code>&lt;{element.tag}&gt;{id && <span>#{id}</span>}</code>
-      <small><Check size={12} aria-hidden="true" />当前选中</small>
+      <small><Check size={12} aria-hidden="true" />{t("当前选中")}</small>
     </div>
     <div className="preview-tree-branch">
-      <p className="preview-tree-caption">{children.length ? `${children.length} 个直接子元素` : "无子元素"}</p>
-      {!!children.length && <ul className="preview-tree-children" aria-label="直接子元素">
+      <p className="preview-tree-caption">{children.length ? t("{count} 个直接子元素", { count: children.length }) : t("无子元素")}</p>
+      {!!children.length && <ul className="preview-tree-children" aria-label={t("直接子元素")}>
         {children.slice(0, VISIBLE_CHILDREN).map(childRow)}
       </ul>}
-      {children.length > VISIBLE_CHILDREN && <Disclosure label={`其余 ${children.length - VISIBLE_CHILDREN} 个子元素`}>
-        <ul className="preview-tree-children" aria-label="其余子元素">
+      {children.length > VISIBLE_CHILDREN && <Disclosure label={t("其余 {count} 个子元素", { count: children.length - VISIBLE_CHILDREN })}>
+        <ul className="preview-tree-children" aria-label={t("其余子元素")}>
           {children.slice(VISIBLE_CHILDREN).map((child, index) => childRow(child, index + VISIBLE_CHILDREN))}
         </ul>
       </Disclosure>}
@@ -134,17 +136,17 @@ function ElementHierarchy({ element, navigating, pathLength, onNavigate }: {
   </li>;
   const parent = element.parent;
 
-  return <section className="preview-hierarchy" aria-label="元素层级" aria-busy={navigating}>
+  return <section className="preview-hierarchy" aria-label={t("元素层级")} aria-busy={navigating}>
     <div className="preview-inspector-section-heading">
-      <h3>元素层级</h3>
+      <h3>{t("元素层级")}</h3>
       {pathLength > 0 && <StudioButton className="studio-button preview-tree-reset" disabled={navigating}
-        onClick={() => onNavigate("reset")}>回到点击元素</StudioButton>}
+        onClick={() => onNavigate("reset")}>{t("回到点击元素")}</StudioButton>}
     </div>
-    <ul className="preview-dom-tree" aria-label="DOM 层级">
+    <ul className="preview-dom-tree" aria-label={t("DOM 层级")}>
       {parent ? <li>
         <StudioButton className="studio-button preview-tree-row" disabled={disabled} onClick={() => onNavigate("parent")}>
           <code>&lt;{parent.tag}&gt;{parent.id && <span>#{parent.id}</span>}</code>
-          <small><ArrowUp size={12} aria-hidden="true" />上一级</small>
+          <small><ArrowUp size={12} aria-hidden="true" />{t("上一级")}</small>
         </StudioButton>
         <ul className="preview-tree-branch">{current}</ul>
       </li> : current}
@@ -171,7 +173,7 @@ async function inspectPoint(
   if (!response.ok) {
     const result = await response.json();
     if (response.status === 409 && !viewport) await refreshPreviewFrame(sessionId, signal);
-    throw new Error(typeof result.detail === "string" ? result.detail : "元素检查失败");
+    throw new Error(typeof result.detail === "string" ? translateRuntimeMessage(result.detail) : t("元素检查失败"));
   }
   return (await response.json()).element;
 }
@@ -189,6 +191,7 @@ async function refreshPreviewFrame(sessionId: string, signal?: AbortSignal) {
 }
 
 export function BrowserPreview() {
+  useI18n();
   const sessionId = useWorkflowStore((s) => s.sessionId);
   const serverOnline = useWorkflowStore((s) => s.actuatorOnline);
   const humanCheckpoint = useWorkflowStore((s) => s.activeHumanCheckpoint);
@@ -372,11 +375,11 @@ export function BrowserPreview() {
           signal: controller.signal,
         });
         const data = await response.json();
-        if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "无法打开上游页面，请手动输入网址。");
-        if (!data.url || data.url === "about:blank") throw new Error("上游节点未打开可点选的页面。");
+        if (!response.ok) throw new Error(typeof data.detail === "string" ? translateRuntimeMessage(data.detail) : t("无法打开上游页面，请手动输入网址。"));
+        if (!data.url || data.url === "about:blank") throw new Error(t("上游节点未打开可点选的页面。"));
         if (!controller.signal.aborted && data.screenshotBase64) state.setLiveViewport(data.screenshotBase64, data.url, data.pageVersion);
       } catch (cause) {
-        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "无法打开上游页面。");
+        if (!controller.signal.aborted) setError(cause instanceof Error ? translateRuntimeMessage(cause.message) : t("无法打开上游页面。"));
       } finally {
         if (!controller.signal.aborted) setPreparingPicker(false);
       }
@@ -556,7 +559,7 @@ export function BrowserPreview() {
       setPinned(same ? null : hit);
       setSelection(same ? null : { point, path: [] });
     } catch (err) {
-      if (!request.signal.aborted) setError(err instanceof Error ? err.message : "元素检查失败");
+      if (!request.signal.aborted) setError(err instanceof Error ? translateRuntimeMessage(err.message) : t("元素检查失败"));
     } finally {
       if (clickRequest.current === request) clickRequest.current = null;
     }
@@ -573,11 +576,11 @@ export function BrowserPreview() {
     try {
       const hit = await inspectPoint(sessionId, selection.point, request.signal, true, pickerOptions, path, pageVersion, viewport);
       if (clickRequest.current !== request) return;
-      if (!hit) { setError("这个元素已变化，请重新点选。"); return; }
+      if (!hit) { setError(t("这个元素已变化，请重新点选。")); return; }
       setPinned(hit);
       setSelection({ point: selection.point, path });
     } catch (cause) {
-      if (!request.signal.aborted) setError(cause instanceof Error ? cause.message : "无法切换元素");
+      if (!request.signal.aborted) setError(cause instanceof Error ? translateRuntimeMessage(cause.message) : t("无法切换元素"));
     } finally {
       if (clickRequest.current === request) {
         clickRequest.current = null;
@@ -597,11 +600,11 @@ export function BrowserPreview() {
       const hit = await inspectPoint(sessionId, selection.point, request.signal, false, null, selection.path, pageVersion, viewport,
         { selector: pinned.cssSelector, frameChain: pinned.frameChain ?? [] });
       if (discoveryRequest.current !== request) return;
-      if (!hit?.discovery) throw new Error("Actuator 暂未返回智能发现结果。");
+      if (!hit?.discovery) throw new Error(t("Actuator 暂未返回智能发现结果。"));
       setFoundMatches(hit.discovery);
       setShowMatchHighlights(true);
     } catch (cause) {
-      if (!request.signal.aborted) setDiscoveryError(cause instanceof Error ? cause.message : "查找同类元素失败。");
+      if (!request.signal.aborted) setDiscoveryError(cause instanceof Error ? translateRuntimeMessage(cause.message) : t("查找同类元素失败。"));
     } finally {
       if (discoveryRequest.current === request) {
         discoveryRequest.current = null;
@@ -615,14 +618,14 @@ export function BrowserPreview() {
     const picker = useWorkflowStore.getState().onElementPicked;
     if (!picker) return;
     const message = picker(pinned, choice, strategy);
-    if (message) setError(message);
+    if (message) setError(translateRuntimeMessage(message));
     else {
       setError("");
       setAppliedSelection({
         choice,
         phase: "success",
         message: choice === "collection" && pinned.collection
-          ? `已将 ${pinned.collection.count} 个列表项填入节点` : "已将元素选择器填入节点",
+          ? t("已将 {count} 个列表项填入节点", { count: pinned.collection.count }) : t("已将元素选择器填入节点"),
       });
       setHoverEnabled(true);
       cancelElementPicker();
@@ -677,7 +680,7 @@ export function BrowserPreview() {
           if (useWorkflowStore.getState().sessionId !== target) continue;
           if (!response.ok) {
             if (response.status === 409 && captureScreenshot && !isPointerAction(next)) await refreshPreviewFrame(target);
-            throw new Error(typeof result.detail === "string" ? result.detail : "网页操作失败。");
+            throw new Error(typeof result.detail === "string" ? translateRuntimeMessage(result.detail) : t("网页操作失败。"));
           }
           if (isHistoryAction(next)) {
             const activeFrame = stream.displayed.current?.pageVersion;
@@ -687,7 +690,7 @@ export function BrowserPreview() {
           } else if (result.screenshotBase64) state.setLiveViewport(result.screenshotBase64, result.url, result.pageVersion);
         } catch (error) {
           if (!isPointerAction(next) && next.action !== "cancel" && useWorkflowStore.getState().sessionId === target) {
-            setError(error instanceof Error ? error.message : "网页操作失败。");
+            setError(error instanceof Error ? translateRuntimeMessage(error.message) : t("网页操作失败。"));
           }
         }
       }
@@ -794,7 +797,7 @@ export function BrowserPreview() {
         body: JSON.stringify({ url: target, settleMs: 450 }),
       }) : await fetch(`${prefix}/screenshot`, { cache: "no-store" });
       const data = await response.json();
-      if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : `浏览器预览更新失败（HTTP ${response.status}）`);
+      if (!response.ok) throw new Error(typeof data.detail === "string" ? translateRuntimeMessage(data.detail) : t("浏览器预览更新失败（HTTP {status}）", { status: response.status }));
       if (streaming) return;
       if (usePreviewNav) {
         await refreshPreviewFrame(sessionId);
@@ -802,11 +805,11 @@ export function BrowserPreview() {
       }
       if (!data.screenshotBase64) {
         if (!navigate) state.setLiveViewport(null);
-        throw new Error(navigate ? "浏览器暂未返回画面" : "浏览器现场已回收，可以通过地址栏重新打开页面。");
+        throw new Error(navigate ? t("浏览器暂未返回画面") : t("浏览器现场已回收，可以通过地址栏重新打开页面。"));
       }
       state.setLiveViewport(data.screenshotBase64, data.dom?.url ?? data.url ?? target, data.pageVersion);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "浏览器预览更新失败");
+      setError(err instanceof Error ? translateRuntimeMessage(err.message) : t("浏览器预览更新失败"));
     } finally {
       setOpening(false);
       if (!inHumanCheckpoint) state.setIsRunning(false);
@@ -819,7 +822,7 @@ export function BrowserPreview() {
       await navigator.clipboard.writeText(value);
       setCopied(key);
     } catch {
-      setError("复制失败，可选中选择器手动复制。");
+      setError(t("复制失败，可选中选择器手动复制。"));
     }
   };
 
@@ -847,7 +850,7 @@ export function BrowserPreview() {
   const discoveryCopyKey = discovery ? `${discovery.kind}/${strategy}/${discoverySelector}` : "";
   const highlightedGroup = group ?? (showMatchHighlights && discoverySelector ? discovery : undefined);
 
-  const selectorModes = <div className="preview-selector-modes" role="group" aria-label="选择器类型">
+  const selectorModes = <div className="preview-selector-modes" role="group" aria-label={t("选择器类型")}>
     <StudioButton type="button" className="studio-button" aria-pressed={strategy === "css"}
       onClick={() => { setStrategy("css"); setError(""); }}>CSS</StudioButton>
     <StudioButton type="button" className="studio-button" aria-pressed={strategy === "xpath"}
@@ -874,8 +877,8 @@ export function BrowserPreview() {
         else if (!phase) useSelection(choice);
       }}>
       <span key={phase ?? "pick"}>
-        {phase === "success" ? <><Check size={15} aria-hidden="true" /> 选取成功</>
-          : phase === "return" ? <><ArrowLeft size={15} aria-hidden="true" /> 回到流程画布</>
+        {phase === "success" ? <><Check size={15} aria-hidden="true" /> {t("选取成功")}</>
+          : phase === "return" ? <><ArrowLeft size={15} aria-hidden="true" /> {t("回到流程画布")}</>
             : label}
       </span>
     </StudioButton>;
@@ -884,43 +887,43 @@ export function BrowserPreview() {
   const historyDisabled = busy || !serverOnline || pickerActive || historyPending;
 
   return (
-    <section className="browser-preview" aria-label="浏览器预览区域">
+    <section className="browser-preview" aria-label={t("浏览器预览区域")}>
       <form className="preview-toolbar" onSubmit={openUrl}>
-        <StudioButton type="button" className="studio-icon-button" aria-label="网页后退" title="网页后退"
+        <StudioButton type="button" className="studio-icon-button" aria-label={t("网页后退")} title={t("网页后退")}
           disabled={historyDisabled || !(history?.canGoBack ?? hasPicture)} onClick={() => void navigateHistory({ action: "back" })}><ArrowLeft size={15} /></StudioButton>
-        <StudioButton type="button" className="studio-icon-button" aria-label="网页前进" title="网页前进"
+        <StudioButton type="button" className="studio-icon-button" aria-label={t("网页前进")} title={t("网页前进")}
           disabled={historyDisabled || !(history?.canGoForward ?? hasPicture)} onClick={() => void navigateHistory({ action: "forward" })}><ArrowRight size={15} /></StudioButton>
-        <StudioButton type="button" className="studio-icon-button" aria-label="刷新画面" title="刷新当前页面的截图"
+        <StudioButton type="button" className="studio-icon-button" aria-label={t("刷新画面")} title={t("刷新当前页面的截图")}
           disabled={busy || !serverOnline || !hasPicture} onClick={() => void loadPreview(false)}><RotateCw size={15} /></StudioButton>
-        <StudioButton type="button" className="studio-icon-button" aria-label="主页" title="主页"
+        <StudioButton type="button" className="studio-icon-button" aria-label={t("主页")} title={t("主页")}
           disabled={historyDisabled} onClick={() => void navigateHistory({ action: "home" })}><House size={15} /></StudioButton>
         <label className="preview-address">
           <Globe size={15} aria-hidden="true" />
-          <input ref={addressInput} aria-label="预览网址" placeholder="输入要调试的网址" value={url}
+          <input ref={addressInput} aria-label={t("预览网址")} placeholder={t("输入要调试的网址")} value={url}
             onChange={(event) => setUrl(event.target.value)} inputMode="url" autoCapitalize="none" spellCheck={false} />
         </label>
-        <StudioButton type="submit" className="studio-button preview-go" aria-label="打开网页"
+        <StudioButton type="submit" className="studio-button preview-go" aria-label={t("打开网页")}
           disabled={busy || preparingPicker || !serverOnline || !url.trim()}>
           {opening ? <Loader2 size={15} className="animate-spin" /> : <ArrowRight size={15} />}
-          <span>打开</span>
+          <span>{t("打开")}</span>
         </StudioButton>
-        <StudioButton type="button" className="studio-button preview-inspect" aria-label="检查元素"
-          title="悬停显示元素选择器" aria-pressed={inspectEnabled} disabled={pickerActive}
+        <StudioButton type="button" className="studio-button preview-inspect" aria-label={t("检查元素")}
+          title={t("悬停显示元素选择器")} aria-pressed={inspectEnabled} disabled={pickerActive}
           onClick={() => { setHoverEnabled(true); setKeyboardFocused(false); }}>
-          <Crosshair size={15} /><span>检查元素</span>
+          <Crosshair size={15} /><span>{t("检查元素")}</span>
         </StudioButton>
-        <StudioButton ref={operateButton} type="button" className="studio-button preview-inspect" aria-label="操作网页"
-          title="点击、滚动或在网页中输入" aria-pressed={!inspectEnabled} disabled={pickerActive}
-          onClick={() => setHoverEnabled(false)}><MousePointer2 size={15} /><span>操作网页</span></StudioButton>
+        <StudioButton ref={operateButton} type="button" className="studio-button preview-inspect" aria-label={t("操作网页")}
+          title={t("点击、滚动或在网页中输入")} aria-pressed={!inspectEnabled} disabled={pickerActive}
+          onClick={() => setHoverEnabled(false)}><MousePointer2 size={15} /><span>{t("操作网页")}</span></StudioButton>
       </form>
       {error && <div role="alert" className="preview-alert text-rose-300">{error}</div>}
       {pickerActive && <div className="preview-picker-note">
         {preparingPicker ? <Loader2 size={14} className="animate-spin" /> : <Crosshair size={14} />}
-        <span role="status">{preparingPicker ? "正在打开上游页面"
-          : pickerOptions?.label || "点选网页元素，确认后填回节点"}</span>
+        <span role="status">{preparingPicker ? t("正在打开上游页面")
+          : (pickerOptions?.label ? translateRuntimeMessage(pickerOptions.label) : "") || t("点选网页元素，确认后填回节点")}</span>
         {selectorModes}
         <StudioButton type="button" className="studio-button" onClick={returnToFlow}>
-          取消点选
+          {t("取消点选")}
         </StudioButton>
       </div>}
       <span className="sr-only" role="status">{appliedSelection?.message}</span>
@@ -940,14 +943,14 @@ export function BrowserPreview() {
               if (!activePointer.current) relayPointer({ action: "leave" });
             }}
             onClick={(event) => void selectPoint(event)}>
-            <canvas ref={stream.canvasRef} hidden={!streamedFrame} role="img" aria-label="浏览器实时画面" style={previewSurfaceStyle}
+            <canvas ref={stream.canvasRef} hidden={!streamedFrame} role="img" aria-label={t("浏览器实时画面")} style={previewSurfaceStyle}
               data-preview-source={streamedFrame?.source} />
-            {!streamedFrame && frame && <img src={`data:image/jpeg;base64,${frame}`} alt="浏览器预览截图" draggable={false} style={previewSurfaceStyle}
+            {!streamedFrame && frame && <img src={`data:image/jpeg;base64,${frame}`} alt={t("浏览器预览截图")} draggable={false} style={previewSurfaceStyle}
               onLoad={(event) => setSnapshotSize({
                 width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight,
               })} />}
             {!inspectEnabled && serverOnline && <textarea ref={keyboardInput} className="preview-keyboard-input"
-              aria-label="网页键盘输入" aria-describedby="preview-keyboard-help" autoComplete="off" spellCheck={false}
+              aria-label={t("网页键盘输入")} aria-describedby="preview-keyboard-help" autoComplete="off" spellCheck={false}
               onFocus={() => setKeyboardFocused(true)}
               onBlur={() => { setKeyboardFocused(false); composing.current = false; }}
               onKeyDown={onKeyboardDown} onPaste={onPaste}
@@ -975,21 +978,21 @@ export function BrowserPreview() {
         {!hasPicture && (
           <div className="preview-empty">
             <span className="node-symbol"><Monitor size={26} /></span>
-            <strong>{preparingPicker ? "正在载入点选页面" : serverOnline ? "打开网页开始预览" : "Actuator 未连接"}</strong>
+            <strong>{preparingPicker ? t("正在载入点选页面") : serverOnline ? t("打开网页开始预览") : t("Actuator 未连接")}</strong>
             {serverOnline && !preparingPicker && <p>{isBlank
-              ? "输入网址，或运行当前工作流。" : "可在地址栏重新打开上次的网页。"}</p>}
+              ? t("输入网址，或运行当前工作流。") : t("可在地址栏重新打开上次的网页。")}</p>}
           </div>
         )}
       </div>
         {element && pinned && (
-          <aside className="preview-attributes" aria-label="元素属性">
+          <aside className="preview-attributes" aria-label={t("元素属性")}>
             <header className="preview-attributes-heading">
               <span className="preview-inspector-icon"><Crosshair size={16} aria-hidden="true" /></span>
               <div className="preview-inspector-identity">
-                <h2>检查元素</h2>
+                <h2>{t("检查元素")}</h2>
                 <div><code>&lt;{pinned.tag}&gt;</code><span>{elementSize}</span></div>
               </div>
-              <StudioButton type="button" className="studio-icon-button" aria-label="关闭元素属性"
+              <StudioButton type="button" className="studio-icon-button" aria-label={t("关闭元素属性")}
                 onClick={clearSelection}><X size={16} /></StudioButton>
             </header>
             {canDiscover && <div className="preview-inspector-tools">
@@ -998,77 +1001,81 @@ export function BrowserPreview() {
                 aria-controls={showDiscoveryResults ? "preview-discovery-results" : undefined}
                 aria-busy={discoveryPending} onClick={() => void discoverMatches()}>
                 {discoveryPending ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
-                <span>{discoveryPending ? "正在查找" : "智能发现"}</span>
+                <span>{discoveryPending ? t("正在查找") : t("智能发现")}</span>
               </StudioButton>
               {selectorModes}
             </div>}
             <div className="preview-attributes-body" ref={inspectorBody}>
               {showDiscoveryResults &&
-                <section className="preview-discovery" id="preview-discovery-results" aria-label="智能发现结果">
+                <section className="preview-discovery" id="preview-discovery-results" aria-label={t("智能发现结果")}>
                   {discoveryError && <p className="preview-discovery-error" role="alert">{discoveryError}</p>}
                   {foundMatches?.length === 0 && !discoveryError && <p className="preview-discovery-empty" role="status">
-                    <ListFilter size={15} aria-hidden="true" />附近没有发现结构相同的元素。
+                    <ListFilter size={15} aria-hidden="true" />{t("附近没有发现结构相同的元素。")}
                   </p>}
                   {discovery && <div className="preview-discovery-result">
-                    {(foundMatches?.length ?? 0) > 1 && <div className="preview-discovery-tabs" role="group" aria-label="发现的匹配组">
+                    {(foundMatches?.length ?? 0) > 1 && <div className="preview-discovery-tabs" role="group" aria-label={t("发现的匹配组")}>
                       {foundMatches?.map(match => <StudioButton type="button" key={match.kind} className="studio-button"
                         aria-pressed={discovery.kind === match.kind} onClick={() => setDiscoveryKind(match.kind)}>
-                        {match.kind === "element" ? "同类元素" : "所属列表项"}
+                        {match.kind === "element" ? t("同类元素") : t("所属列表项")}
                       </StudioButton>)}
                     </div>}
                     <div className="preview-discovery-actions">
                       <div>
-                        <strong role="status">匹配 {discovery.count} 个{discovery.kind === "element" ? "同类元素" : "列表项"}</strong>
-                        {discovery.count !== discovery.boxes.length && <small>当前画面可高亮 {discovery.boxes.length} 个</small>}
+                        <strong role="status">
+                          {discovery.kind === "element"
+                            ? t("匹配 {count} 个同类元素", { count: discovery.count })
+                            : t("匹配 {count} 个列表项", { count: discovery.count })}
+                        </strong>
+                        {discovery.count !== discovery.boxes.length && <small>{t("当前画面可高亮 {count} 个", { count: discovery.boxes.length })}</small>}
                       </div>
                       <StudioButton type="button" className="studio-icon-button preview-highlight-toggle"
                         disabled={!discoverySelector || !discovery.boxes.length}
-                        aria-pressed={showMatchHighlights} aria-label={showMatchHighlights ? "隐藏匹配高亮" : "显示匹配高亮"}
+                        aria-pressed={showMatchHighlights} aria-label={showMatchHighlights ? t("隐藏匹配高亮") : t("显示匹配高亮")}
                         onClick={() => setShowMatchHighlights(value => !value)}>
                         {showMatchHighlights ? <Eye size={15} /> : <EyeOff size={15} />}
                       </StudioButton>
                       <StudioButton type="button" className="studio-icon-button" disabled={!discoverySelector}
-                        aria-label="复制匹配选择器" title={copied === discoveryCopyKey ? "已复制" : "复制匹配选择器"}
+                        aria-label={t("复制匹配选择器")} title={copied === discoveryCopyKey ? t("已复制") : t("复制匹配选择器")}
                         onClick={() => discoverySelector && void copyLocator(discoverySelector, pinned.frameChain, discoveryCopyKey)}>
                         {copied === discoveryCopyKey ? <Check size={15} /> : <Copy size={15} />}
                       </StudioButton>
                     </div>
-                    <code className="preview-summary-selector">{discoverySelector || `这组元素暂未生成 ${strategyLabel} 选择器`}</code>
-                    {!!discoverySamples.length && <Disclosure defaultOpen label="匹配样本" className="preview-discovery-samples">
-                      <ul aria-label="匹配样本">
+                    <code className="preview-summary-selector">{discoverySelector || t("这组元素暂未生成 {strategy} 选择器", { strategy: strategyLabel })}</code>
+                    {!!discoverySamples.length && <Disclosure defaultOpen label={t("匹配样本")} className="preview-discovery-samples">
+                      <ul aria-label={t("匹配样本")}>
                         {discoverySamples.map((sample, index) => <li key={index} data-tooltip={sample}>{sample}</li>)}
                       </ul>
                       {discovery.count > discoverySamples.length && <p className="preview-samples-omitted">
-                        其余 {discovery.count - discoverySamples.length} 个匹配已省略
+                        {t("其余 {count} 个匹配已省略", { count: discovery.count - discoverySamples.length })}
                       </p>}
                     </Disclosure>}
                   </div>}
                 </section>}
-              {group && <section className="preview-collection" aria-label="同类列表项">
-                <h3><ListFilter size={14} aria-hidden="true" />发现 {group.count} 个同类列表项</h3>
+              {group && <section className="preview-collection" aria-label={t("同类列表项")}>
+                <h3><ListFilter size={14} aria-hidden="true" />{t("发现 {count} 个同类列表项", { count: group.count })}</h3>
                 <code className="preview-summary-selector">{collectionSelector}</code>
                 {!!group.samples.length && <ul>{group.samples.map((sample, index) => <li key={index}>{sample}</li>)}</ul>}
               </section>}
-              <section className="preview-element-summary" aria-label="选中元素概览">
+              <section className="preview-element-summary" aria-label={t("选中元素概览")}>
                 <div className="preview-inspector-section-heading">
-                  <h3>{strategyLabel} 选择器</h3>
-                  <span>{matchCount == null ? "" : `匹配 ${matchCount} 个`}</span>
+                  <h3>{t("{strategy} 选择器", { strategy: strategyLabel })}</h3>
+                  <span>{matchCount == null ? "" : t("匹配 {count} 个", { count: matchCount })}</span>
                 </div>
                 <div className="preview-selector-field">
-                  <code className="preview-summary-selector">{selector || `未返回 ${strategyLabel} 选择器`}</code>
-                  <StudioButton className="studio-icon-button" title={copied === selector ? "已复制" : "复制选择器"}
-                    aria-label="复制详情中的选择器" disabled={!elementSelector} onClick={copySelector}>
+                  <code className="preview-summary-selector">{selector || t("未返回 {strategy} 选择器", { strategy: strategyLabel })}</code>
+                  <StudioButton className="studio-icon-button" title={copied === selector ? t("已复制") : t("复制选择器")}
+                    aria-label={t("复制详情中的选择器")} disabled={!elementSelector} onClick={copySelector}>
                     {copied === selector ? <Check size={15} /> : <Copy size={15} />}
                   </StudioButton>
                 </div>
                 {(element.text || element.role) && <dl className="preview-summary-text">
-                  {element.text && <div><dt>元素文本</dt><dd>{element.text}</dd></div>}
-                  {element.role && <div><dt>角色</dt><dd><code>{element.role}</code></dd></div>}
+                  {element.text && <div><dt>{t("元素文本")}</dt><dd>{element.text}</dd></div>}
+                  {element.role && <div><dt>{t("角色")}</dt><dd><code>{element.role}</code></dd></div>}
                 </dl>}
               </section>
               <ElementHierarchy element={pinned} navigating={navigating}
                 pathLength={selection?.path.length ?? 0} onNavigate={moveSelection} />
-              <Disclosure defaultOpen label={`HTML 属性 · ${attributes.length}`} className="preview-attributes-section">
+              <Disclosure defaultOpen label={t("HTML 属性 · {count}", { count: attributes.length })} className="preview-attributes-section">
                 {attributes.length ? <dl className="preview-attribute-list">
                   {attributes.map(({ name, value }) => (
                     <div key={name}>
@@ -1076,16 +1083,16 @@ export function BrowserPreview() {
                       <dd><code>{value === "" ? '""' : value}</code></dd>
                     </div>
                   ))}
-                </dl> : <p className="preview-no-attributes">此元素没有 HTML 属性。</p>}
+                </dl> : <p className="preview-no-attributes">{t("此元素没有 HTML 属性。")}</p>}
                 {pinned.href && <div className="preview-resolved-link">
-                  <span>{pinned.tag === "a" ? "完整链接" : "所在链接"}</span>
+                  <span>{pinned.tag === "a" ? t("完整链接") : t("所在链接")}</span>
                   <code>{pinned.href}</code>
                 </div>}
               </Disclosure>
             </div>
             {(pickerActive || appliedSelection) && <div className="preview-selection-actions">
-              {group && selectionButton("collection", `选取 ${group.count} 个同类项`)}
-              {selectionButton("element", group ? "只使用当前元素" : "使用此元素")}
+              {group && selectionButton("collection", t("选取 {count} 个同类项", { count: group.count }))}
+              {selectionButton("element", group ? t("只使用当前元素") : t("使用此元素"))}
             </div>}
           </aside>
         )}
@@ -1096,25 +1103,25 @@ export function BrowserPreview() {
             <div className="preview-element">
               <div className="preview-element-selector">
                 <span className="preview-tag">&lt;{element.tag}&gt;</span>
-                <code data-tooltip={selector}>{selector || `未返回 ${strategyLabel} 选择器`}</code>
+                <code data-tooltip={selector}>{selector || t("未返回 {strategy} 选择器", { strategy: strategyLabel })}</code>
               </div>
               <div className="preview-element-detail">
-                {matchCount != null && <span>{matchCount} 匹配</span>}
+                {matchCount != null && <span>{t("{count} 匹配", { count: matchCount })}</span>}
                 <span>{elementSize}</span>
                 {element.role && <span>{element.role}</span>}
                 {element.text && <span className="truncate" data-tooltip={element.text}>{element.text}</span>}
               </div>
             </div>
-            <StudioButton type="button" className="studio-icon-button" title="复制选择器" aria-label="复制选择器"
+            <StudioButton type="button" className="studio-icon-button" title={t("复制选择器")} aria-label={t("复制选择器")}
               disabled={!elementSelector} onClick={() => void copySelector()}>{copied === selector ? <Check size={16} /> : <Copy size={15} />}</StudioButton>
-            {pinned && <StudioButton type="button" className="studio-icon-button" title="取消固定" aria-label="取消固定"
+            {pinned && <StudioButton type="button" className="studio-icon-button" title={t("取消固定")} aria-label={t("取消固定")}
               onClick={clearSelection}><X size={15} /></StudioButton>}
           </>
         ) : (
           <>
-            <span id="preview-keyboard-help">{!hasPicture ? "浏览器画面"
-              : !inspectEnabled && keyboardFocused ? "可打字、粘贴和按键 · Esc 返回工具栏"
-                : busy ? "正在更新画面" : inspectEnabled ? "悬停查看选择器，点击固定" : "可点击或滚动网页，点输入框后直接输入"}</span>
+            <span id="preview-keyboard-help">{!hasPicture ? t("浏览器画面")
+              : !inspectEnabled && keyboardFocused ? t("可打字、粘贴和按键 · Esc 返回工具栏")
+                : busy ? t("正在更新画面") : inspectEnabled ? t("悬停查看选择器，点击固定") : t("可点击或滚动网页，点输入框后直接输入")}</span>
             {hasPicture && sourceSize.width > 0 && <code>{sourceSize.width} × {sourceSize.height}</code>}
           </>
         )}

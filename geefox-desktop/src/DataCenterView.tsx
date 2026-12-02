@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Checkbox, DatePicker, Modal, Switch } from "@arco-design/web-react";
 import {
   AlertTriangle,
@@ -32,6 +32,7 @@ import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
 import { StudioPagination } from "@/components/ui/StudioPagination";
 import { JsonViewer } from "@/components/ui/JsonViewer";
+import { useI18n } from "@/i18n";
 import { DesktopPageHeading } from "./DesktopPageHeading";
 import type { OperationNotice } from "./DesktopNotice";
 import {
@@ -46,6 +47,17 @@ import {
 } from "./dataCenterTypes";
 
 const PAGE_SIZE = 40;
+const BOLD_TOKEN = "\u0000";
+
+const DATE_TIME_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+};
 
 const TRIGGER_LABELS: Record<string, string> = {
   manual: "任务中心",
@@ -53,19 +65,16 @@ const TRIGGER_LABELS: Record<string, string> = {
   studio: "编排器全量",
 };
 
-function formatDateTime(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).format(d);
+function renderBoldValue(templateResultWithToken: string, value: ReactNode): ReactNode {
+  const idx = templateResultWithToken.indexOf(BOLD_TOKEN);
+  if (idx === -1) return templateResultWithToken;
+  return (
+    <>
+      {templateResultWithToken.slice(0, idx)}
+      <strong>{value}</strong>
+      {templateResultWithToken.slice(idx + BOLD_TOKEN.length)}
+    </>
+  );
 }
 
 function formatCellValue(val: unknown): string {
@@ -103,6 +112,7 @@ export function DataCenterView({
   onStatsChange: (stats: DataCenterStats) => void;
   onNotice: (notice: OperationNotice) => void;
 }) {
+  const { t, formatDateTime, translateRuntimeMessage } = useI18n();
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [ruleFilter, setRuleFilter] = useState("all");
@@ -192,18 +202,22 @@ export function DataCenterView({
       });
       if (!resp.ok) {
         const body = await resp.json().catch(() => null);
-        throw new Error(body?.detail || "加载数据中心失败");
+        throw new Error(body?.detail ? translateRuntimeMessage(body.detail) : t("加载数据中心失败"));
       }
       const next: DataCenterQueryResult = await resp.json();
       setData(next);
       onStatsChange(next.stats);
     } catch (err) {
       if ((err as Error)?.name === "AbortError") return;
-      onNotice({ state: "error", title: "加载数据中心失败", detail: err instanceof Error ? err.message : String(err) });
+      onNotice({
+        state: "error",
+        title: t("加载数据中心失败"),
+        detail: translateRuntimeMessage(err instanceof Error ? err.message : String(err)),
+      });
     } finally {
       setLoading(false);
     }
-  }, [page, debouncedQuery, ruleFilter, datasetFilter, triggerFilter, errorOnly, dateFrom, dateTo, onStatsChange, onNotice]);
+  }, [page, debouncedQuery, ruleFilter, datasetFilter, triggerFilter, errorOnly, dateFrom, dateTo, onStatsChange, onNotice, t, translateRuntimeMessage]);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -281,7 +295,7 @@ export function DataCenterView({
       });
       if (!resp.ok) {
         const body = await resp.json().catch(() => null);
-        throw new Error(body?.detail || "导出数据失败");
+        throw new Error(body?.detail ? translateRuntimeMessage(body.detail) : t("导出数据失败"));
       }
       const blob = await resp.blob();
       const cd = resp.headers.get("content-disposition") || "";
@@ -296,9 +310,13 @@ export function DataCenterView({
       anchor.click();
       anchor.remove();
       URL.revokeObjectURL(url);
-      onNotice({ state: "success", title: `已导出 ${filename}` });
+      onNotice({ state: "success", title: t("已导出 {filename}", { filename }) });
     } catch (err) {
-      onNotice({ state: "error", title: "导出数据失败", detail: err instanceof Error ? err.message : String(err) });
+      onNotice({
+        state: "error",
+        title: t("导出数据失败"),
+        detail: translateRuntimeMessage(err instanceof Error ? err.message : String(err)),
+      });
     } finally {
       setExportingFmt(null);
     }
@@ -333,7 +351,7 @@ export function DataCenterView({
       });
       const body = await resp.json().catch(() => null);
       if (!resp.ok) {
-        throw new Error(body?.detail || "删除记录失败");
+        throw new Error(body?.detail ? translateRuntimeMessage(body.detail) : t("删除记录失败"));
       }
       setSelectedIds((prev) => {
         const next = new Set(prev);
@@ -350,20 +368,27 @@ export function DataCenterView({
       if (cacheErrors.length > 0) {
         onNotice({
           state: "warning",
-          title: `已删除 ${deletedCount} 条数据记录（部分缓存清理失败）`,
-          detail: cacheErrors.join("；"),
+          title: t("已删除 {count} 条数据记录（部分缓存清理失败）", { count: deletedCount }),
+          detail: cacheErrors.map((e) => translateRuntimeMessage(e)).join(t("；")),
         });
       } else {
         onNotice({
           state: "success",
           title: cacheDeleted > 0
-            ? `已删除 ${deletedCount} 条数据记录，并清理 ${cacheDeleted} 条关联缓存`
-            : `已删除 ${deletedCount} 条数据记录`,
+            ? t("已删除 {count} 条数据记录，并清理 {cacheCount} 条关联缓存", {
+                count: deletedCount,
+                cacheCount: cacheDeleted,
+              })
+            : t("已删除 {count} 条数据记录", { count: deletedCount }),
         });
       }
       await fetchRecords();
     } catch (err) {
-      onNotice({ state: "error", title: "删除记录失败", detail: err instanceof Error ? err.message : String(err) });
+      onNotice({
+        state: "error",
+        title: t("删除记录失败"),
+        detail: translateRuntimeMessage(err instanceof Error ? err.message : String(err)),
+      });
     } finally {
       setDeleting(false);
     }
@@ -371,7 +396,11 @@ export function DataCenterView({
 
   const openRedeliverModal = (ids: string[]) => {
     if (outputTargets.length === 0) {
-      onNotice({ state: "warning", title: "尚未配置外部输出连接器", detail: "请先添加 Kafka、RabbitMQ、Redis Stream 或 Webhook 连接器。" });
+      onNotice({
+        state: "warning",
+        title: t("尚未配置外部输出连接器"),
+        detail: t("请先添加 Kafka、RabbitMQ、Redis Stream 或 Webhook 连接器。"),
+      });
       onOpenOutputTargets("kafka");
       return;
     }
@@ -382,7 +411,7 @@ export function DataCenterView({
 
   const submitRedeliver = async () => {
     if (!redeliverTargetIds?.length || !redeliverProfileId) return;
-    const profile = outputTargets.find((t) => t.id === redeliverProfileId);
+    const profile = outputTargets.find((target) => target.id === redeliverProfileId);
     const overrides: Record<string, string> = {};
     const ov = redeliverDestOverride.trim();
     if (ov && profile) {
@@ -406,18 +435,25 @@ export function DataCenterView({
       });
       const body = await resp.json().catch(() => null);
       if (!resp.ok) {
-        throw new Error(body?.detail || "补推外部目标失败");
+        throw new Error(body?.detail ? translateRuntimeMessage(body.detail) : t("补推外部目标失败"));
       }
       const failedCount = Number(body?.failed || 0);
       const okCount = Number(body?.succeeded || 0);
       if (failedCount > 0) {
+        const firstError = body?.receipts?.find((r: DeliveryReceipt) => r.status === "error")?.error;
         onNotice({
           state: "error",
-          title: `补推完成：成功 ${okCount} 条，失败 ${failedCount} 条`,
-          detail: body?.receipts?.find((r: DeliveryReceipt) => r.status === "error")?.error || undefined,
+          title: t("补推完成：成功 {ok} 条，失败 {failed} 条", { ok: okCount, failed: failedCount }),
+          detail: firstError ? translateRuntimeMessage(firstError) : undefined,
         });
       } else {
-        onNotice({ state: "success", title: `已成功补推 ${okCount} 条记录至 ${profile?.name || "外部连接器"}` });
+        onNotice({
+          state: "success",
+          title: t("已成功补推 {count} 条记录至 {target}", {
+            count: okCount,
+            target: profile?.name || t("外部连接器"),
+          }),
+        });
       }
       if (detailRecord && redeliverTargetIds.includes(detailRecord.id)) {
         const ref = await fetch(`/api/actuator/desktop/data/records/${encodeURIComponent(detailRecord.id)}`);
@@ -429,32 +465,37 @@ export function DataCenterView({
       setRedeliverTargetIds(null);
       await fetchRecords();
     } catch (err) {
-      onNotice({ state: "error", title: "补推失败", detail: err instanceof Error ? err.message : String(err) });
+      onNotice({
+        state: "error",
+        title: t("补推失败"),
+        detail: translateRuntimeMessage(err instanceof Error ? err.message : String(err)),
+      });
     } finally {
       setRedeliverBusy(false);
     }
   };
 
   const totalPages = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
+  const safePage = Math.min(totalPages, Math.max(1, page));
   useEffect(() => {
     if (page > totalPages) setPage(totalPages);
   }, [page, totalPages]);
   const detailIndex = detailRecord ? data.records.findIndex((r) => r.id === detailRecord.id) : -1;
-  const selectedProfile = outputTargets.find((t) => t.id === redeliverProfileId) ?? null;
+  const selectedProfile = outputTargets.find((target) => target.id === redeliverProfileId) ?? null;
 
   return (
-    <section className="desktop-page-view desktop-data-view" aria-label="数据中心">
+    <section className="desktop-page-view desktop-data-view" aria-label={t("数据中心")}>
       <div className="desktop-data-header-row">
         <DesktopPageHeading
-          title="数据中心"
-          description="集中查看并管理标准结果输出持久化数据，支持字段预览、跨页多选导出与外部连接器补推。"
+          title={t("数据中心")}
+          description={t("集中查看并管理标准结果输出持久化数据，支持字段预览、跨页多选导出与外部连接器补推。")}
         />
         <div className="flex items-center gap-2 flex-wrap">
           <StudioButton className="studio-button" onClick={() => onOpenOutputTargets()}>
-            <Settings2 size={14} /><span>连接器管理 ({outputTargets.length})</span>
+            <Settings2 size={14} /><span>{t("连接器管理 ({count})", { count: outputTargets.length })}</span>
           </StudioButton>
           <StudioButton className="studio-button" disabled={loading} onClick={() => void fetchRecords()}>
-            <RefreshCw size={14} className={loading ? "animate-spin" : undefined} /><span>刷新</span>
+            <RefreshCw size={14} className={loading ? "animate-spin" : undefined} /><span>{t("刷新")}</span>
           </StudioButton>
         </div>
       </div>
@@ -463,7 +504,7 @@ export function DataCenterView({
       <div className="desktop-kpi-grid">
         <div className="desktop-surface-card desktop-kpi-card">
           <div className="desktop-kpi-body">
-            <div className="desktop-kpi-label">累计采集记录</div>
+            <div className="desktop-kpi-label">{t("累计采集记录")}</div>
             <div className="desktop-kpi-value text-[var(--accent-ink)]">{data.stats.totalRecords}</div>
           </div>
           <span className="desktop-kpi-icon" data-tone="accent" aria-hidden="true">
@@ -472,7 +513,7 @@ export function DataCenterView({
         </div>
         <div className="desktop-surface-card desktop-kpi-card">
           <div className="desktop-kpi-body">
-            <div className="desktop-kpi-label">今日新增入库</div>
+            <div className="desktop-kpi-label">{t("今日新增入库")}</div>
             <div className="desktop-kpi-value text-[var(--success)]">{data.stats.todayRecords}</div>
           </div>
           <span className="desktop-kpi-icon" data-tone="success" aria-hidden="true">
@@ -481,7 +522,7 @@ export function DataCenterView({
         </div>
         <div className="desktop-surface-card desktop-kpi-card">
           <div className="desktop-kpi-body">
-            <div className="desktop-kpi-label">采集数据集</div>
+            <div className="desktop-kpi-label">{t("采集数据集")}</div>
             <div className="desktop-kpi-value">{data.stats.datasetCount}</div>
           </div>
           <span className="desktop-kpi-icon" data-tone="neutral" aria-hidden="true">
@@ -496,10 +537,10 @@ export function DataCenterView({
               setPage(1);
             }
           }}
-          title={data.stats.deliveryErrorCount > 0 ? "点击快速筛选外部推送异常记录" : undefined}
+          title={data.stats.deliveryErrorCount > 0 ? t("点击快速筛选外部推送异常记录") : undefined}
         >
           <div className="desktop-kpi-body">
-            <div className="desktop-kpi-label">外部推送异常</div>
+            <div className="desktop-kpi-label">{t("外部推送异常")}</div>
             <div className={`desktop-kpi-value ${data.stats.deliveryErrorCount > 0 ? "text-[var(--danger)]" : ""}`}>
               {data.stats.deliveryErrorCount}
             </div>
@@ -518,15 +559,15 @@ export function DataCenterView({
               <Search size={14} />
               <input
                 type="text"
-                placeholder="搜索字段内容、流程、数据集或 Run ID..."
-                aria-label="搜索采集数据"
+                placeholder={t("搜索字段内容、流程、数据集或 Run ID...")}
+                aria-label={t("搜索采集数据")}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
             </div>
 
             <StudioSelect
-              aria-label="按流程筛选"
+              aria-label={t("按流程筛选")}
               className="desktop-data-filter-select"
               value={ruleFilter}
               onChange={(val: string) => {
@@ -535,7 +576,7 @@ export function DataCenterView({
                 setPage(1);
               }}
             >
-              <StudioSelect.Option value="all">全部流程</StudioSelect.Option>
+              <StudioSelect.Option value="all">{t("全部流程")}</StudioSelect.Option>
               {data.ruleOptions.map((opt) => (
                 <StudioSelect.Option key={opt.ruleId} value={opt.ruleId}>
                   {opt.ruleName} ({opt.count})
@@ -544,7 +585,7 @@ export function DataCenterView({
             </StudioSelect>
 
             <StudioSelect
-              aria-label="按数据集筛选"
+              aria-label={t("按数据集筛选")}
               className="desktop-data-filter-select"
               value={datasetFilter}
               onChange={(val: string) => {
@@ -552,7 +593,7 @@ export function DataCenterView({
                 setPage(1);
               }}
             >
-              <StudioSelect.Option value="all">全部数据集</StudioSelect.Option>
+              <StudioSelect.Option value="all">{t("全部数据集")}</StudioSelect.Option>
               {filteredDatasetOptions.map((opt) => (
                 <StudioSelect.Option key={`${opt.ruleId}:${opt.datasetName}`} value={opt.datasetName}>
                   {opt.datasetName} ({opt.count})
@@ -561,7 +602,7 @@ export function DataCenterView({
             </StudioSelect>
 
             <StudioSelect
-              aria-label="按来源筛选"
+              aria-label={t("按来源筛选")}
               className="desktop-task-status-filter"
               value={triggerFilter}
               onChange={(val: string) => {
@@ -569,22 +610,22 @@ export function DataCenterView({
                 setPage(1);
               }}
             >
-              <StudioSelect.Option value="all">全部来源</StudioSelect.Option>
-              <StudioSelect.Option value="manual">任务中心</StudioSelect.Option>
-              <StudioSelect.Option value="schedule">计划任务</StudioSelect.Option>
-              <StudioSelect.Option value="studio">编排器全量</StudioSelect.Option>
+              <StudioSelect.Option value="all">{t("全部来源")}</StudioSelect.Option>
+              <StudioSelect.Option value="manual">{t("任务中心")}</StudioSelect.Option>
+              <StudioSelect.Option value="schedule">{t("计划任务")}</StudioSelect.Option>
+              <StudioSelect.Option value="studio">{t("编排器全量")}</StudioSelect.Option>
             </StudioSelect>
 
-            <div className="desktop-data-date-group" aria-label="入库日期筛选">
+            <div className="desktop-data-date-group" aria-label={t("入库日期筛选")}>
               <DatePicker.RangePicker
                 className="desktop-data-range-picker"
                 format="YYYY-MM-DD"
-                separator="至"
-                placeholder={["开始日期", "结束日期"]}
+                separator={t("至")}
+                placeholder={[t("开始日期"), t("结束日期")]}
                 value={dateFrom && dateTo ? [dateFrom, dateTo] : undefined}
                 allowClear
                 getPopupContainer={() => document.body}
-                inputProps={[{ "aria-label": "开始日期" }, { "aria-label": "结束日期" }]}
+                inputProps={[{ "aria-label": t("开始日期") }, { "aria-label": t("结束日期") }]}
                 onChange={(dateStrings) => {
                   const [from = "", to = ""] = dateStrings ?? [];
                   setDateFrom(from);
@@ -599,18 +640,18 @@ export function DataCenterView({
               className={`desktop-data-chip ${errorOnly ? "is-active" : ""}`}
               onClick={() => { setErrorOnly((v) => !v); setPage(1); }}
             >
-              仅看推送异常
+              {t("仅看推送异常")}
             </button>
           </div>
 
           <div className="desktop-data-toolbar-right">
-            <div className="desktop-data-view-toggle" role="group" aria-label="展示模式">
+            <div className="desktop-data-view-toggle" role="group" aria-label={t("展示模式")}>
               <button
                 type="button"
                 className={activeViewMode === "summary" ? "is-active" : ""}
                 onClick={() => setViewMode("summary")}
               >
-                <LayoutList size={13} /><span>摘要视图</span>
+                <LayoutList size={13} /><span>{t("摘要视图")}</span>
               </button>
               <button
                 type="button"
@@ -618,18 +659,18 @@ export function DataCenterView({
                 aria-disabled={!canUseTableView}
                 title={
                   !hasSchemaFilter
-                    ? "请先筛选具体流程或数据集以提取字段列"
+                    ? t("请先筛选具体流程或数据集以提取字段列")
                     : !canUseTableView
-                      ? "当前筛选结果暂无可展开的字段列"
-                      : "按采集字段展开为结构化表格"
+                      ? t("当前筛选结果暂无可展开的字段列")
+                      : t("按采集字段展开为结构化表格")
                 }
                 onClick={() => {
                   if (!canUseTableView) {
                     onNotice({
                       state: "warning",
-                      title: !hasSchemaFilter ? "请先筛选流程或数据集" : "当前筛选结果暂无可提取的字段列",
+                      title: !hasSchemaFilter ? t("请先筛选流程或数据集") : t("当前筛选结果暂无可提取的字段列"),
                       detail: !hasSchemaFilter
-                        ? "筛选具体流程或数据集后才能提取字段列并切换至结构化表格。"
+                        ? t("筛选具体流程或数据集后才能提取字段列并切换至结构化表格。")
                         : undefined,
                     });
                     return;
@@ -637,7 +678,7 @@ export function DataCenterView({
                   setViewMode("table");
                 }}
               >
-                <Table2 size={13} /><span>结构化表格</span>
+                <Table2 size={13} /><span>{t("结构化表格")}</span>
               </button>
             </div>
           </div>
@@ -649,18 +690,21 @@ export function DataCenterView({
             {selectedIds.size > 0 ? (
               <>
                 <span className="text-xs">
-                  已勾选 <strong>{selectedIds.size}</strong> 条数据（支持跨页保留）
+                  {renderBoldValue(
+                    t("已勾选 {count} 条数据（支持跨页保留）", { count: BOLD_TOKEN }),
+                    selectedIds.size,
+                  )}
                 </span>
                 <StudioButton
                   className="studio-button desktop-clear-selection-btn"
                   onClick={() => setSelectedIds(new Set())}
                 >
-                  <X size={13} /><span>清空勾选</span>
+                  <X size={13} /><span>{t("清空勾选")}</span>
                 </StudioButton>
               </>
             ) : (
               <span className="text-xs text-[var(--muted)]">
-                共 {data.total} 条记录 · 请勾选数据后执行导出、补推或删除
+                {t("共 {total} 条记录 · 请勾选数据后执行导出、补推或删除", { total: data.total })}
               </span>
             )}
           </div>
@@ -671,13 +715,13 @@ export function DataCenterView({
               aria-disabled={selectedIds.size === 0}
               onClick={() => {
                 if (selectedIds.size === 0) {
-                  onNotice({ state: "warning", title: "请先勾选要操作的目标" });
+                  onNotice({ state: "warning", title: t("请先勾选要操作的目标") });
                   return;
                 }
                 openRedeliverModal(Array.from(selectedIds));
               }}
             >
-              <Send size={13} /><span>批量补推</span>
+              <Send size={13} /><span>{t("批量补推")}</span>
             </StudioButton>
 
             <div className="desktop-export-dropdown" ref={exportMenuRef}>
@@ -688,29 +732,29 @@ export function DataCenterView({
                 aria-expanded={exportMenuOpen}
                 onClick={() => {
                   if (selectedIds.size === 0) {
-                    onNotice({ state: "warning", title: "请先勾选要操作的目标" });
+                    onNotice({ state: "warning", title: t("请先勾选要操作的目标") });
                     return;
                   }
                   if (!exportingFmt) setExportMenuOpen((open) => !open);
                 }}
               >
                 <Download size={13} />
-                <span>{exportingFmt ? `导出 ${exportingFmt.toUpperCase()} 中…` : "导出"}</span>
+                <span>{exportingFmt ? t("导出 {format} 中…", { format: exportingFmt.toUpperCase() }) : t("导出")}</span>
                 <ChevronDown size={13} />
               </StudioButton>
               {exportMenuOpen && selectedIds.size > 0 && (
-                <div className="desktop-export-menu" role="menu" aria-label="选择导出格式">
+                <div className="desktop-export-menu" role="menu" aria-label={t("选择导出格式")}>
                   <button type="button" role="menuitem" onClick={() => { setExportMenuOpen(false); void handleExport("xlsx"); }}>
-                    <FileSpreadsheet size={14} /><span>导出 Excel (.xlsx)</span>
+                    <FileSpreadsheet size={14} /><span>{t("导出 Excel (.xlsx)")}</span>
                   </button>
                   <button type="button" role="menuitem" onClick={() => { setExportMenuOpen(false); void handleExport("csv"); }}>
-                    <FileText size={14} /><span>导出 CSV (.csv)</span>
+                    <FileText size={14} /><span>{t("导出 CSV (.csv)")}</span>
                   </button>
                   <button type="button" role="menuitem" onClick={() => { setExportMenuOpen(false); void handleExport("json"); }}>
-                    <FileJson size={14} /><span>导出 JSON (.json)</span>
+                    <FileJson size={14} /><span>{t("导出 JSON (.json)")}</span>
                   </button>
                   <button type="button" role="menuitem" onClick={() => { setExportMenuOpen(false); void handleExport("jsonl"); }}>
-                    <Braces size={14} /><span>导出 JSONL (.jsonl)</span>
+                    <Braces size={14} /><span>{t("导出 JSONL (.jsonl)")}</span>
                   </button>
                 </div>
               )}
@@ -721,19 +765,19 @@ export function DataCenterView({
               aria-disabled={selectedIds.size === 0}
               onClick={() => {
                 if (selectedIds.size === 0) {
-                  onNotice({ state: "warning", title: "请先勾选要操作的目标" });
+                  onNotice({ state: "warning", title: t("请先勾选要操作的目标") });
                   return;
                 }
-                openDeleteConfirm(Array.from(selectedIds), `已勾选的 ${selectedIds.size} 条采集记录`);
+                openDeleteConfirm(Array.from(selectedIds), t("已勾选的 {count} 条采集记录", { count: selectedIds.size }));
               }}
             >
-              <Trash2 size={13} /><span>删除</span>
+              <Trash2 size={13} /><span>{t("删除")}</span>
             </StudioButton>
           </div>
         </div>
 
         {/* Data Records Table */}
-        <div className="desktop-task-table-scroll" tabIndex={0} role="region" aria-label="数据中心列表" data-empty={data.records.length === 0}>
+        <div className="desktop-task-table-scroll" tabIndex={0} role="region" aria-label={t("数据中心列表")} data-empty={data.records.length === 0}>
           <table className="desktop-task-table desktop-data-table">
             <thead>
               <tr>
@@ -741,7 +785,7 @@ export function DataCenterView({
                   <input
                     ref={selectAllRef}
                     type="checkbox"
-                    aria-label="全选当前页"
+                    aria-label={t("全选当前页")}
                     checked={allPageSelected}
                     disabled={pageIds.length === 0}
                     onChange={(e) => toggleSelectAllPage(e.target.checked)}
@@ -749,22 +793,22 @@ export function DataCenterView({
                 </th>
                 {activeViewMode === "summary" ? (
                   <>
-                    <th>采集流程 / 数据集</th>
-                    <th>数据摘要</th>
-                    <th>来源</th>
-                    <th>外部投递</th>
-                    <th>入库时间</th>
+                    <th>{t("采集流程 / 数据集")}</th>
+                    <th>{t("数据摘要")}</th>
+                    <th>{t("来源")}</th>
+                    <th>{t("外部投递")}</th>
+                    <th>{t("入库时间")}</th>
                   </>
                 ) : (
                   <>
                     {data.columns.map((col) => (
                       <th key={col}>{col}</th>
                     ))}
-                    <th>外部投递</th>
-                    <th>入库时间</th>
+                    <th>{t("外部投递")}</th>
+                    <th>{t("入库时间")}</th>
                   </>
                 )}
-                <th className="text-right">操作</th>
+                <th className="text-right">{t("操作")}</th>
               </tr>
             </thead>
             <tbody>
@@ -785,7 +829,7 @@ export function DataCenterView({
                     <td onClick={(e) => e.stopPropagation()}>
                       <input
                         type="checkbox"
-                        aria-label={`选择记录 ${rec.id}`}
+                        aria-label={t("选择记录 {id}", { id: rec.id })}
                         checked={checked}
                         onChange={(e) => toggleSelectRow(rec.id, e.target.checked)}
                       />
@@ -811,7 +855,7 @@ export function DataCenterView({
                                 ? "desktop-badge-neutral"
                                 : "desktop-badge-success"
                           }`}>
-                            {TRIGGER_LABELS[rec.triggerSource] || rec.triggerSource}
+                            {TRIGGER_LABELS[rec.triggerSource] ? t(TRIGGER_LABELS[rec.triggerSource]) : rec.triggerSource}
                           </span>
                         </td>
                       </>
@@ -830,37 +874,40 @@ export function DataCenterView({
 
                     <td>
                       {latestDeliveries.length === 0 ? (
-                        <span className="text-xs text-[var(--muted)]">仅数据中心</span>
+                        <span className="text-xs text-[var(--muted)]">{t("仅数据中心")}</span>
                       ) : (
                         <div className="flex items-center gap-1 flex-wrap">
-                          {latestDeliveries.map((d, idx) => (
-                            <span
-                              key={`${d.kind}:${idx}`}
-                              className={`desktop-badge ${
-                                d.status === "ok"
-                                  ? "desktop-badge-success"
-                                  : d.status === "error"
-                                    ? "desktop-badge-danger"
-                                    : "desktop-badge-neutral"
-                              }`}
-                              title={d.error || d.destination || undefined}
-                            >
-                              {OUTPUT_TARGET_KIND_LABELS[d.kind as OutputTargetKind] || d.label || d.kind}
-                              {d.status === "error" ? " 失败" : ""}
-                            </span>
-                          ))}
+                          {latestDeliveries.map((d, idx) => {
+                            const kindLabel = OUTPUT_TARGET_KIND_LABELS[d.kind as OutputTargetKind];
+                            const targetLabel = kindLabel ? t(kindLabel) : d.label || d.kind;
+                            return (
+                              <span
+                                key={`${d.kind}:${idx}`}
+                                className={`desktop-badge ${
+                                  d.status === "ok"
+                                    ? "desktop-badge-success"
+                                    : d.status === "error"
+                                      ? "desktop-badge-danger"
+                                      : "desktop-badge-neutral"
+                                }`}
+                                title={d.error ? translateRuntimeMessage(d.error) : d.destination || undefined}
+                              >
+                                {d.status === "error" ? t("{target} 失败", { target: targetLabel }) : targetLabel}
+                              </span>
+                            );
+                          })}
                         </div>
                       )}
                     </td>
 
-                    <td className="tabular-nums text-[var(--muted)]">{formatDateTime(rec.emittedAt)}</td>
+                    <td className="tabular-nums text-[var(--muted)]">{formatDateTime(rec.emittedAt, DATE_TIME_FORMAT_OPTIONS)}</td>
 
                     <td className="text-right" onClick={(e) => e.stopPropagation()}>
                       <div className="inline-flex items-center justify-end gap-1">
                         <StudioButton
                           className="studio-icon-button desktop-action-accent"
-                          title="查看详情"
-                          aria-label={`查看详情 ${rec.id}`}
+                          title={t("查看详情")}
+                          aria-label={t("查看详情 {id}", { id: rec.id })}
                           onClick={() => {
                             setDetailRecord(rec);
                             setDetailTab("fields");
@@ -870,17 +917,17 @@ export function DataCenterView({
                         </StudioButton>
                         <StudioButton
                           className="studio-icon-button"
-                          title="补推外部目标"
-                          aria-label={`补推外部目标 ${rec.id}`}
+                          title={t("补推外部目标")}
+                          aria-label={t("补推外部目标 {id}", { id: rec.id })}
                           onClick={() => openRedeliverModal([rec.id])}
                         >
                           <Send size={14} />
                         </StudioButton>
                         <StudioButton
                           className="studio-icon-button desktop-action-danger"
-                          title="删除记录"
-                          aria-label={`删除记录 ${rec.id}`}
-                          onClick={() => openDeleteConfirm([rec.id], `该条采集记录 (${rec.datasetName})`)}
+                          title={t("删除记录")}
+                          aria-label={t("删除记录 {id}", { id: rec.id })}
+                          onClick={() => openDeleteConfirm([rec.id], t("该条采集记录 ({datasetName})", { datasetName: rec.datasetName }))}
                         >
                           <Trash2 size={14} />
                         </StudioButton>
@@ -898,10 +945,10 @@ export function DataCenterView({
                 <Database size={26} className="text-[var(--muted-quiet)]" />
                 <p className="m-0">
                   {loading
-                    ? "正在读取采集数据…"
+                    ? t("正在读取采集数据…")
                     : data.stats.totalRecords > 0
-                      ? "当前筛选条件下暂无匹配数据。"
-                      : "暂无持久化采集数据；在编排器「运行完整流程」、任务中心或计划任务执行含「标准结果输出」的流程后，结果将自动汇总至此。"}
+                      ? t("当前筛选条件下暂无匹配数据。")
+                      : t("暂无持久化采集数据；在编排器「运行完整流程」、任务中心或计划任务执行含「标准结果输出」的流程后，结果将自动汇总至此。")}
                 </p>
               </div>
             </div>
@@ -913,11 +960,16 @@ export function DataCenterView({
           <StudioPagination
             as="footer"
             className="desktop-data-pagination"
-            ariaLabel="数据中心分页"
+            ariaLabel={t("数据中心分页")}
             page={page}
             totalPages={totalPages}
             totalItems={data.total}
-            itemUnit="条记录"
+            itemUnit={t("条记录")}
+            summary={t("第 {page} / {totalPages} 页 · 共 {total} 条记录", {
+              page: safePage,
+              totalPages,
+              total: data.total,
+            })}
             disabled={loading}
             onPageChange={setPage}
           />
@@ -930,7 +982,7 @@ export function DataCenterView({
           visible
           alignCenter
           className="workbench-modal desktop-data-detail-modal"
-          title={`采集数据详情 · ${detailRecord.datasetName}`}
+          title={t("采集数据详情 · {datasetName}", { datasetName: detailRecord.datasetName })}
           getChildrenPopupContainer={() => document.body}
           onCancel={() => setDetailRecord(null)}
           footer={
@@ -943,7 +995,7 @@ export function DataCenterView({
                     if (detailIndex > 0) setDetailRecord(data.records[detailIndex - 1]);
                   }}
                 >
-                  <ChevronLeft size={14} /><span>上一条</span>
+                  <ChevronLeft size={14} /><span>{t("上一条")}</span>
                 </StudioButton>
                 <StudioButton
                   className="studio-button"
@@ -954,21 +1006,21 @@ export function DataCenterView({
                     }
                   }}
                 >
-                  <span>下一条</span><ChevronRight size={14} />
+                  <span>{t("下一条")}</span><ChevronRight size={14} />
                 </StudioButton>
               </div>
               <div className="flex items-center gap-1.5">
                 <StudioButton
                   className="studio-button desktop-action-danger-btn"
-                  onClick={() => openDeleteConfirm([detailRecord.id], `该条采集记录 (${detailRecord.id})`)}
+                  onClick={() => openDeleteConfirm([detailRecord.id], t("该条采集记录 ({id})", { id: detailRecord.id }))}
                 >
-                  删除
+                  {t("删除")}
                 </StudioButton>
                 <StudioButton className="studio-button" onClick={() => openRedeliverModal([detailRecord.id])}>
-                  <Send size={13} /><span>补推外部目标</span>
+                  <Send size={13} /><span>{t("补推外部目标")}</span>
                 </StudioButton>
                 <StudioButton className="studio-button primary-button" onClick={() => setDetailRecord(null)}>
-                  关闭
+                  {t("关闭")}
                 </StudioButton>
               </div>
             </div>
@@ -976,13 +1028,17 @@ export function DataCenterView({
         >
           <div className="desktop-data-detail-shell">
             <div className="desktop-data-detail-meta">
-              <span className="desktop-badge desktop-badge-neutral">流程：{detailRecord.ruleName}</span>
-              <span className="desktop-badge desktop-badge-accent">数据集：{detailRecord.datasetName}</span>
+              <span className="desktop-badge desktop-badge-neutral">{t("流程：{ruleName}", { ruleName: detailRecord.ruleName })}</span>
+              <span className="desktop-badge desktop-badge-accent">{t("数据集：{datasetName}", { datasetName: detailRecord.datasetName })}</span>
               <span className="desktop-badge desktop-badge-neutral">
-                来源：{TRIGGER_LABELS[detailRecord.triggerSource] || detailRecord.triggerSource}
+                {t("来源：{source}", {
+                  source: TRIGGER_LABELS[detailRecord.triggerSource]
+                    ? t(TRIGGER_LABELS[detailRecord.triggerSource])
+                    : detailRecord.triggerSource,
+                })}
               </span>
               <span className="desktop-badge desktop-badge-neutral tabular-nums">
-                入库：{formatDateTime(detailRecord.emittedAt)}
+                {t("入库：{time}", { time: formatDateTime(detailRecord.emittedAt, DATE_TIME_FORMAT_OPTIONS) })}
               </span>
               {detailRecord.triggerSource !== "studio" && (
                 <StudioButton
@@ -993,41 +1049,44 @@ export function DataCenterView({
                     onOpenTaskDetail(rid);
                   }}
                 >
-                  <ExternalLink size={12} /><span>查看所属任务</span>
+                  <ExternalLink size={12} /><span>{t("查看所属任务")}</span>
                 </StudioButton>
               )}
             </div>
 
             {detailRecord.deliveries && detailRecord.deliveries.length > 0 && (
               <div className="desktop-data-deliveries-box">
-                <div className="text-xs font-semibold mb-1.5">投递回执</div>
+                <div className="text-xs font-semibold mb-1.5">{t("投递回执")}</div>
                 <div className="grid gap-1.5">
-                  {detailRecord.deliveries.map((d, idx) => (
-                    <div key={`${d.kind}-${idx}`} className="desktop-data-delivery-row">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {d.status === "ok"
-                          ? <CheckCircle2 size={13} className="text-[var(--success)] shrink-0" />
-                          : d.status === "error"
-                            ? <XCircle size={13} className="text-[var(--danger)] shrink-0" />
-                            : <AlertTriangle size={13} className="text-[var(--muted)] shrink-0" />}
-                        <span className="text-xs font-medium">{d.label || OUTPUT_TARGET_KIND_LABELS[d.kind as OutputTargetKind] || d.kind}</span>
-                        {d.targetName && <span className="text-xs text-[var(--muted)]">({d.targetName})</span>}
-                        {d.destination && <span className="text-xs text-[var(--muted)] truncate">→ {d.destination}</span>}
-                        {d.redelivery && <span className="desktop-badge desktop-badge-accent">补推</span>}
+                  {detailRecord.deliveries.map((d, idx) => {
+                    const kindLabel = OUTPUT_TARGET_KIND_LABELS[d.kind as OutputTargetKind];
+                    return (
+                      <div key={`${d.kind}-${idx}`} className="desktop-data-delivery-row">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {d.status === "ok"
+                            ? <CheckCircle2 size={13} className="text-[var(--success)] shrink-0" />
+                            : d.status === "error"
+                              ? <XCircle size={13} className="text-[var(--danger)] shrink-0" />
+                              : <AlertTriangle size={13} className="text-[var(--muted)] shrink-0" />}
+                          <span className="text-xs font-medium">{d.label || (kindLabel ? t(kindLabel) : d.kind)}</span>
+                          {d.targetName && <span className="text-xs text-[var(--muted)]">({d.targetName})</span>}
+                          {d.destination && <span className="text-xs text-[var(--muted)] truncate">→ {d.destination}</span>}
+                          {d.redelivery && <span className="desktop-badge desktop-badge-accent">{t("补推")}</span>}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0 text-[11px] tabular-nums text-[var(--muted)]">
+                          {d.error && <span className="text-[var(--danger)]">{translateRuntimeMessage(d.error)}</span>}
+                          <span>{formatDateTime(d.deliveredAt, DATE_TIME_FORMAT_OPTIONS)}</span>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0 text-[11px] tabular-nums text-[var(--muted)]">
-                        {d.error && <span className="text-[var(--danger)]">{d.error}</span>}
-                        <span>{formatDateTime(d.deliveredAt)}</span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
 
             {detailRecord.cacheRefs && detailRecord.cacheRefs.length > 0 && (
               <div className="desktop-data-deliveries-box">
-                <div className="text-xs font-semibold mb-1.5">关联缓存 ({detailRecord.cacheRefs.length})</div>
+                <div className="text-xs font-semibold mb-1.5">{t("关联缓存 ({count})", { count: detailRecord.cacheRefs.length })}</div>
                 <div className="grid gap-1.5">
                   {detailRecord.cacheRefs.map((ref, idx) => (
                     <div key={`${ref.profileId}-${ref.key}-${idx}`} className="desktop-data-delivery-row">
@@ -1036,7 +1095,7 @@ export function DataCenterView({
                           {ref.namespace || "default"}
                         </span>
                         <span className="text-xs font-medium shrink-0">
-                          {ref.profileName || ref.driver || "缓存库"}
+                          {ref.profileName || ref.driver || t("缓存库")}
                         </span>
                         <code className="text-[11px] text-[var(--muted)] truncate" title={ref.rawKey || ref.key}>
                           {ref.rawKey || ref.key}
@@ -1055,14 +1114,14 @@ export function DataCenterView({
                   className={detailTab === "fields" ? "is-active" : ""}
                   onClick={() => setDetailTab("fields")}
                 >
-                  字段视图
+                  {t("字段视图")}
                 </button>
                 <button
                   type="button"
                   className={detailTab === "json" ? "is-active" : ""}
                   onClick={() => setDetailTab("json")}
                 >
-                  原始 JSON
+                  {t("原始 JSON")}
                 </button>
               </div>
               {detailTab === "fields" && Boolean(detailRecord.payload) && typeof detailRecord.payload === "object" && !Array.isArray(detailRecord.payload) && (
@@ -1070,10 +1129,10 @@ export function DataCenterView({
                   className="studio-button"
                   onClick={() => {
                     void navigator.clipboard.writeText(JSON.stringify(detailRecord.payload, null, 2));
-                    onNotice({ state: "success", title: "已复制记录 JSON" });
+                    onNotice({ state: "success", title: t("已复制记录 JSON") });
                   }}
                 >
-                  <Copy size={12} /><span>复制 JSON</span>
+                  <Copy size={12} /><span>{t("复制 JSON")}</span>
                 </StudioButton>
               )}
             </div>
@@ -1107,7 +1166,7 @@ export function DataCenterView({
                   data={detailRecord.payload}
                   defaultExpandDepth={3}
                   maxHeight={380}
-                  onCopy={() => onNotice({ state: "success", title: "已复制记录 JSON" })}
+                  onCopy={() => onNotice({ state: "success", title: t("已复制记录 JSON") })}
                 />
               )
             ) : (
@@ -1115,7 +1174,7 @@ export function DataCenterView({
                 data={detailRecord.payload}
                 defaultExpandDepth={3}
                 maxHeight={380}
-                onCopy={() => onNotice({ state: "success", title: "已复制记录 JSON" })}
+                onCopy={() => onNotice({ state: "success", title: t("已复制记录 JSON") })}
               />
             )}
           </div>
@@ -1130,14 +1189,14 @@ export function DataCenterView({
           className="workbench-modal"
           wrapStyle={{ zIndex: 1110 }}
           maskStyle={{ zIndex: 1109 }}
-          title={`补推至外部连接器 (${redeliverTargetIds.length} 条)`}
+          title={t("补推至外部连接器 ({count} 条)", { count: redeliverTargetIds.length })}
           getChildrenPopupContainer={() => document.body}
           closable={!redeliverBusy}
           onCancel={() => { if (!redeliverBusy) setRedeliverTargetIds(null); }}
           footer={
             <div className="workflow-delete-actions">
               <StudioButton className="studio-button" disabled={redeliverBusy} onClick={() => setRedeliverTargetIds(null)}>
-                取消
+                {t("取消")}
               </StudioButton>
               <StudioButton
                 className="studio-button primary-button"
@@ -1145,55 +1204,59 @@ export function DataCenterView({
                 onClick={() => void submitRedeliver()}
               >
                 {redeliverBusy ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
-                <span>{redeliverBusy ? "补推中…" : "确认补推"}</span>
+                <span>{redeliverBusy ? t("补推中…") : t("确认补推")}</span>
               </StudioButton>
             </div>
           }
         >
           <div className="grid gap-3">
             <div className="desktop-connector-field">
-              <label>目标连接器</label>
+              <label>{t("目标连接器")}</label>
               <StudioSelect
                 value={redeliverProfileId}
                 onChange={(val: string) => setRedeliverProfileId(val)}
               >
-                {outputTargets.map((t) => (
-                  <StudioSelect.Option key={t.id} value={t.id}>
-                    {t.name} ({OUTPUT_TARGET_KIND_LABELS[t.kind]}{t.summary ? ` · ${t.summary}` : ""})
+                {outputTargets.map((target) => (
+                  <StudioSelect.Option key={target.id} value={target.id}>
+                    {target.name} ({t(OUTPUT_TARGET_KIND_LABELS[target.kind])}{target.summary ? ` · ${target.summary}` : ""})
                   </StudioSelect.Option>
                 ))}
               </StudioSelect>
             </div>
             <div className="desktop-connector-field">
-              <label>投递粒度</label>
+              <label>{t("投递粒度")}</label>
               <StudioSelect
                 value={redeliverMode}
                 onChange={(val: "per_record" | "batch") => setRedeliverMode(val)}
               >
-                <StudioSelect.Option value="per_record">逐条发送</StudioSelect.Option>
-                <StudioSelect.Option value="batch">按批打包发送</StudioSelect.Option>
+                <StudioSelect.Option value="per_record">{t("逐条发送")}</StudioSelect.Option>
+                <StudioSelect.Option value="batch">{t("按批打包发送")}</StudioSelect.Option>
               </StudioSelect>
             </div>
             {selectedProfile && (
               <div className="desktop-connector-field">
                 <label>
-                  覆盖目标地址 (可选 · {
-                    selectedProfile.kind === "kafka" ? "Topic"
-                      : selectedProfile.kind === "rabbitmq" ? "Routing Key"
-                        : selectedProfile.kind === "redis_stream" ? "Stream Key"
-                          : "Webhook URL"
-                  })
+                  {t("覆盖目标地址 (可选 · {field})", {
+                    field:
+                      selectedProfile.kind === "kafka"
+                        ? "Topic"
+                        : selectedProfile.kind === "rabbitmq"
+                          ? "Routing Key"
+                          : selectedProfile.kind === "redis_stream"
+                            ? "Stream Key"
+                            : "Webhook URL",
+                  })}
                 </label>
                 <input
                   className="desktop-field-input"
-                  placeholder="留空则使用连接器默认配置"
+                  placeholder={t("留空则使用连接器默认配置")}
                   value={redeliverDestOverride}
                   onChange={(e) => setRedeliverDestOverride(e.target.value)}
                 />
               </div>
             )}
             <div className="desktop-schedule-toggle-row">
-              <span>附加任务元数据信封</span>
+              <span>{t("附加任务元数据信封")}</span>
               <Switch size="small" checked={redeliverEnvelope} onChange={setRedeliverEnvelope} />
             </div>
           </div>
@@ -1208,20 +1271,27 @@ export function DataCenterView({
           className="workbench-modal"
           wrapStyle={{ zIndex: 1110 }}
           maskStyle={{ zIndex: 1109 }}
-          title="删除采集数据"
+          title={t("删除采集数据")}
           getChildrenPopupContainer={() => document.body}
           closable={!deleting}
           onCancel={() => { if (!deleting) setDeleteConfirm(null); }}
           footer={
             <div className="workflow-delete-actions">
-              <StudioButton className="studio-button" disabled={deleting} onClick={() => setDeleteConfirm(null)}>取消</StudioButton>
+              <StudioButton className="studio-button" disabled={deleting} onClick={() => setDeleteConfirm(null)}>
+                {t("取消")}
+              </StudioButton>
               <StudioButton className="studio-button danger-button" disabled={deleting} onClick={() => void confirmDeleteRecords()}>
-                {deleting ? "正在删除…" : "确认删除"}
+                {deleting ? t("正在删除…") : t("确认删除")}
               </StudioButton>
             </div>
           }
         >
-          <p className="m-0">确认永久删除 <strong>{deleteConfirm.label}</strong>？</p>
+          <p className="m-0">
+            {renderBoldValue(
+              t("确认永久删除 {target}？", { target: BOLD_TOKEN }),
+              deleteConfirm.label,
+            )}
+          </p>
           <div className="desktop-delete-cache-option">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <Checkbox
@@ -1229,21 +1299,21 @@ export function DataCenterView({
                 disabled={deleting}
                 onChange={(checked) => setDeleteWithCache(Boolean(checked))}
               >
-                一并删除该数据关联的缓存记录（去重标记）
+                {t("一并删除该数据关联的缓存记录（去重标记）")}
               </Checkbox>
               {deleteConfirmCacheCount > 0 && (
                 <span className="desktop-badge desktop-badge-accent">
-                  已关联 {deleteConfirmCacheCount} 条缓存键
+                  {t("已关联 {count} 条缓存键", { count: deleteConfirmCacheCount })}
                 </span>
               )}
             </div>
             <p className="desktop-delete-cache-hint">
               {deleteWithCache
-                ? "将同步清理对应的本地 SQLite / Redis / Memcached 去重缓存；清理后下次运行流程可重新采集这些记录。"
-                : "仅删除数据中心记录并保留去重缓存标记，下次增量运行流程时仍会跳过这些已采集过的条目。"}
+                ? t("将同步清理对应的本地 SQLite / Redis / Memcached 去重缓存；清理后下次运行流程可重新采集这些记录。")
+                : t("仅删除数据中心记录并保留去重缓存标记，下次增量运行流程时仍会跳过这些已采集过的条目。")}
             </p>
           </div>
-          <p className="mt-2.5 text-xs text-[var(--muted)]">此操作不会影响任务中心与计划任务历史运行记录。</p>
+          <p className="mt-2.5 text-xs text-[var(--muted)]">{t("此操作不会影响任务中心与计划任务历史运行记录。")}</p>
         </Modal>
       )}
     </section>

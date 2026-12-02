@@ -1,4 +1,6 @@
-import { GFlowWorkflow, NODE_SPEC_MAP } from "@/protocol/types";
+import { getLocale, t, translateRuntimeMessage } from "@/i18n";
+import { localizeNodeSpec } from "@/i18n/nodeSpecsI18n";
+import { GFlowWorkflow, NODE_SPEC_MAP, nodeDisplayName } from "@/protocol/types";
 
 export interface DiagnosticIssue {
   nodeId?: string;
@@ -11,13 +13,13 @@ const TOKEN_SCAN_RE = /\{\{\s*([a-zA-Z0-9_$.]+)/g;
 export function analyzeWorkflowDiagnostics(workflow: GFlowWorkflow): DiagnosticIssue[] {
   const issues: DiagnosticIssue[] = [];
   if (workflow.nodes.length === 0) {
-    issues.push({ severity: "warning", message: "画布为空，请从左侧拖入节点或使用右侧 Agent 自动生成。" });
+    issues.push({ severity: "warning", message: t("画布为空，请从左侧拖入节点或使用右侧 Agent 自动生成。") });
     return issues;
   }
 
   const startNodes = workflow.nodes.filter((n) => n.type === "flow.start");
   if (startNodes.length === 0) {
-    issues.push({ severity: "warning", message: "缺少「流程入口与环境 (flow.start)」节点，将默认从首个无入边节点启动。" });
+    issues.push({ severity: "warning", message: t("缺少「流程入口与环境 (flow.start)」节点，将默认从首个无入边节点启动。") });
   }
 
   const knownSlugs = new Set<string>(["$input", "input", "$state", "state", "$loop", "loop", "$error", "error"]);
@@ -28,28 +30,35 @@ export function analyzeWorkflowDiagnostics(workflow: GFlowWorkflow): DiagnosticI
 
   const connectedTargets = new Set(workflow.edges.map((e) => e.target));
   const connectedSources = new Set(workflow.edges.map((e) => e.source));
+  const locale = getLocale();
 
   for (const node of workflow.nodes) {
-    const spec = NODE_SPEC_MAP[node.type];
+    const rawSpec = NODE_SPEC_MAP[node.type];
+    const spec = rawSpec ? localizeNodeSpec(rawSpec, locale) : undefined;
+    const displayLabel = nodeDisplayName(node);
     if (!spec) {
       issues.push({ nodeId: node.id, severity: "error", message: node.type.startsWith("custom.")
-        ? `缺少封装节点 ${node.type}，请从节点库重新安装。` : `未知的节点类型: ${node.type}` });
+        ? t("缺少封装节点 {type}，请从节点库重新安装。", { type: node.type })
+        : t("未知的节点类型: {type}", { type: node.type }) });
       continue;
     }
     if (spec.packageId && (spec.available === false || node.packageDigest && node.packageDigest !== spec.digest)) {
-      issues.push({ nodeId: node.id, severity: "error", message: `「${node.label}」缺少依赖或所需版本，请重新安装节点包。` });
+      issues.push({ nodeId: node.id, severity: "error", message: t("「{label}」缺少依赖或所需版本，请重新安装节点包。", { label: displayLabel }) });
     }
     if (!node.disabled && spec.availability && !spec.availability.usable) {
+      const reason = spec.availability.reason
+        ? translateRuntimeMessage(spec.availability.reason)
+        : t("请在节点管理器中配置并启用。");
       issues.push({
         nodeId: node.id,
         severity: "error",
-        message: `「${node.label}」当前不可用：${spec.availability.reason || "请在节点管理器中配置并启用。"}`,
+        message: t("「{label}」当前不可用：{reason}", { label: displayLabel, reason }),
       });
     }
 
     if (!spec.isEntry && !node.parentId && workflow.nodes.length > 1) {
       if (!connectedTargets.has(node.id) && !connectedSources.has(node.id)) {
-        issues.push({ nodeId: node.id, severity: "warning", message: `节点「${node.label}」尚未连接至主流程。` });
+        issues.push({ nodeId: node.id, severity: "warning", message: t("节点「{label}」尚未连接至主流程。", { label: displayLabel }) });
       }
     }
 
@@ -64,10 +73,10 @@ export function analyzeWorkflowDiagnostics(workflow: GFlowWorkflow): DiagnosticI
       const val = node.config?.[p.key];
       if (p.kind === "locator") {
         if (!val || (!val.selector && !val.$kind && typeof val !== "string")) {
-          issues.push({ nodeId: node.id, severity: "error", message: `「${node.label}」缺少必填定位器: ${p.label}` });
+          issues.push({ nodeId: node.id, severity: "error", message: t("「{label}」缺少必填定位器: {param}", { label: displayLabel, param: p.label }) });
         }
       } else if (val === undefined || val === null || val === "") {
-        issues.push({ nodeId: node.id, severity: "error", message: `「${node.label}」缺少必填参数: ${p.label}` });
+        issues.push({ nodeId: node.id, severity: "error", message: t("「{label}」缺少必填参数: {param}", { label: displayLabel, param: p.label }) });
       }
     }
 
@@ -81,7 +90,7 @@ export function analyzeWorkflowDiagnostics(workflow: GFlowWorkflow): DiagnosticI
         issues.push({
           nodeId: node.id,
           severity: "warning",
-          message: `「${node.label}」引用了不存在的变量标识: ${rootRef}`,
+          message: t("「{label}」引用了不存在的变量标识: {rootRef}", { label: displayLabel, rootRef }),
         });
       }
     }

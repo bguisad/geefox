@@ -4,6 +4,7 @@ import { saveDraft } from "@/engine/workflowDrafts";
 import type { AgentChangesReport } from "@/components/agent/AgentChanges";
 import { summarizeAgentChanges } from "@/components/agent/AgentChanges";
 import { patchWorkflow, useWorkflowStore, workflowSessionId, workspaceSessionId } from "./useWorkflowStore";
+import { t, getLocale, translateRuntimeMessage } from "@/i18n";
 import type { GFlowWorkflow, GraphPatchOp, RunReceipt, WorkflowOperation, WorkflowOperationResult } from "@/protocol/types";
 
 export interface LLMFormConfig {
@@ -187,7 +188,7 @@ function summarizeThread(thread: AgentThreadRecord): AgentThreadSummary {
   return summary;
 }
 
-function deriveTitle(messages: AgentFeedItem[], fallback = "新对话"): string {
+function deriveTitle(messages: AgentFeedItem[], fallback = t("新对话")): string {
   for (const item of messages) {
     if (item.role !== "user") continue;
     const text = item.parts.find((p): p is { type: "text"; content: string } => p.type === "text")?.content?.trim();
@@ -848,11 +849,12 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
           sessionId: workflowSessionId(workflow.id),
           workspaceSessionId,
           llmConfig: llmCfg?.apiKey ? llmCfg : undefined,
+          locale: getLocale(),
         }),
       });
 
       if (!resp.ok || !resp.body) {
-        throw new Error(`Agent HTTP ${resp.status} — 请确认 geefox-agent (:8766) 已启动`);
+        throw new Error(t("Agent HTTP {status} — 请确认 geefox-agent (:8766) 已启动", { status: resp.status }));
       }
 
       let receivedTerminal = false;
@@ -944,7 +946,7 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
             body: JSON.stringify(result),
             signal: controller.signal,
           });
-          if (!ack.ok) throw new Error("Agent 未收到流程操作结果，已停止后续编排。");
+          if (!ack.ok) throw new Error(t("Agent 未收到流程操作结果，已停止后续编排。"));
           continue;
         }
         if (evt.type === "tool_call") {
@@ -993,7 +995,7 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
         receiveEvent(evt);
         if (receivedTerminal) break;
       }
-      if (!receivedTerminal) throw new Error("Agent 连接提前结束，已收到的画布改动仍可撤销。");
+      if (!receivedTerminal) throw new Error(t("Agent 连接提前结束，已收到的画布改动仍可撤销。"));
     } catch (error) {
       finalStatus = "error";
       if (controller.signal.aborted) {
@@ -1004,8 +1006,11 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
         dropPendingText();
         receiveEvent({ type: "text_delta", content: remaining, turnId });
       }
-      const message = controller.signal.aborted ? "已停止生成。"
-        : error instanceof Error ? error.message : "Agent 请求失败";
+      const message = controller.signal.aborted
+        ? t("已停止生成。")
+        : error instanceof Error
+          ? translateRuntimeMessage(error.message)
+          : t("Agent 请求失败");
       receiveEvent({ type: "error", content: message });
     } finally {
       controller.signal.removeEventListener("abort", onAbort);

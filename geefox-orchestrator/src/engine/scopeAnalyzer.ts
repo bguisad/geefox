@@ -1,9 +1,11 @@
+import { t } from "@/i18n";
 import {
   CATEGORY_MAP,
   FieldSchema,
   GFlowNode,
   GFlowWorkflow,
   NODE_SPEC_MAP,
+  nodeDisplayName,
   PrimitiveType,
   StructuredFieldSpec,
   TypeDescriptor,
@@ -154,7 +156,7 @@ function buildSchemaChildren(
     return [
       {
         id: `${basePath}.0`,
-        label: "[0] 首条元素",
+        label: t("[0] 首条元素"),
         path: `${basePath}.0`,
         type: descriptor.items?.type || "any",
         badge: descriptor.items?.type || "item",
@@ -313,13 +315,13 @@ export function computeReachableScopeGroups(
       const itemPath = `${container.slug}.item`;
       groups.push({
         groupKey: `loop_${container.id}`,
-        groupTitle: `循环作用域 · ${container.label}`,
+        groupTitle: t("循环作用域 · {label}", { label: nodeDisplayName(container) }),
         groupSubtitle: `#${container.slug}`,
         color: loopColor,
         items: [
           {
             id: itemPath,
-            label: "item (当前迭代项)",
+            label: t("item (当前迭代项)"),
             path: itemPath,
             type: itemDesc.type,
             badge: itemDesc.type,
@@ -328,7 +330,7 @@ export function computeReachableScopeGroups(
           },
           {
             id: `${container.slug}.index`,
-            label: "index (当前下标 0..N)",
+            label: t("index (当前下标 0..N)"),
             path: `${container.slug}.index`,
             type: "number",
             badge: "number",
@@ -336,7 +338,7 @@ export function computeReachableScopeGroups(
           },
           {
             id: `${container.slug}.page`,
-            label: "page (当前页码 1..N)",
+            label: t("page (当前页码 1..N)"),
             path: `${container.slug}.page`,
             type: "number",
             badge: "number",
@@ -351,13 +353,13 @@ export function computeReachableScopeGroups(
     const errColor = "#f59e0b";
     groups.push({
       groupKey: "catch_error",
-      groupTitle: "异常捕获上下文 ($error)",
-      groupSubtitle: "Catch 分支专用",
+      groupTitle: t("异常捕获上下文 ($error)"),
+      groupSubtitle: t("Catch 分支专用"),
       color: errColor,
       items: [
         {
           id: "$error.message",
-          label: "message (报错详情)",
+          label: t("message (报错详情)"),
           path: "$error.message",
           type: "string",
           badge: "string",
@@ -365,7 +367,7 @@ export function computeReachableScopeGroups(
         },
         {
           id: "$error.nodeSlug",
-          label: "nodeSlug (出错节点标识)",
+          label: t("nodeSlug (出错节点标识)"),
           path: "$error.nodeSlug",
           type: "string",
           badge: "string",
@@ -387,13 +389,13 @@ export function computeReachableScopeGroups(
 
     groups.push({
       groupKey: `node_${upNode.id}`,
-      groupTitle: upNode.label,
+      groupTitle: nodeDisplayName(upNode),
       groupSubtitle: `#${upNode.slug} · ${upNode.type}`,
       color,
       items: [
         {
           id: upNode.slug,
-          label: `${upNode.slug} (节点整体输出)`,
+          label: t("{slug} (节点整体输出)", { slug: upNode.slug }),
           path: upNode.slug,
           type: schema.type,
           badge: schema.type,
@@ -437,8 +439,8 @@ export function computeReachableScopeGroups(
   if (stateItems.length > 0) {
     groups.push({
       groupKey: "workflow_state",
-      groupTitle: "全局状态槽 ($state)",
-      groupSubtitle: "跨循环协程安全持久化",
+      groupTitle: t("全局状态槽 ($state)"),
+      groupSubtitle: t("跨循环协程安全持久化"),
       color: "#9333ea",
       items: stateItems,
     });
@@ -447,8 +449,8 @@ export function computeReachableScopeGroups(
   if (workflow.inputs && workflow.inputs.length > 0) {
     groups.push({
       groupKey: "workflow_inputs",
-      groupTitle: "工作流外部入参 ($input)",
-      groupSubtitle: "启动时动态注入",
+      groupTitle: t("工作流外部入参 ($input)"),
+      groupSubtitle: t("启动时动态注入"),
       color: "#0ea5e9",
       items: workflow.inputs.map((inp) => ({
         id: `$input.${inp.name}`,

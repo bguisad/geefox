@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { t } from "@/i18n";
 import {
   loadExtensionSpecs,
   type BundleV2TestResult,
@@ -40,7 +41,7 @@ export async function checkedResponse(response: Response) {
     const detail = data?.detail;
     throw new Error(typeof detail === "string" ? detail
       : Array.isArray(detail) ? detail.map(item => [item.loc?.slice(1).join("."), item.msg].filter(Boolean).join(" · ")).join("\n")
-      : "Actuator 暂未提供节点管理服务。");
+      : t("Actuator 暂未提供节点管理服务。"));
   }
   return response;
 }

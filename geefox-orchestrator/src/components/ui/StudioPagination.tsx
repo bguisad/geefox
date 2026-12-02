@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react";
+import { useI18n } from "@/i18n";
 
 export type PaginationToken = number | "jump-prev" | "jump-next";
 
@@ -37,19 +38,23 @@ export function StudioPagination({
   page,
   totalPages,
   totalItems,
-  itemUnit = "条",
+  itemUnit,
   summary,
   onPageChange,
   disabled = false,
   compact = false,
-  ariaLabel = "分页导航",
+  ariaLabel,
   className = "",
   as = "footer",
   hideControlsWhenSinglePage = false,
 }: StudioPaginationProps) {
+  const { t, tc } = useI18n();
   const safeTotal = Math.max(1, Math.floor(totalPages || 1));
   const safePage = Math.min(safeTotal, Math.max(1, Math.floor(page || 1)));
   const [jumpDraft, setJumpDraft] = useState("");
+  const resolvedUnit = itemUnit ? t(itemUnit) : t("条");
+  const resolvedAriaLabel = ariaLabel ? t(ariaLabel) : t("分页导航");
+  const jumpPageSuffix = tc("pagination", "页");
 
   const items = buildPageItems(safePage, safeTotal);
   const showControls = !hideControlsWhenSinglePage || safeTotal > 1;
@@ -81,11 +86,16 @@ export function StudioPagination({
 
   const defaultSummary =
     totalItems !== undefined
-      ? `第 ${safePage} / ${safeTotal} 页 · 共 ${totalItems} ${itemUnit}`
-      : `第 ${safePage} / ${safeTotal} 页`;
+      ? t("第 {page} / {totalPages} 页 · 共 {total} {unit}", {
+          page: safePage,
+          totalPages: safeTotal,
+          total: totalItems,
+          unit: resolvedUnit,
+        })
+      : t("第 {page} / {totalPages} 页", { page: safePage, totalPages: safeTotal });
 
   return (
-    <Root className={rootClassName} aria-label={ariaLabel}>
+    <Root className={rootClassName} aria-label={resolvedAriaLabel}>
       <div className="gf-pagination-summary" aria-live="polite">
         {summary ?? defaultSummary}
       </div>
@@ -95,13 +105,13 @@ export function StudioPagination({
           <button
             type="button"
             className="gf-pagination-btn gf-pagination-nav"
-            aria-label="上一页"
-            title="上一页"
+            aria-label={t("上一页")}
+            title={t("上一页")}
             disabled={disabled || safePage <= 1}
             onClick={() => goTo(safePage - 1)}
           >
             <ChevronLeft size={14} aria-hidden="true" />
-            {!compact && <span>上一页</span>}
+            {!compact && <span>{t("上一页")}</span>}
           </button>
 
           <div className="gf-pagination-pages" role="list">
@@ -113,8 +123,8 @@ export function StudioPagination({
                     key="jump-prev"
                     type="button"
                     className="gf-pagination-btn gf-pagination-jump"
-                    aria-label="向前 5 页"
-                    title="向前 5 页"
+                    aria-label={t("向前 5 页")}
+                    title={t("向前 5 页")}
                     disabled={disabled}
                     onClick={() => goTo(target)}
                   >
@@ -130,8 +140,8 @@ export function StudioPagination({
                     key="jump-next"
                     type="button"
                     className="gf-pagination-btn gf-pagination-jump"
-                    aria-label="向后 5 页"
-                    title="向后 5 页"
+                    aria-label={t("向后 5 页")}
+                    title={t("向后 5 页")}
                     disabled={disabled}
                     onClick={() => goTo(target)}
                   >
@@ -146,7 +156,7 @@ export function StudioPagination({
                   key={item}
                   type="button"
                   className={`gf-pagination-btn gf-pagination-page ${active ? "is-active" : ""}`}
-                  aria-label={`第 ${item} 页`}
+                  aria-label={t("第 {page} 页", { page: item })}
                   aria-current={active ? "page" : undefined}
                   disabled={disabled}
                   onClick={() => goTo(item)}
@@ -160,23 +170,23 @@ export function StudioPagination({
           <button
             type="button"
             className="gf-pagination-btn gf-pagination-nav"
-            aria-label="下一页"
-            title="下一页"
+            aria-label={t("下一页")}
+            title={t("下一页")}
             disabled={disabled || safePage >= safeTotal}
             onClick={() => goTo(safePage + 1)}
           >
-            {!compact && <span>下一页</span>}
+            {!compact && <span>{t("下一页")}</span>}
             <ChevronRight size={14} aria-hidden="true" />
           </button>
 
           {safeTotal > 1 && (
             <label className="gf-pagination-jumper">
-              <span>跳至</span>
+              <span>{t("跳至")}</span>
               <input
                 type="text"
                 inputMode="numeric"
                 className="gf-pagination-jump-input"
-                aria-label="跳转页码"
+                aria-label={t("跳转页码")}
                 placeholder={String(safePage)}
                 value={jumpDraft}
                 disabled={disabled}
@@ -192,7 +202,7 @@ export function StudioPagination({
                 }}
                 onBlur={commitJump}
               />
-              <span>页</span>
+              {jumpPageSuffix && <span>{jumpPageSuffix}</span>}
             </label>
           )}
         </div>

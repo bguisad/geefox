@@ -48,6 +48,8 @@ import {
 import { AgentChanges } from "./AgentChanges";
 import { useNodeCatalog } from "@/engine/nodePackages";
 import { openNodeManager } from "@/store/useNodeManagerStore";
+import { useI18n, t, tc, formatDateTime, translateRuntimeMessage } from "@/i18n";
+import { localizeNodeSpec } from "@/i18n/nodeSpecsI18n";
 import { NODE_SPEC_MAP, type WorkflowOperation, type WorkflowOperationResult } from "@/protocol/types";
 
 const EMPTY_THREADS: AgentThreadSummary[] = [];
@@ -56,7 +58,7 @@ const EMPTY_FEED: AgentFeedItem[] = [];
 function formatThreadTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString("zh-CN", {
+  return formatDateTime(iso, {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -68,11 +70,11 @@ function formatThreadTime(iso: string): string {
 const STORAGE_KEY = "geefox_llm_config_v1";
 
 const MARKDOWN_PLUGINS = [remarkGfm];
-const QUICK_PROMPTS = [
+const QUICK_PROMPT_KEYS = [
   "帮我爬取 https://www.baidu.com 上的最新热搜的标题和url",
   "帮我爬取 https://blog.netlab.360.com 的最新的十条文章的详情",
-];
-const TOOL_LABELS: Record<string, string> = {
+] as const;
+const TOOL_LABEL_KEYS: Record<string, string> = {
   actuator_recon_page: "勘探页面",
   actuator_interact_and_recon: "操作并检查页面",
   actuator_test_locator: "验证元素定位",
@@ -99,9 +101,10 @@ const TOOL_LABELS: Record<string, string> = {
 };
 
 function AgentThinking() {
+  useI18n();
   return <div className="agent-thinking" role="status">
     <BrainCircuit size={15} strokeWidth={1.7} aria-hidden="true" />
-    <span>思考中</span>
+    <span>{t("思考中")}</span>
     <span className="agent-thinking-dots" aria-hidden="true"><i /><i /><i /></span>
   </div>;
 }
@@ -128,6 +131,7 @@ function NodeSetupCard({
   previouslyAnswered?: boolean;
   onContinue: (reply: string) => void;
 }) {
+  const { locale } = useI18n();
   useNodeCatalog();
   const [continued, setContinued] = useState(previouslyAnswered);
   useEffect(() => {
@@ -137,38 +141,43 @@ function NodeSetupCard({
   const allReady = items.length > 0 && items.every((item) => NODE_SPEC_MAP[item.nodeType]?.availability?.usable ?? item.usable);
 
   return (
-    <section className="agent-setup-card" aria-label="所需节点配置引导">
+    <section className="agent-setup-card" aria-label={t("所需节点配置引导")}>
       <header className="agent-setup-head">
         <AlertTriangle size={15} aria-hidden="true" />
         <div>
-          <h3>需要先配置并启用节点</h3>
-          {payload.summary && <p>{payload.summary}</p>}
+          <h3>{t("需要先配置并启用节点")}</h3>
+          {payload.summary && <p>{translateRuntimeMessage(payload.summary)}</p>}
         </div>
       </header>
       <div className="agent-setup-list">
         {items.map((item) => {
-          const live = NODE_SPEC_MAP[item.nodeType]?.availability;
+          const rawSpec = NODE_SPEC_MAP[item.nodeType];
+          const localizedSpec = rawSpec ? localizeNodeSpec(rawSpec, locale) : undefined;
+          const live = rawSpec?.availability;
           const status = live?.status ?? item.status;
           const usable = live ? live.usable : item.usable;
           const reason = live?.reason || item.reason;
+          const nodeLabel = !item.label || (rawSpec && item.label === rawSpec.label)
+            ? (localizedSpec?.label || item.label || item.nodeType)
+            : item.label;
           const statusText = usable
-            ? "已就绪"
+            ? t("已就绪")
             : status === "needs_config"
-              ? "待配置"
+              ? t("待配置")
               : status === "config_invalid"
-                ? "配置异常"
+                ? t("配置异常")
                 : status === "disabled"
-                  ? "已停用"
-                  : "不可用";
+                  ? t("已停用")
+                  : t("不可用");
           return (
             <div key={item.nodeType} className="agent-setup-row" data-usable={usable ? "true" : "false"}>
               <div className="agent-setup-row-info">
                 <div className="agent-setup-row-title">
-                  <strong>{item.label || item.nodeType}</strong>
+                  <strong>{nodeLabel}</strong>
                   <code>{item.nodeType}</code>
                   <span className="nm-status-pill" data-status={usable ? "available" : status}>{statusText}</span>
                 </div>
-                {reason && <p>{reason}</p>}
+                {reason && <p>{translateRuntimeMessage(reason)}</p>}
               </div>
               <StudioButton
                 type="button"
@@ -181,7 +190,7 @@ function NodeSetupCard({
                   workflowContext: useWorkflowStore.getState().workflow,
                 })}
               >
-                <SlidersHorizontal size={13} /><span>去配置</span>
+                <SlidersHorizontal size={13} /><span>{t("去配置")}</span>
               </StudioButton>
             </div>
           );
@@ -194,10 +203,10 @@ function NodeSetupCard({
           disabled={disabled || continued}
           onClick={() => {
             setContinued(true);
-            onContinue("我已在节点管理器完成所需节点的配置并启用，请继续为我编排流程。");
+            onContinue(t("我已在节点管理器完成所需节点的配置并启用，请继续为我编排流程。"));
           }}
         >
-          <CheckCircle2 size={14} /><span>{continued ? "已通知 Agent 继续" : allReady ? "配置已就绪，继续编排" : "我已配置完成，继续编排"}</span>
+          <CheckCircle2 size={14} /><span>{continued ? t("已通知 Agent 继续") : allReady ? t("配置已就绪，继续编排") : t("我已配置完成，继续编排")}</span>
         </StudioButton>
       </div>
     </section>
@@ -215,6 +224,7 @@ function AgentQuestionCard({
   previouslyAnswered?: boolean;
   onSubmit: (reply: string) => void;
 }) {
+  useI18n();
   const [selections, setSelections] = useState<Record<string, string[]>>({});
   const [customInputs, setCustomInputs] = useState<Record<string, string>>({});
   const [submitted, setSubmitted] = useState(previouslyAnswered);
@@ -240,22 +250,23 @@ function AgentQuestionCard({
 
   const handleSubmit = () => {
     if (!canSubmit || submitted || disabled) return;
+    const sep = t("、");
     const lines = questions.map((q) => {
       const chosen = (selections[q.id] ?? []).map((val) => q.options.find((o) => o.value === val)?.label ?? val);
       const custom = customInputs[q.id]?.trim();
       if (custom) chosen.push(custom);
-      return `- ${q.question}：${chosen.join("、")}`;
+      return t("- {question}：{answers}", { question: q.question, answers: chosen.join(sep) });
     });
     setSubmitted(true);
-    onSubmit(`我的选择如下：\n${lines.join("\n")}\n请按以上选择继续为我编排流程。`);
+    onSubmit(t("我的选择如下：\n{lines}\n请按以上选择继续为我编排流程。", { lines: lines.join("\n") }));
   };
 
   return (
-    <section className="agent-question-card" aria-label={payload.title || "方案选项确认"}>
+    <section className="agent-question-card" aria-label={payload.title || t("方案选项确认")}>
       <header className="agent-question-head">
         <HelpCircle size={15} aria-hidden="true" />
         <div>
-          <h3>{payload.title || "请确认实现方案"}</h3>
+          <h3>{payload.title || t("请确认实现方案")}</h3>
           {payload.description && <p>{payload.description}</p>}
         </div>
       </header>
@@ -266,7 +277,7 @@ function AgentQuestionCard({
             <div key={q.id} className="agent-question-block">
               <div className="agent-question-title">
                 <span>{q.question}</span>
-                {q.multiSelect && <small>可多选</small>}
+                {q.multiSelect && <small>{t("可多选")}</small>}
               </div>
               <div className="agent-question-options">
                 {q.options.map((opt) => {
@@ -282,7 +293,7 @@ function AgentQuestionCard({
                     >
                       <div className="agent-question-option-top">
                         <strong>{opt.label}</strong>
-                        {opt.recommended && <span className="agent-question-rec">推荐</span>}
+                        {opt.recommended && <span className="agent-question-rec">{t("推荐")}</span>}
                       </div>
                       {opt.description && <p>{opt.description}</p>}
                     </button>
@@ -296,7 +307,7 @@ function AgentQuestionCard({
                     disabled={disabled || submitted}
                     value={customInputs[q.id] ?? ""}
                     onChange={(val) => setCustomInputs((prev) => ({ ...prev, [q.id]: val }))}
-                    placeholder="或输入自定义要求（可选）"
+                    placeholder={t("或输入自定义要求（可选）")}
                   />
                 </div>
               )}
@@ -311,7 +322,7 @@ function AgentQuestionCard({
           disabled={disabled || submitted || !canSubmit}
           onClick={handleSubmit}
         >
-          <Send size={13} /><span>{submitted ? "已提交选择" : "提交选择并继续"}</span>
+          <Send size={13} /><span>{submitted ? t("已提交选择") : t("提交选择并继续")}</span>
         </StudioButton>
       </div>
     </section>
@@ -321,7 +332,7 @@ function AgentQuestionCard({
 function formatScheduleRunTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString("zh-CN", {
+  return formatDateTime(iso, {
     month: "2-digit",
     day: "2-digit",
     weekday: "short",
@@ -340,6 +351,7 @@ function ScheduleActionCard({
   disabled: boolean;
   onResolve: (patch: Partial<ScheduleActionPayload>) => void;
 }) {
+  useI18n();
   const options: ScheduleDraftPayload[] = payload.suggested
     ? [payload.suggested]
     : (payload.presets ?? []);
@@ -375,8 +387,8 @@ function ScheduleActionCard({
   };
 
   if (isCreated) {
-    const scheduleName = String(createdRecord?.name || payload.ruleName || "计划任务");
-    const summary = String(createdRecord?.summary || payload.summary || "已启用定时下发");
+    const scheduleName = String(createdRecord?.name || payload.ruleName || t("计划任务"));
+    const summary = String(createdRecord?.summary || payload.summary || t("已启用定时下发"));
     const nextRuns = (payload.nextRuns?.length
       ? payload.nextRuns
       : typeof createdRecord?.nextRunAt === "string"
@@ -384,29 +396,29 @@ function ScheduleActionCard({
         : []);
     const overlapPolicy = String(createdRecord?.overlapPolicy || "skip");
     return (
-      <section className="agent-schedule-card" data-status="created" aria-label="计划任务已创建">
+      <section className="agent-schedule-card" data-status="created" aria-label={t("计划任务已创建")}>
         <header className="agent-schedule-head">
           <CalendarClock size={15} aria-hidden="true" />
           <div>
-            <h3>已创建计划任务</h3>
+            <h3>{t("已创建计划任务")}</h3>
             <p>{scheduleName} · {summary}</p>
           </div>
           <span className="agent-schedule-pill">
-            {overlapPolicy === "queue" ? "重叠时排队" : "重叠时跳过本次"}
+            {overlapPolicy === "queue" ? t("重叠时排队") : t("重叠时跳过本次")}
           </span>
         </header>
         {nextRuns.length > 0 && (
           <div className="agent-schedule-runs">
-            <span>下次触发：</span>
+            <span>{t("下次触发：")}</span>
             <time className="agent-schedule-time" dateTime={nextRuns[0]}>{formatScheduleRunTime(nextRuns[0])}</time>
           </div>
         )}
         <div className="agent-schedule-actions">
           <StudioButton type="button" className="studio-button" onClick={openScheduleEditor}>
-            <SlidersHorizontal size={12} /><span>调整计划</span>
+            <SlidersHorizontal size={12} /><span>{t("调整计划")}</span>
           </StudioButton>
           <StudioButton type="button" className="studio-button primary-button" onClick={openScheduleList}>
-            <ExternalLink size={12} /><span>查看计划任务</span>
+            <ExternalLink size={12} /><span>{t("查看计划任务")}</span>
           </StudioButton>
         </div>
       </section>
@@ -415,11 +427,11 @@ function ScheduleActionCard({
 
   if (payload.resolvedStatus === "dismissed") {
     return (
-      <section className="agent-schedule-card" data-status="dismissed" aria-label="已跳过计划任务设置">
+      <section className="agent-schedule-card" data-status="dismissed" aria-label={t("已跳过计划任务设置")}>
         <div className="agent-schedule-dismissed-row">
-          <span>暂不设置计划任务，后续可在主页或「计划任务」中随时配置。</span>
+          <span>{t("暂不设置计划任务，后续可在主页或「计划任务」中随时配置。")}</span>
           <StudioButton type="button" className="studio-button" onClick={openScheduleEditor}>
-            <span>自定义配置</span>
+            <span>{t("自定义配置")}</span>
           </StudioButton>
         </div>
       </section>
@@ -451,7 +463,7 @@ function ScheduleActionCard({
         }),
       });
       const data = await resp.json();
-      if (!resp.ok) throw new Error(typeof data?.detail === "string" ? data.detail : "创建计划任务失败");
+      if (!resp.ok) throw new Error(typeof data?.detail === "string" ? translateRuntimeMessage(data.detail) : t("创建计划任务失败"));
       onResolve({
         resolvedStatus: "created",
         createdSchedule: data,
@@ -460,18 +472,18 @@ function ScheduleActionCard({
       });
       window.dispatchEvent(new CustomEvent("geefox:schedules-changed", { detail: data }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "创建计划任务失败，请重试。");
+      setError(err instanceof Error ? translateRuntimeMessage(err.message) : t("创建计划任务失败，请重试。"));
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <section className="agent-schedule-card" data-status="proposed" aria-label={payload.title || "设置计划任务"}>
+    <section className="agent-schedule-card" data-status="proposed" aria-label={payload.title || t("设置计划任务")}>
       <header className="agent-schedule-head">
         <CalendarClock size={15} aria-hidden="true" />
         <div>
-          <h3>{payload.title || "是否需要设置计划任务？"}</h3>
+          <h3>{payload.title || t("是否需要设置计划任务？")}</h3>
           {payload.description && <p>{payload.description}</p>}
         </div>
       </header>
@@ -479,7 +491,7 @@ function ScheduleActionCard({
       {options.length > 0 && (
         <div className="agent-schedule-presets">
           {options.map((opt, idx) => {
-            const label = opt.label || opt.summary || opt.name || `方案 ${idx + 1}`;
+            const label = opt.label || opt.summary || opt.name || t("方案 {index}", { index: idx + 1 });
             return (
               <button
                 key={`${label}-${idx}`}
@@ -503,15 +515,15 @@ function ScheduleActionCard({
       {activeOption && (
         <div className="agent-schedule-preview">
           <div className="agent-schedule-preview-meta">
-            <span>规则：{activeOption.summary || activeOption.label}</span>
-            <span>重叠策略：{activeOption.overlapPolicy === "queue" ? "排队等待" : "跳过本次，等待下次"}</span>
+            <span>{t("规则：{rule}", { rule: activeOption.summary || activeOption.label || "" })}</span>
+            <span>{t("重叠策略：{policy}", { policy: activeOption.overlapPolicy === "queue" ? t("排队等待") : t("跳过本次，等待下次") })}</span>
             {(payload.proxyName || (payload.proxyMode && payload.proxyMode !== "inherit")) && (
-              <span>代理：{payload.proxyName || payload.proxyMode}</span>
+              <span>{t("代理：{proxy}", { proxy: payload.proxyName || payload.proxyMode || "" })}</span>
             )}
           </div>
           {activeOption.nextRuns && activeOption.nextRuns.length > 0 && (
             <div className="agent-schedule-runs">
-              <span>预计最近运行：</span>
+              <span>{t("预计最近运行：")}</span>
               <span className="agent-schedule-time">{activeOption.nextRuns.slice(0, 3).map(formatScheduleRunTime).join("  /  ")}</span>
             </div>
           )}
@@ -527,7 +539,7 @@ function ScheduleActionCard({
           disabled={submitting}
           onClick={() => onResolve({ resolvedStatus: "dismissed" })}
         >
-          <span>暂不需要</span>
+          <span>{t("暂不需要")}</span>
         </StudioButton>
         <StudioButton
           type="button"
@@ -535,7 +547,7 @@ function ScheduleActionCard({
           disabled={submitting}
           onClick={openScheduleEditor}
         >
-          <SlidersHorizontal size={12} /><span>自定义定时</span>
+          <SlidersHorizontal size={12} /><span>{t("自定义定时")}</span>
         </StudioButton>
         {activeOption && (
           <StudioButton
@@ -545,7 +557,7 @@ function ScheduleActionCard({
             onClick={() => void handleConfirm()}
           >
             {submitting ? <Loader2 size={12} className="animate-spin" /> : <CheckCircle2 size={12} />}
-            <span>{submitting ? "正在创建…" : "确认创建计划任务"}</span>
+            <span>{submitting ? t("正在创建…") : t("确认创建计划任务")}</span>
           </StudioButton>
         )}
       </div>
@@ -558,6 +570,7 @@ function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisa
   interactionDisabled: boolean; previouslyAnswered?: boolean; onSendReply: (text: string) => void;
   onResolveSchedule?: (patch: Partial<ScheduleActionPayload>) => void;
 }) {
+  useI18n();
   switch (part.type) {
     case "changes":
       return <AgentChanges report={part.report} />;
@@ -597,50 +610,51 @@ function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisa
       ) : <div className="copilot-user-text">{part.content}</div>;
     case "error":
       return (
-        <div role="alert" className="agent-alert"><AlertCircle size={16} aria-hidden="true" /><p>{part.content}</p></div>
+        <div role="alert" className="agent-alert"><AlertCircle size={16} aria-hidden="true" /><p>{translateRuntimeMessage(part.content)}</p></div>
       );
     case "tool_call": {
       const inspected = part.toolName === "actuator_inspect_step" || part.toolName === "actuator_replay_step";
       const result = part.result;
       const target = result?.target?.name || part.toolArgs?.name || part.toolArgs?.id || part.toolArgs?.nodeId || part.toolArgs?.selector;
       const failure = result?.error || result?.ok === false;
+      const toolLabelKey = TOOL_LABEL_KEYS[part.toolName];
       return (
         <div className="agent-tool">
           <div className="agent-tool-row">
             <span className="agent-tool-icon"><Wrench size={13} aria-hidden="true" /></span>
             <div className="agent-tool-copy">
-              <span data-tooltip={part.toolName}>{TOOL_LABELS[part.toolName] ?? part.toolName}</span>
+              <span data-tooltip={part.toolName}>{toolLabelKey ? tc("agentTool", toolLabelKey) : part.toolName}</span>
               {target && <code data-tooltip={target}>{target}</code>}
             </div>
             {result !== undefined ? (
-              failure ? <AlertCircle size={15} role="img" aria-label="工具执行失败" className="agent-tool-failed" />
-                : <CheckCircle2 size={15} role="img" aria-label="工具执行完成" className="agent-tool-completed" />
+              failure ? <AlertCircle size={15} role="img" aria-label={t("工具执行失败")} className="agent-tool-failed" />
+                : <CheckCircle2 size={15} role="img" aria-label={t("工具执行完成")} className="agent-tool-completed" />
             ) : streaming ? (
-              <Loader2 size={15} role="img" aria-label="工具执行中" className="agent-tool-running animate-spin" />
+              <Loader2 size={15} role="img" aria-label={t("工具执行中")} className="agent-tool-running animate-spin" />
             ) : null}
           </div>
           {result && (inspected || result.error) && (
-            <Disclosure className="agent-tool-details" label={inspected ? "查看步骤输入和输出" : "错误详情"}>
+            <Disclosure className="agent-tool-details" label={inspected ? t("查看步骤输入和输出") : t("错误详情")}>
               {result.pageRecovery && (
                 <p>
-                  {result.pageRecovery === "live" ? "使用原浏览器页面" : "已从原页面地址重新打开"}
-                  {result.replayMode === "tab_open" && " · 验证标签页打开"}
+                  {result.pageRecovery === "live" ? t("使用原浏览器页面") : t("已从原页面地址重新打开")}
+                  {result.replayMode === "tab_open" && ` · ${t("验证标签页打开")}`}
                 </p>
               )}
-              {(result.stepError || result.error) && <p>{result.stepError || result.error}</p>}
+              {(result.stepError || result.error) && <p>{translateRuntimeMessage((result.stepError || result.error)!)}</p>}
               {result.inputPreview && (
                 <div>
-                  <span>执行输入</span>
+                  <span>{t("执行输入")}</span>
                   <JsonViewer data={result.inputPreview} compact defaultExpandDepth={2} maxHeight={220} />
                 </div>
               )}
               {result.outputSample !== undefined && (
                 <div>
-                  <span>输出预览</span>
+                  <span>{t("输出预览")}</span>
                   <JsonViewer data={result.outputSample} compact defaultExpandDepth={2} maxHeight={220} />
                   {result.textPreviews?.map(({ path, originalLength, previewLength }) => (
                     <p key={JSON.stringify(path)}>
-                      <code>{path.join(".") || "输出值"}</code> · 原文 {originalLength} 字符，预览 {previewLength} 字符
+                      <code>{path.join(".") || t("输出值")}</code> · {t("原文 {original} 字符，预览 {preview} 字符", { original: originalLength, preview: previewLength })}
                     </p>
                   ))}
                 </div>
@@ -655,15 +669,15 @@ function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisa
       if (!dom) return null;
       const collection = dom.repeatingCollections?.[0];
       return (
-        <AgentReport icon={Compass} heading="页面勘探">
+        <AgentReport icon={Compass} heading={t("页面勘探")}>
           {dom.title && <p>{dom.title}</p>}
           <dl className="agent-report-metrics">
-            <div><dt>重复卡片组</dt><dd>{dom.repeatingCollections?.length ?? 0}</dd></div>
-            <div><dt>翻页控件</dt><dd>{dom.paginationControls?.length ?? 0}</dd></div>
-            <div><dt>JSON 接口</dt><dd>{capturedJsonApis?.length ?? 0}</dd></div>
+            <div><dt>{t("重复卡片组")}</dt><dd>{dom.repeatingCollections?.length ?? 0}</dd></div>
+            <div><dt>{t("翻页控件")}</dt><dd>{dom.paginationControls?.length ?? 0}</dd></div>
+            <div><dt>{t("JSON 接口")}</dt><dd>{capturedJsonApis?.length ?? 0}</dd></div>
           </dl>
           {collection && (
-            <p><code>{collection.containerSelector}</code> · {collection.itemCount} 项</p>
+            <p><code>{collection.containerSelector}</code> · {t("{count} 项", { count: collection.itemCount })}</p>
           )}
         </AgentReport>
       );
@@ -671,21 +685,21 @@ function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisa
     case "dry_run_report": {
       const report = part.report;
       const completed = report.status === "completed";
-      const outcome = report.stage === "preflight" ? "作用域问题" : completed ? "完成" : "失败";
+      const outcome = report.stage === "preflight" ? t("作用域问题") : completed ? t("完成") : t("失败");
       return (
-        <AgentReport icon={Activity} heading={report.stage === "preflight" ? "试跑前检查" : "真机试跑"}
+        <AgentReport icon={Activity} heading={report.stage === "preflight" ? t("试跑前检查") : t("真机试跑")}
           status={completed ? "success" : "error"}
           note={report.durationMs == null ? outcome : `${outcome} · ${Math.round(report.durationMs)} ms`}>
-          {report.error && <p>{report.error}</p>}
+          {report.error && <p>{translateRuntimeMessage(report.error)}</p>}
           {report.failedStep && (
             <p>
               <code>{report.failedStep.slug}</code>
-              {report.failedStep.iteration != null && ` · 第 ${report.failedStep.iteration + 1} 轮`}
-              {report.failedStep.hasReplayCheckpoint && " · 可单步复验"}
+              {report.failedStep.iteration != null && ` · ${t("第 {iteration} 轮", { iteration: report.failedStep.iteration + 1 })}`}
+              {report.failedStep.hasReplayCheckpoint && ` · ${t("可单步复验")}`}
             </p>
           )}
           {Object.entries(report.datasets ?? {}).map(([name, info]) => (
-            <p key={name}><code>{name}</code> · <strong>{info.totalCount}</strong> 条记录</p>
+            <p key={name}><code>{name}</code> · <strong>{info.totalCount}</strong> {t("条记录")}</p>
           ))}
         </AgentReport>
       );
@@ -694,15 +708,15 @@ function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisa
       const report = part.report;
       const accepted = report.status === "accepted";
       return (
-        <AgentReport icon={ShieldCheck} heading="数据验收" note={accepted ? "通过" : "待修复"}
+        <AgentReport icon={ShieldCheck} heading={t("数据验收")} note={accepted ? t("通过") : t("待修复")}
           status={accepted ? "success" : "warning"}>
-          {report.reason && <p>{report.reason}</p>}
+          {report.reason && <p>{translateRuntimeMessage(report.reason)}</p>}
           {report.checkedSources.map((source, index) => (
-            <p key={index}><code>{source.name}</code> · 已检查 {source.totalCount} 条样本</p>
+            <p key={index}><code>{source.name}</code> · {t("已检查 {count} 条样本", { count: source.totalCount })}</p>
           ))}
           {report.issues.length > 0 && (
             <ul className="list-disc space-y-0.5 pl-4">
-              {report.issues.map((issue, index) => <li key={index}>{issue}</li>)}
+              {report.issues.map((issue, index) => <li key={index}>{translateRuntimeMessage(issue)}</li>)}
             </ul>
           )}
         </AgentReport>
@@ -741,6 +755,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
   onCollapse: () => void; onFailure: (failed: boolean) => void;
   onWorkflowOperation: (operation: WorkflowOperation) => WorkflowOperationResult;
 }) {
+  useI18n();
   const workflowId = useWorkflowStore((s) => s.workflow.id);
   const isRunning = useWorkflowStore((s) => s.isRunning);
   const agentOnline = useWorkflowStore((s) => s.agentOnline);
@@ -830,14 +845,14 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
           model: settingsDraft.model.trim(),
         }),
       });
-      if (!resp.ok) throw new Error(`模型配置保存失败（HTTP ${resp.status}）`);
+      if (!resp.ok) throw new Error(t("模型配置保存失败（HTTP {status}）", { status: resp.status }));
       const d = await resp.json();
       setHasServerKey(Boolean(d.hasApiKey));
       setLlmCfg({ baseUrl: d.baseUrl, model: d.model, temperature: d.temperature, apiKey: "" });
       try { localStorage.removeItem(STORAGE_KEY); } catch { /* Storage may be unavailable. */ }
       setSettingsDraft(null);
     } catch (error) {
-      setSettingsError(error instanceof Error ? error.message : "模型配置保存失败");
+      setSettingsError(error instanceof Error ? translateRuntimeMessage(error.message) : t("模型配置保存失败"));
     } finally {
       setSavingSettings(false);
     }
@@ -866,7 +881,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
           <div className="min-w-0 truncate">
             <h2 id="agent-panel-title" className="text-sm font-semibold text-slate-100">GeeFox Agent</h2>
             <div className="text-[10px] text-slate-400 truncate">
-              <span className="font-mono">{llmCfg.model}</span> · {keyReady ? "已就绪" : "待配 API Key"}
+              <span className="font-mono">{llmCfg.model}</span> · {keyReady ? t("已就绪") : t("待配 API Key")}
             </div>
           </div>
         </div>
@@ -874,8 +889,8 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
           <StudioButton
             type="button"
             className="studio-icon-button"
-            aria-label="新建对话"
-            title="新建对话"
+            aria-label={t("新建对话")}
+            title={t("新建对话")}
             disabled={isWorkflowStreaming || isRunning}
             onClick={() => {
               useAgentChatStore.getState().startNewThread(workflowId);
@@ -887,9 +902,9 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
           <StudioButton
             type="button"
             className="studio-icon-button copilot-history-btn"
-            aria-label="历史对话"
+            aria-label={t("历史对话")}
             aria-expanded={historyOpen}
-            title={`当前流程历史对话 (${threads.length})`}
+            title={t("当前流程历史对话 ({count})", { count: threads.length })}
             data-active={historyOpen ? "true" : undefined}
             onClick={() => setHistoryOpen((open) => !open)}
           >
@@ -903,23 +918,23 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
               setSettingsDraft({ ...llmCfg });
             }}
             className={`studio-icon-button ${keyReady ? "" : "text-amber-300"}`}
-            aria-label="模型设置" title="模型设置"
+            aria-label={t("模型设置")} title={t("模型设置")}
           >
             <Settings2 size={17} />
           </StudioButton>
-          <StudioButton className="studio-icon-button" aria-label="收起 GeeFox Agent" title="收起 GeeFox Agent"
+          <StudioButton className="studio-icon-button" aria-label={t("收起 GeeFox Agent")} title={t("收起 GeeFox Agent")}
             aria-controls="workflow-agent" aria-expanded={true} onClick={onCollapse}><PanelRightClose size={17} /></StudioButton>
         </div>
       </div>
 
       {historyOpen && (
-        <section className="copilot-history-panel" aria-label="当前流程历史对话">
+        <section className="copilot-history-panel" aria-label={t("当前流程历史对话")}>
           <div className="copilot-history-head">
-            <span>当前流程历史对话（{threads.length}）</span>
+            <span>{t("当前流程历史对话（{count}）", { count: threads.length })}</span>
             <StudioButton
               type="button"
               className="studio-icon-button"
-              aria-label="关闭历史对话"
+              aria-label={t("关闭历史对话")}
               onClick={() => setHistoryOpen(false)}
             >
               <X size={14} />
@@ -927,7 +942,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
           </div>
           {!threads.length ? (
             <div className="copilot-history-empty">
-              {loadingThreads ? "正在加载历史对话…" : "当前流程暂无历史对话，发送需求后会自动保存。"}
+              {loadingThreads ? t("正在加载历史对话…") : t("当前流程暂无历史对话，发送需求后会自动保存。")}
             </div>
           ) : (
             <div className="copilot-history-list">
@@ -947,17 +962,17 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
                         setHistoryOpen(false);
                       }}
                     >
-                      <strong className="copilot-history-title">{thread.title || "新对话"}</strong>
+                      <strong className="copilot-history-title">{thread.title || t("新对话")}</strong>
                       {thread.preview && <span className="copilot-history-preview">{thread.preview}</span>}
                       <span className="copilot-history-meta">
-                        {Math.max(1, Math.ceil(thread.messageCount / 2))} 轮 · {formatThreadTime(thread.updatedAt)}
+                        {t("{count} 轮", { count: Math.max(1, Math.ceil(thread.messageCount / 2)) })} · {formatThreadTime(thread.updatedAt)}
                       </span>
                     </button>
                     <StudioButton
                       type="button"
                       className="studio-icon-button copilot-history-delete"
-                      aria-label={`删除对话 ${thread.title}`}
-                      title="删除这条对话"
+                      aria-label={t("删除对话 {title}", { title: thread.title })}
+                      title={t("删除这条对话")}
                       disabled={Boolean(workflowStream && workflowStream.threadId === thread.id)}
                       onClick={() => void useAgentChatStore.getState().deleteThread(workflowId, thread.id)}
                     >
@@ -973,10 +988,10 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
 
       {/* Chat & Recon Stream */}
       <div ref={scrollRef} className="copilot-feed">
-        {!feed.length && <section className="copilot-welcome" aria-label="GeeFox Agent 简介">
+        {!feed.length && <section className="copilot-welcome" aria-label={t("GeeFox Agent 简介")}>
           <span className="copilot-welcome-icon"><Bot size={25} strokeWidth={1.65} aria-hidden="true" /></span>
           <h3>GeeFox Agent</h3>
-          <p>我可以帮你勘探网页、搭建采集流程，并试跑检查结果。</p>
+          <p>{t("我可以帮你勘探网页、搭建采集流程，并试跑检查结果。")}</p>
         </section>}
         {feed.map((msg) => (
             <div
@@ -1002,12 +1017,15 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
       </div>
 
       {!feed.length && <div className="copilot-examples">
-        <p>快速试一试</p>
-        {QUICK_PROMPTS.map((prompt) => (
-          <StudioButton key={prompt} className="copilot-example" disabled={isWorkflowStreaming || isRunning} onClick={() => sendPrompt(prompt)}>
-            <Sparkles size={14} aria-hidden="true" /><span>{prompt}</span>
-          </StudioButton>
-        ))}
+        <p>{t("快速试一试")}</p>
+        {QUICK_PROMPT_KEYS.map((promptKey) => {
+          const prompt = t(promptKey);
+          return (
+            <StudioButton key={promptKey} className="copilot-example" disabled={isWorkflowStreaming || isRunning} onClick={() => sendPrompt(prompt)}>
+              <Sparkles size={14} aria-hidden="true" /><span>{prompt}</span>
+            </StudioButton>
+          );
+        })}
       </div>}
       {/* Input Box */}
       <form
@@ -1027,24 +1045,24 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
               sendPrompt();
             }
           }}
-          aria-label="采集需求"
-          placeholder="描述你想爬取的一切"
+          aria-label={t("采集需求")}
+          placeholder={t("描述你想爬取的一切")}
           className="copilot-input"
         />
         <div className="copilot-send-row">
           {isWorkflowStreaming ? (
             <StudioButton type="button" onClick={() => useAgentChatStore.getState().abortStream(workflowId)}
               className="studio-button">
-              {isThisThreadStreaming ? "停止生成" : "停止当前任务"}
+              {isThisThreadStreaming ? t("停止生成") : t("停止当前任务")}
             </StudioButton>
           ) : (
           <StudioButton
             type="submit"
             disabled={isWorkflowStreaming || isRunning || !input.trim()}
             className="studio-button primary-button"
-            title="Enter 发送 · Shift+Enter 换行"
+            title={t("Enter 发送 · Shift+Enter 换行")}
           >
-            <Send className="h-3.5 w-3.5" /> 发送
+            <Send className="h-3.5 w-3.5" /> {t("发送")}
           </StudioButton>
           )}
         </div>
@@ -1052,7 +1070,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
 
       {/* OpenAI-Compatible Settings Modal */}
       {settingsDraft && (
-        <Modal visible title="OpenAI-Compatible 模型配置" footer={null} className="workbench-modal"
+        <Modal visible title={t("OpenAI-Compatible 模型配置")} footer={null} className="workbench-modal"
           maskClosable={!savingSettings} closable={!savingSettings} onCancel={() => { if (!savingSettings) setSettingsDraft(null); }}>
           <form
             onSubmit={saveSettings}
@@ -1061,7 +1079,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
 
             <div className="space-y-2 text-xs">
               <div>
-                <label htmlFor="llm-base-url" className="block text-[11px] text-slate-400 mb-1">API Base URL</label>
+                <label htmlFor="llm-base-url" className="block text-[11px] text-slate-400 mb-1">{t("API Base URL")}</label>
                 <Input
                   id="llm-base-url"
                   type="url"
@@ -1075,7 +1093,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
 
               <div>
                 <label htmlFor="llm-key" className="block text-[11px] text-slate-400 mb-1">
-                  API Key {hasServerKey && !settingsDraft.apiKey && "(后端已配置，留空则沿用)"}
+                  {t("API Key")} {hasServerKey && !settingsDraft.apiKey && t("(后端已配置，留空则沿用)")}
                 </label>
                 <Input.Password
                   id="llm-key"
@@ -1088,7 +1106,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
 
               <div className="grid grid-cols-3 gap-2">
                 <div className="col-span-2">
-                  <label htmlFor="llm-model" className="block text-[11px] text-slate-400 mb-1">Model 名称</label>
+                  <label htmlFor="llm-model" className="block text-[11px] text-slate-400 mb-1">{t("Model 名称")}</label>
                   <Input
                     id="llm-model"
                     required
@@ -1099,7 +1117,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
                   />
                 </div>
                 <div>
-                  <label htmlFor="llm-temperature" className="block text-[11px] text-slate-400 mb-1">Temperature</label>
+                  <label htmlFor="llm-temperature" className="block text-[11px] text-slate-400 mb-1">{t("Temperature")}</label>
                   <Input
                     id="llm-temperature"
                     type="number"
@@ -1122,14 +1140,14 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
                 onClick={() => setSettingsDraft(null)}
                 className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
               >
-                取消
+                {t("取消")}
               </StudioButton>
               <StudioButton
                 type="submit"
                 disabled={savingSettings}
                 className="studio-button primary-button"
               >
-                保存并生效
+                {t("保存并生效")}
               </StudioButton>
             </div>
           </form>

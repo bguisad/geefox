@@ -7,6 +7,7 @@
     <script>
       (function () {
         var theme = null;
+        var lang = null;
         try {
           var raw = localStorage.getItem("geefox.appearance.desktop.general");
           if (raw) {
@@ -14,17 +15,34 @@
             if (parsed && (parsed.theme === "dark" || parsed.theme === "light" || parsed.theme === "system")) {
               theme = parsed.theme;
             }
+            if (parsed && (parsed.language === "zh-CN" || parsed.language === "en-US" || parsed.language === "system")) {
+              lang = parsed.language;
+            }
           }
         } catch (e) {}
-        if (!theme) {
-          try {
-            var param = new URLSearchParams(location.search).get("theme");
-            if (param === "dark" || param === "light" || param === "system") theme = param;
-          } catch (e) {}
+        var params = null;
+        try { params = new URLSearchParams(location.search); } catch (e) {}
+        if (!theme && params) {
+          var param = params.get("theme");
+          if (param === "dark" || param === "light" || param === "system") theme = param;
+        }
+        if (!lang && params) {
+          var langParam = params.get("lang");
+          if (langParam === "zh-CN" || langParam === "en-US" || langParam === "system") lang = langParam;
         }
         try {
           var dark = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
           if (dark) document.documentElement.dataset.prebootTheme = "dark";
+        } catch (e) {}
+        try {
+          var sysTag = (params && params.get("sysLocale")) ||
+            (window.geefoxDesktop && window.geefoxDesktop.getSystemLocale && window.geefoxDesktop.getSystemLocale()) ||
+            (navigator.languages && navigator.languages[0]) ||
+            navigator.language ||
+            "zh-CN";
+          var isEn = lang === "en-US" || (lang !== "zh-CN" && !String(sysTag).trim().toLowerCase().startsWith("zh"));
+          window.__gfPrebootEn = isEn;
+          document.documentElement.lang = isEn ? "en-US" : "zh-CN";
         } catch (e) {}
       })();
     </script>
@@ -264,6 +282,16 @@
 
     <div id="root"></div>
     <script>
+      if (window.__gfPrebootEn) {
+        var statusText = document.getElementById("preboot-status-text");
+        if (statusText) statusText.textContent = "Preparing to start";
+        var track = document.getElementById("preboot-track");
+        if (track) track.setAttribute("aria-label", "Startup progress");
+        var btns = document.querySelectorAll("#preboot-winbar button");
+        if (btns[0]) { btns[0].title = "Minimize"; btns[0].setAttribute("aria-label", "Minimize window"); }
+        if (btns[1]) { btns[1].title = "Maximize / Restore"; btns[1].setAttribute("aria-label", "Maximize or restore window"); }
+        if (btns[2]) { btns[2].title = "Close"; btns[2].setAttribute("aria-label", "Close window"); }
+      }
       requestAnimationFrame(function () {
         requestAnimationFrame(function () {
           if (window.geefoxDesktop && window.geefoxDesktop.notifySplashPainted) {

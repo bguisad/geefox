@@ -1,3 +1,5 @@
+import { t } from "@/i18n";
+
 export type OutputTargetKind = "kafka" | "rabbitmq" | "redis_stream" | "webhook";
 export type StorageEngine = "sqlite" | "mysql" | "postgresql";
 
@@ -120,3 +122,15 @@ export const OUTPUT_TARGET_KIND_LABELS: Record<OutputTargetKind, string> = {
   redis_stream: "Redis Stream",
   webhook: "HTTP Webhook",
 };
+
+export function getOutputTargetKindLabel(kind: OutputTargetKind | string): string {
+  const label = OUTPUT_TARGET_KIND_LABELS[kind as OutputTargetKind];
+  return label ? t(label) : String(kind);
+}
+
+export function getEmptyDataStats(): DataCenterStats {
+  return {
+    ...EMPTY_DATA_STATS,
+    storageSummary: t(EMPTY_DATA_STATS.storageSummary),
+  };
+}

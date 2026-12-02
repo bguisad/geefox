@@ -24,6 +24,8 @@ import {
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect as Select } from "@/components/ui/StudioSelect";
 import { JsonViewer } from "@/components/ui/JsonViewer";
+import { useI18n, t, translateRuntimeMessage } from "@/i18n";
+import { localizeCategory } from "@/i18n/nodeSpecsI18n";
 import { exportCustomBundleV2, installCustomBundleV2, testCustomBundleV2 } from "@/engine/nodePackages";
 import {
   NODE_CATALOG,
@@ -60,25 +62,69 @@ const PERMISSION_CHOICES: Array<{ key: CustomPermission; label: string; desc: st
   { key: "subprocess", label: "subprocess（子进程扩展）", desc: "声明节点包可能调用外部受控 CLI" },
 ];
 
-const DEFAULT_PYTHON_CODE = `async def run(ctx):
-    """自定义 Python 节点入口。
-    可用上下文：
-    - ctx.inputs: 节点入参字典
-    - ctx.config: 节点管理器中选择的连接配置方案
-    - ctx.http: httpx.AsyncClient（需声明 network 权限）
-    - ctx.artifacts: 产物读写（需声明 filesystem 权限）
-    - ctx.log(msg): 输出调试日志
-    """
-    text = str(ctx.inputs.get("text") or "").strip()
-    prefix = str(ctx.config.get("prefix") or "")
-    ctx.log(f"处理输入：{text}")
-    return {"result": f"{prefix}{text}"}
+const WIZARD_STEP_KEYS = ["1. 基础信息", "2. 共享配置", "3. 节点设计", "4. 沙箱试跑与发布"] as const;
 
+const CONFIG_FIELD_KIND_OPTIONS = [
+  { label: "文本 string", value: "string" },
+  { label: "密钥 secret（加密）", value: "secret" },
+  { label: "数字 number", value: "number" },
+  { label: "开关 boolean", value: "boolean" },
+  { label: "下拉 select", value: "select" },
+  { label: "键值对 kv", value: "kv" },
+] as const;
 
-async def test_config(config):
-    """可选：在节点管理器点击「测试连接」时调用。"""
-    return "配置参数校验通过"
-`;
+const PARAM_KIND_OPTIONS = [
+  { label: "文本 string", value: "string" },
+  { label: "数字 number", value: "number" },
+  { label: "布尔 boolean", value: "boolean" },
+  { label: "JSON", value: "json" },
+  { label: "键值对 kv", value: "kv" },
+  { label: "任意 any", value: "any" },
+] as const;
+
+const RESPONSE_FORMAT_OPTIONS = [
+  { label: "JSON 响应", value: "json" },
+  { label: "纯文本", value: "text" },
+] as const;
+
+const HTTP_AUTH_TYPE_OPTIONS = [
+  { label: "无自动鉴权", value: "none" },
+  { label: "Bearer Token", value: "bearer" },
+  { label: "自定义 Header", value: "header" },
+  { label: "Basic Auth", value: "basic" },
+] as const;
+
+const BODY_MODE_OPTIONS = [
+  { label: "无请求体 (none)", value: "none" },
+  { label: "JSON (application/json)", value: "json" },
+  { label: "表单 (form)", value: "form" },
+  { label: "纯文本 (text)", value: "text" },
+  { label: "Multipart 文件/产物上传", value: "multipart" },
+] as const;
+
+function getDefaultPythonCode(): string {
+  return [
+    "async def run(ctx):",
+    `    """${t("自定义 Python 节点入口。")}`,
+    `    ${t("可用上下文：")}`,
+    `    - ctx.inputs: ${t("节点入参字典")}`,
+    `    - ctx.config: ${t("节点管理器中选择的连接配置方案")}`,
+    `    - ctx.http: httpx.AsyncClient${t("（需声明 network 权限）")}`,
+    `    - ctx.artifacts: ${t("产物读写（需声明 filesystem 权限）")}`,
+    `    - ctx.log(msg): ${t("输出调试日志")}`,
+    '    """',
+    '    text = str(ctx.inputs.get("text") or "").strip()',
+    '    prefix = str(ctx.config.get("prefix") or "")',
+    `    ctx.log(f"${t("处理输入：")}{text}")`,
+    '    return {"result": f"{prefix}{text}"}',
+    "",
+    "",
+    "async def test_config(config):",
+    `    """${t("可选：在节点管理器点击「测试连接」时调用。")}"""`,
+    `    return "${t("配置参数校验通过")}"`,
+    "",
+  ].join("\n");
+}
 
 function sanitizeSlug(raw: string, fallback = "custom_node"): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_]/g, "_").toLowerCase().replace(/^[^a-z]+/, "");
@@ -107,23 +153,23 @@ function defaultHttpTemplate(): HttpTemplateSpecV2 {
     timeoutSeconds: 30,
     inheritBrowserSession: false,
     outputMappings: [
-      { name: "status", type: "number", expression: "$response.status", required: true, description: "HTTP 状态码" },
-      { name: "data", type: "any", expression: "", required: false, description: "响应数据" },
+      { name: "status", type: "number", expression: "$response.status", required: true, description: t("HTTP 状态码") },
+      { name: "data", type: "any", expression: "", required: false, description: t("响应数据") },
     ],
   };
 }
 
-function makeDefaultConfigSchema(title = "连接与鉴权配置"): ConfigSchemaDefV2 {
+function makeDefaultConfigSchema(title?: string): ConfigSchemaDefV2 {
   return {
-    title,
-    description: "在节点管理器配置连接参数与密钥，可在多个自定义节点间共享并设默认方案。",
+    title: title ?? t("连接与鉴权配置"),
+    description: t("在节点管理器配置连接参数与密钥，可在多个自定义节点间共享并设默认方案。"),
     supportsProfiles: true,
     allowNodeOverride: true,
     testable: true,
     fields: [
       {
         key: "baseUrl",
-        label: "服务 Base URL",
+        label: t("服务 Base URL"),
         kind: "string",
         required: true,
         default: "",
@@ -131,11 +177,11 @@ function makeDefaultConfigSchema(title = "连接与鉴权配置"): ConfigSchemaD
       },
       {
         key: "apiKey",
-        label: "API Key（加密存储）",
+        label: t("API Key（加密存储）"),
         kind: "secret",
         required: false,
         default: "",
-        placeholder: "输入访问密钥",
+        placeholder: t("输入访问密钥"),
       },
     ],
     testProbe: {
@@ -159,10 +205,10 @@ function createTemplateBundle(starter: StarterKind): NodeBundleV2 {
         coreContract: "1.0",
         kind: "single",
         id,
-        name: "自定义 Python 节点",
+        name: t("自定义 Python 节点"),
         version: "1.0.0",
-        description: "通过 Python 逻辑处理数据或调用本地与网络能力。",
-        author: "本地自定义",
+        description: t("通过 Python 逻辑处理数据或调用本地与网络能力。"),
+        author: t("本地自定义"),
         icon: "BrainCircuit",
         themeColor: "#8b5cf6",
         permissions: ["network"],
@@ -174,19 +220,19 @@ function createTemplateBundle(starter: StarterKind): NodeBundleV2 {
         {
           id,
           slug: `py_${suffix}`,
-          label: "Python 数据处理",
-          description: "执行自定义 Python 逻辑并返回结构化字段。",
+          label: t("Python 数据处理"),
+          description: t("执行自定义 Python 逻辑并返回结构化字段。"),
           category: "data",
-          keywords: ["python", "自定义", "脚本"],
+          keywords: ["python", t("自定义"), t("脚本")],
           requiresPage: false,
           implementation: "python_handler",
           params: [
-            { key: "text", label: "输入文本", kind: "string", required: true, default: "", placeholder: "输入或引用上游字段" },
+            { key: "text", label: t("输入文本"), kind: "string", required: true, default: "", placeholder: t("输入或引用上游字段") },
           ],
-          outputs: [{ name: "result", type: "string", required: false, description: "处理结果" }],
+          outputs: [{ name: "result", type: "string", required: false, description: t("处理结果") }],
           configSchema: null,
           httpTemplate: null,
-          pythonHandler: { code: DEFAULT_PYTHON_CODE, entryFunction: "run", testFunction: "test_config" },
+          pythonHandler: { code: getDefaultPythonCode(), entryFunction: "run", testFunction: "test_config" },
           composite: null,
         },
       ],
@@ -200,14 +246,14 @@ function createTemplateBundle(starter: StarterKind): NodeBundleV2 {
         coreContract: "1.0",
         kind: "package",
         id,
-        name: "企业接口工具包",
+        name: t("企业接口工具包"),
         version: "1.0.0",
-        description: "包含多个共享 Base URL 与加密 API Key 的 HTTP API 节点。",
-        author: "本地自定义",
+        description: t("包含多个共享 Base URL 与加密 API Key 的 HTTP API 节点。"),
+        author: t("本地自定义"),
         icon: "Send",
         themeColor: "#0ea5e9",
         permissions: ["network"],
-        packageConfigSchema: makeDefaultConfigSchema("API 服务连接配置"),
+        packageConfigSchema: makeDefaultConfigSchema(t("API 服务连接配置")),
         dependencies: [],
         dependencyDigests: {},
       },
@@ -215,14 +261,14 @@ function createTemplateBundle(starter: StarterKind): NodeBundleV2 {
         {
           id: `${id}.search`,
           slug: "search",
-          label: "关键词查询接口",
-          description: "向已配置的服务发送 GET 查询并映射字段。",
+          label: t("关键词查询接口"),
+          description: t("向已配置的服务发送 GET 查询并映射字段。"),
           category: "network",
-          keywords: ["http", "api", "查询"],
+          keywords: ["http", "api", t("查询")],
           requiresPage: false,
           implementation: "http_template",
           params: [
-            { key: "query", label: "查询词", kind: "string", required: true, default: "geefox", placeholder: "输入关键词" },
+            { key: "query", label: t("查询词"), kind: "string", required: true, default: "geefox", placeholder: t("输入关键词") },
           ],
           outputs: [],
           configSchema: null,
@@ -236,14 +282,14 @@ function createTemplateBundle(starter: StarterKind): NodeBundleV2 {
         {
           id: `${id}.submit`,
           slug: "submit",
-          label: "结果回传接口",
-          description: "将采集结果通过 POST JSON 推送到服务接口。",
+          label: t("结果回传接口"),
+          description: t("将采集结果通过 POST JSON 推送到服务接口。"),
           category: "network",
-          keywords: ["http", "post", "回传"],
+          keywords: ["http", "post", t("回传")],
           requiresPage: false,
           implementation: "http_template",
           params: [
-            { key: "payload", label: "提交数据 (JSON)", kind: "json", required: true, default: {}, placeholder: "{}" },
+            { key: "payload", label: t("提交数据 (JSON)"), kind: "json", required: true, default: {}, placeholder: "{}" },
           ],
           outputs: [],
           configSchema: null,
@@ -269,14 +315,14 @@ function createTemplateBundle(starter: StarterKind): NodeBundleV2 {
       coreContract: "1.0",
       kind: "single",
       id,
-      name: "HTTP 接口节点",
+      name: t("HTTP 接口节点"),
       version: "1.0.0",
-      description: "零代码将任意 REST / OCR / 校验 HTTP API 封装为工作流节点。",
-      author: "本地自定义",
+      description: t("零代码将任意 REST / OCR / 校验 HTTP API 封装为工作流节点。"),
+      author: t("本地自定义"),
       icon: "Send",
       themeColor: "#14b8a6",
       permissions: ["network"],
-      packageConfigSchema: makeDefaultConfigSchema("接口服务配置"),
+      packageConfigSchema: makeDefaultConfigSchema(t("接口服务配置")),
       dependencies: [],
       dependencyDigests: {},
     },
@@ -284,14 +330,14 @@ function createTemplateBundle(starter: StarterKind): NodeBundleV2 {
       {
         id,
         slug: `http_${suffix}`,
-        label: "HTTP 模板调用",
-        description: "发送 HTTP 请求并按 JMESPath 映射出参字段。",
+        label: t("HTTP 模板调用"),
+        description: t("发送 HTTP 请求并按 JMESPath 映射出参字段。"),
         category: "network",
-        keywords: ["http", "api", "自定义"],
+        keywords: ["http", "api", t("自定义")],
         requiresPage: false,
         implementation: "http_template",
         params: [
-          { key: "query", label: "查询参数", kind: "string", required: true, default: "hello", placeholder: "输入查询参数" },
+          { key: "query", label: t("查询参数"), kind: "string", required: true, default: "hello", placeholder: t("输入查询参数") },
         ],
         outputs: [],
         configSchema: null,
@@ -339,6 +385,7 @@ export function CustomNodeWizardModal({
   onClose: () => void;
   onInstalled: (result: { packageId: string; version: string; nodeTypes: string[]; bundle: NodeBundleV2 }) => void;
 }) {
+  const { locale } = useI18n();
   const isEditing = Boolean(initialBundle);
   const initialVersion = initialBundle?.manifest.version ?? "";
 
@@ -427,7 +474,7 @@ export function CustomNodeWizardModal({
       updateManifest({ packageConfigSchema: null });
       return;
     }
-    const nextSchema = makeDefaultConfigSchema(`${bundle.manifest.name || "节点包"} 连接配置`);
+    const nextSchema = makeDefaultConfigSchema(t("{name} 连接配置", { name: bundle.manifest.name || t("节点包") }));
     updateManifest({ packageConfigSchema: nextSchema });
     setTestConfigText(seedConfigJson(nextSchema));
   };
@@ -442,7 +489,7 @@ export function CustomNodeWizardModal({
     const idx = activeConfigSchema.fields.length + 1;
     const field: ConfigFieldSpec = preset ?? {
       key: `field_${idx}`,
-      label: `配置项 ${idx}`,
+      label: t("配置项 {index}", { index: idx }),
       kind: "string",
       required: false,
       default: "",
@@ -478,13 +525,13 @@ export function CustomNodeWizardModal({
     const nextNode: CustomNodeDefV2 = {
       id: `${bundle.manifest.id}.${slug}`,
       slug,
-      label: `自定义节点 ${idx}`,
+      label: t("自定义节点 {index}", { index: idx }),
       description: "",
       category: "network",
       keywords: [],
       requiresPage: false,
       implementation: "http_template",
-      params: [{ key: "query", label: "输入参数", kind: "string", required: false, default: "", placeholder: "" }],
+      params: [{ key: "query", label: t("输入参数"), kind: "string", required: false, default: "", placeholder: "" }],
       outputs: [],
       configSchema: null,
       httpTemplate: defaultHttpTemplate(),
@@ -517,11 +564,11 @@ export function CustomNodeWizardModal({
         httpTemplate: impl === "http_template" ? (nd.httpTemplate ?? defaultHttpTemplate()) : nd.httpTemplate,
         pythonHandler:
           impl === "python_handler"
-            ? (nd.pythonHandler ?? { code: DEFAULT_PYTHON_CODE, entryFunction: "run", testFunction: "test_config" })
+            ? (nd.pythonHandler ?? { code: getDefaultPythonCode(), entryFunction: "run", testFunction: "test_config" })
             : nd.pythonHandler,
         outputs:
           impl === "python_handler" && !nd.outputs.length
-            ? [{ name: "result", type: "any", required: false, description: "处理结果" }]
+            ? [{ name: "result", type: "any", required: false, description: t("处理结果") }]
             : nd.outputs,
       };
     });
@@ -537,22 +584,22 @@ export function CustomNodeWizardModal({
   const materializeBundle = (): NodeBundleV2 => {
     const cloned: NodeBundleV2 = structuredClone(bundle);
     if (!NODE_ID_RE.test(cloned.manifest.id.trim())) {
-      throw new Error("包 ID 格式需为 custom.<命名空间>.<名称>（小写字母/数字/下划线），例如 custom.local.my_api");
+      throw new Error(t("包 ID 格式需为 custom.<命名空间>.<名称>（小写字母/数字/下划线），例如 custom.local.my_api"));
     }
     if (!VERSION_RE.test(cloned.manifest.version.trim())) {
-      throw new Error("版本号需为 x.y.z 语义化格式，例如 1.0.0");
+      throw new Error(t("版本号需为 x.y.z 语义化格式，例如 1.0.0"));
     }
     cloned.manifest.id = cloned.manifest.id.trim();
     cloned.manifest.version = cloned.manifest.version.trim();
-    cloned.manifest.name = cloned.manifest.name.trim() || cloned.nodes[0]?.label || "自定义节点";
+    cloned.manifest.name = cloned.manifest.name.trim() || cloned.nodes[0]?.label || t("自定义节点");
     cloned.manifest.kind = cloned.nodes.length > 1 ? "package" : cloned.manifest.kind;
 
     for (const nd of cloned.nodes) {
       if (!NODE_ID_RE.test(nd.id.trim())) {
-        throw new Error(`节点「${nd.label}」的 ID 格式无效：需形如 custom.local.xxx`);
+        throw new Error(t("节点「{name}」的 ID 格式无效：需形如 custom.local.xxx", { name: nd.label }));
       }
       if (!KEY_RE.test(nd.slug.trim())) {
-        throw new Error(`节点「${nd.label}」的 slug「${nd.slug}」只能包含字母、数字和下划线。`);
+        throw new Error(t("节点「{name}」的 slug「{slug}」只能包含字母、数字和下划线。", { name: nd.label, slug: nd.slug }));
       }
       if (nd.implementation === "http_template" && nd.httpTemplate) {
         const draft = bodyJsonDrafts[nd.id];
@@ -596,13 +643,13 @@ export function CustomNodeWizardModal({
       const target = built.nodes.find((n) => n.id === (effectiveTestNode?.id ?? built.nodes[0].id)) ?? built.nodes[0];
       const parsedInputs = testInputText.trim() ? JSON.parse(testInputText) : {};
       if (!parsedInputs || typeof parsedInputs !== "object" || Array.isArray(parsedInputs)) {
-        throw new Error("测试输入必须是一个 JSON 对象。");
+        throw new Error(t("测试输入必须是一个 JSON 对象。"));
       }
       let parsedCfg: Record<string, any> | null = null;
       if (built.manifest.packageConfigSchema || target.configSchema) {
         parsedCfg = testConfigText.trim() ? JSON.parse(testConfigText) : {};
         if (!parsedCfg || typeof parsedCfg !== "object" || Array.isArray(parsedCfg)) {
-          throw new Error("临时测试配置值必须是一个 JSON 对象。");
+          throw new Error(t("临时测试配置值必须是一个 JSON 对象。"));
         }
       }
       const res = await testCustomBundleV2({
@@ -613,7 +660,7 @@ export function CustomNodeWizardModal({
       });
       setTestResult(res);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "沙箱试跑失败。");
+      setErrorMsg(err instanceof Error ? translateRuntimeMessage(err.message) : t("沙箱试跑失败。"));
     } finally {
       setBusy(false);
     }
@@ -632,7 +679,7 @@ export function CustomNodeWizardModal({
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "导出 .gfn 失败。");
+      setErrorMsg(err instanceof Error ? translateRuntimeMessage(err.message) : t("导出 .gfn 失败。"));
     } finally {
       setBusy(false);
     }
@@ -652,13 +699,11 @@ export function CustomNodeWizardModal({
         bundle: built,
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "安装失败。");
+      setErrorMsg(err instanceof Error ? translateRuntimeMessage(err.message) : t("安装失败"));
     } finally {
       setBusy(false);
     }
   };
-
-  const steps = ["1. 基础信息", "2. 共享配置", "3. 节点设计", "4. 沙箱试跑与发布"] as const;
 
   return (
     <Modal
@@ -676,17 +721,17 @@ export function CustomNodeWizardModal({
           <div className="cnw-title-wrap">
             <span className="node-symbol"><Sparkles size={16} /></span>
             <div>
-              <h2>{isEditing ? `编辑自定义节点包 · ${bundle.manifest.name}` : "创建自定义节点 / 节点包"}</h2>
-              <p>生成标准 <code>.gfn v2</code> 本地包，支持共享配置、安全加密密钥与沙箱试跑。</p>
+              <h2>{isEditing ? t("编辑自定义节点包 · {name}", { name: bundle.manifest.name }) : t("创建自定义节点 / 节点包")}</h2>
+              <p>{t("生成标准")} <code>.gfn v2</code> {t("本地包，支持共享配置、安全加密密钥与沙箱试跑。")}</p>
             </div>
           </div>
-          <StudioButton type="button" className="studio-icon-button" aria-label="关闭创建向导" onClick={() => { if (!busy) onClose(); }}>
+          <StudioButton type="button" className="studio-icon-button" aria-label={t("关闭创建向导")} onClick={() => { if (!busy) onClose(); }}>
             <X size={16} />
           </StudioButton>
         </header>
 
-        <nav className="cnw-stepper" aria-label="创建步骤">
-          {steps.map((label, idx) => (
+        <nav className="cnw-stepper" aria-label={t("创建步骤")}>
+          {WIZARD_STEP_KEYS.map((label, idx) => (
             <button
               key={label}
               type="button"
@@ -695,7 +740,7 @@ export function CustomNodeWizardModal({
               data-done={step > idx}
               onClick={() => goToStep(idx as 0 | 1 | 2 | 3)}
             >
-              <span>{label}</span>
+              <span>{t(label)}</span>
             </button>
           ))}
         </nav>
@@ -712,7 +757,7 @@ export function CustomNodeWizardModal({
             <div className="cnw-panel">
               {!isEditing && (
                 <section className="cnw-section">
-                  <h3>从模板快速开始</h3>
+                  <h3>{t("从模板快速开始")}</h3>
                   <div className="cnw-templates">
                     <button
                       type="button"
@@ -721,8 +766,8 @@ export function CustomNodeWizardModal({
                       onClick={() => handleSelectStarter("http_single")}
                     >
                       <Send size={17} />
-                      <strong>HTTP API 模板节点</strong>
-                      <span>零代码封装 REST / OCR / Webhook 接口与 JMESPath 提取</span>
+                      <strong>{t("HTTP API 模板节点")}</strong>
+                      <span>{t("零代码封装 REST / OCR / Webhook 接口与 JMESPath 提取")}</span>
                     </button>
                     <button
                       type="button"
@@ -731,8 +776,8 @@ export function CustomNodeWizardModal({
                       onClick={() => handleSelectStarter("python_single")}
                     >
                       <Code2 size={17} />
-                      <strong>Python 脚本节点</strong>
-                      <span>编写 async def run(ctx) 与可选连通性 test_config</span>
+                      <strong>{t("Python 脚本节点")}</strong>
+                      <span>{t("编写 async def run(ctx) 与可选连通性 test_config")}</span>
                     </button>
                     <button
                       type="button"
@@ -741,8 +786,8 @@ export function CustomNodeWizardModal({
                       onClick={() => handleSelectStarter("package_suite")}
                     >
                       <Blocks size={17} />
-                      <strong>多节点工具包（含共享配置）</strong>
-                      <span>打包多个关联节点，统一共享 BaseURL 与加密 API Key</span>
+                      <strong>{t("多节点工具包（含共享配置）")}</strong>
+                      <span>{t("打包多个关联节点，统一共享 BaseURL 与加密 API Key")}</span>
                     </button>
                   </div>
                 </section>
@@ -751,7 +796,7 @@ export function CustomNodeWizardModal({
               <section className="cnw-section">
                 <div className="cnw-grid-2">
                   <div className="cnw-field">
-                    <label>形态选择</label>
+                    <label>{t("形态选择")}</label>
                     <div className="cnw-pill-group">
                       <StudioButton
                         type="button"
@@ -760,7 +805,7 @@ export function CustomNodeWizardModal({
                         disabled={bundle.nodes.length > 1}
                         onClick={() => updateManifest({ kind: "single" })}
                       >
-                        单节点（1 个能力）
+                        {t("单节点（1 个能力）")}
                       </StudioButton>
                       <StudioButton
                         type="button"
@@ -768,21 +813,21 @@ export function CustomNodeWizardModal({
                         data-active={bundle.manifest.kind === "package"}
                         onClick={() => updateManifest({ kind: "package" })}
                       >
-                        节点包（可含多个节点）
+                        {t("节点包（可含多个节点）")}
                       </StudioButton>
                     </div>
                   </div>
                   <div className="cnw-field">
-                    <label>显示名称 *</label>
+                    <label>{t("显示名称 *")}</label>
                     <Input
                       size="small"
                       value={bundle.manifest.name}
                       onChange={(name) => updateManifest({ name })}
-                      placeholder="例如：内部 CRM 工具集"
+                      placeholder={t("例如：内部 CRM 工具集")}
                     />
                   </div>
                   <div className="cnw-field">
-                    <label>唯一包 ID *（须以 <code>custom.</code> 开头）</label>
+                    <label>{t("唯一包 ID *（须以 custom. 开头）")}</label>
                     <Input
                       size="small"
                       value={bundle.manifest.id}
@@ -791,12 +836,12 @@ export function CustomNodeWizardModal({
                       placeholder="custom.local.my_service"
                     />
                     {!NODE_ID_RE.test(bundle.manifest.id.trim()) && (
-                      <small className="cnw-hint-warn">格式示例：custom.local.my_tool（仅小写字母/数字/下划线）</small>
+                      <small className="cnw-hint-warn">{t("格式示例：custom.local.my_tool（仅小写字母/数字/下划线）")}</small>
                     )}
                   </div>
                   <div className="cnw-grid-2-tight">
                     <div className="cnw-field">
-                      <label>版本号 *</label>
+                      <label>{t("版本号 *")}</label>
                       <Input
                         size="small"
                         value={bundle.manifest.version}
@@ -805,30 +850,30 @@ export function CustomNodeWizardModal({
                       />
                     </div>
                     <div className="cnw-field">
-                      <label>作者</label>
+                      <label>{t("作者")}</label>
                       <Input
                         size="small"
                         value={bundle.manifest.author}
                         onChange={(author) => updateManifest({ author })}
-                        placeholder="本地自定义"
+                        placeholder={t("本地自定义")}
                       />
                     </div>
                   </div>
                 </div>
 
                 <div className="cnw-field">
-                  <label>功能说明</label>
+                  <label>{t("功能说明")}</label>
                   <Input.TextArea
                     rows={2}
                     value={bundle.manifest.description}
                     onChange={(description) => updateManifest({ description })}
-                    placeholder="简介此节点或节点包的用途及适用场景"
+                    placeholder={t("简介此节点或节点包的用途及适用场景")}
                   />
                 </div>
 
                 <div className="cnw-grid-2">
                   <div className="cnw-field">
-                    <label>卡片图标与主题色</label>
+                    <label>{t("卡片图标与主题色")}</label>
                     <div className="cnw-style-row">
                       <div className="cnw-icon-choices">
                         {PACKAGE_ICON_CHOICES.map(({ key, Icon, label }) => (
@@ -836,7 +881,7 @@ export function CustomNodeWizardModal({
                             key={key}
                             type="button"
                             className="cnw-icon-choice"
-                            title={label}
+                            title={t(label)}
                             data-active={bundle.manifest.icon === key}
                             onClick={() => updateManifest({ icon: key })}
                           >
@@ -850,7 +895,7 @@ export function CustomNodeWizardModal({
                             key={color}
                             type="button"
                             className="cnw-color-dot"
-                            aria-label={`颜色 ${color}`}
+                            aria-label={t("颜色 {color}", { color })}
                             data-active={bundle.manifest.themeColor === color}
                             style={{ backgroundColor: color }}
                             onClick={() => updateManifest({ themeColor: color })}
@@ -861,7 +906,7 @@ export function CustomNodeWizardModal({
                   </div>
 
                   <div className="cnw-field">
-                    <label>运行时权限声明</label>
+                    <label>{t("运行时权限声明")}</label>
                     <div className="cnw-perm-list">
                       {PERMISSION_CHOICES.map((p) => (
                         <Checkbox
@@ -869,7 +914,7 @@ export function CustomNodeWizardModal({
                           checked={(bundle.manifest.permissions ?? []).includes(p.key)}
                           onChange={() => togglePermission(p.key)}
                         >
-                          <span title={p.desc}>{p.label}</span>
+                          <span title={t(p.desc)}>{t(p.label)}</span>
                         </Checkbox>
                       ))}
                     </div>
@@ -884,8 +929,8 @@ export function CustomNodeWizardModal({
             <div className="cnw-panel">
               <div className="cnw-toggle-banner">
                 <div>
-                  <strong>需要配置参数（共享连接 Profile）</strong>
-                  <p>开启后，用户须先在节点管理器填写配置方案并启用后才能编排使用；密文字段本机加密保存。</p>
+                  <strong>{t("需要配置参数（共享连接 Profile）")}</strong>
+                  <p>{t("开启后，用户须先在节点管理器填写配置方案并启用后才能编排使用；密文字段本机加密保存。")}</p>
                 </div>
                 <Switch checked={hasSharedConfig} onChange={toggleSharedConfig} />
               </div>
@@ -893,14 +938,14 @@ export function CustomNodeWizardModal({
               {!hasSharedConfig ? (
                 <div className="cnw-empty-box">
                   <CheckCircle2 size={22} />
-                  <strong>免配置即用</strong>
-                  <p>当前未配置共享参数；安装后节点包将直接处于「可用」状态。如需连接 URL、Token 或 API Key，可在上方打开开关。</p>
+                  <strong>{t("免配置即用")}</strong>
+                  <p>{t("当前未配置共享参数；安装后节点包将直接处于「可用」状态。如需连接 URL、Token 或 API Key，可在上方打开开关。")}</p>
                 </div>
               ) : activeConfigSchema && (
                 <div className="cnw-config-editor">
                   <div className="cnw-grid-2">
                     <div className="cnw-field">
-                      <label>配置面板标题 *</label>
+                      <label>{t("配置面板标题 *")}</label>
                       <Input
                         size="small"
                         value={activeConfigSchema.title}
@@ -908,29 +953,29 @@ export function CustomNodeWizardModal({
                       />
                     </div>
                     <div className="cnw-field">
-                      <label>常用字段快捷追加</label>
+                      <label>{t("常用字段快捷追加")}</label>
                       <div className="cnw-preset-btns">
                         <StudioButton type="button" className="studio-button" onClick={() => addConfigField({
-                          key: "baseUrl", label: "服务 Base URL", kind: "string", required: true, default: "", placeholder: "https://api.example.com",
+                          key: "baseUrl", label: t("服务 Base URL"), kind: "string", required: true, default: "", placeholder: "https://api.example.com",
                         })}>
                           + Base URL
                         </StudioButton>
                         <StudioButton type="button" className="studio-button" onClick={() => addConfigField({
-                          key: "apiKey", label: "API Key（加密）", kind: "secret", required: true, default: "", placeholder: "sk-...",
+                          key: "apiKey", label: t("API Key（加密）"), kind: "secret", required: true, default: "", placeholder: "sk-...",
                         })}>
-                          + 加密 API Key
+                          {t("+ 加密 API Key")}
                         </StudioButton>
                         <StudioButton type="button" className="studio-button" onClick={() => addConfigField({
-                          key: "defaultHeaders", label: "默认请求头", kind: "kv", required: false, default: [], placeholder: "",
+                          key: "defaultHeaders", label: t("默认请求头"), kind: "kv", required: false, default: [], placeholder: "",
                         })}>
-                          + 默认 Header
+                          {t("+ 默认 Header")}
                         </StudioButton>
                       </div>
                     </div>
                   </div>
 
                   <div className="cnw-field">
-                    <label>配置引导说明</label>
+                    <label>{t("配置引导说明")}</label>
                     <Input
                       size="small"
                       value={activeConfigSchema.description}
@@ -940,9 +985,9 @@ export function CustomNodeWizardModal({
 
                   <section className="cnw-section">
                     <div className="cnw-section-head">
-                      <h3>配置字段清单 ({activeConfigSchema.fields.length})</h3>
+                      <h3>{t("配置字段清单 ({count})", { count: activeConfigSchema.fields.length })}</h3>
                       <StudioButton type="button" className="studio-button" onClick={() => addConfigField()}>
-                        <Plus size={13} /><span>添加配置字段</span>
+                        <Plus size={13} /><span>{t("添加配置字段")}</span>
                       </StudioButton>
                     </div>
                     <div className="cnw-rows">
@@ -951,41 +996,34 @@ export function CustomNodeWizardModal({
                           <Input
                             size="small"
                             value={field.key}
-                            placeholder="字段 Key（如 apiKey）"
+                            placeholder={t("字段 Key（如 apiKey）")}
                             onChange={(key) => updateConfigField(idx, { key })}
                           />
                           <Input
                             size="small"
                             value={field.label}
-                            placeholder="显示名称"
+                            placeholder={t("显示名称")}
                             onChange={(label) => updateConfigField(idx, { label })}
                           />
                           <Select
                             size="small"
                             value={field.kind}
                             onChange={(kind) => updateConfigField(idx, { kind: kind as ConfigFieldSpec["kind"] })}
-                            options={[
-                              { label: "文本 string", value: "string" },
-                              { label: "密钥 secret（加密）", value: "secret" },
-                              { label: "数字 number", value: "number" },
-                              { label: "开关 boolean", value: "boolean" },
-                              { label: "下拉 select", value: "select" },
-                              { label: "键值对 kv", value: "kv" },
-                            ]}
+                            options={CONFIG_FIELD_KIND_OPTIONS.map((opt) => ({ label: t(opt.label), value: opt.value }))}
                           />
                           <Input
                             size="small"
                             value={field.placeholder ?? ""}
-                            placeholder="输入占位提示"
+                            placeholder={t("输入占位提示")}
                             onChange={(placeholder) => updateConfigField(idx, { placeholder })}
                           />
                           <Checkbox
                             checked={Boolean(field.required)}
                             onChange={(required) => updateConfigField(idx, { required })}
                           >
-                            必填
+                            {t("必填")}
                           </Checkbox>
-                          <StudioButton type="button" className="studio-icon-button" aria-label="删除配置字段" onClick={() => removeConfigField(idx)}>
+                          <StudioButton type="button" className="studio-icon-button" aria-label={t("删除配置字段")} onClick={() => removeConfigField(idx)}>
                             <Trash2 size={13} />
                           </StudioButton>
                         </div>
@@ -995,7 +1033,7 @@ export function CustomNodeWizardModal({
 
                   <section className="cnw-section">
                     <div className="cnw-section-head">
-                      <h3>连通性测试探针（HTTP）</h3>
+                      <h3>{t("连通性测试探针（HTTP）")}</h3>
                       <Switch
                         size="small"
                         checked={Boolean(activeConfigSchema.testable)}
@@ -1023,7 +1061,7 @@ export function CustomNodeWizardModal({
                         <Input
                           size="small"
                           value={activeConfigSchema.testProbe?.path ?? "/"}
-                          placeholder="探针路径或完整 URL，例如 /health"
+                          placeholder={t("探针路径或完整 URL，例如 /health")}
                           onChange={(path) => updateConfigSchema({
                             testProbe: {
                               method: activeConfigSchema.testProbe?.method ?? "GET",
@@ -1035,7 +1073,7 @@ export function CustomNodeWizardModal({
                         />
                         <InputNumber
                           size="small"
-                          prefix="成功上限 HTTP <="
+                          prefix={t("成功上限 HTTP <=")}
                           value={activeConfigSchema.testProbe?.expectedStatusMax ?? 399}
                           min={200}
                           max={599}
@@ -1059,12 +1097,12 @@ export function CustomNodeWizardModal({
           {/* STEP 3: Node Definitions */}
           {step === 2 && activeNode && (
             <div className="cnw-nodes-layout">
-              <aside className="cnw-nodes-list" aria-label="包内节点列表">
+              <aside className="cnw-nodes-list" aria-label={t("包内节点列表")}>
                 <div className="cnw-nodes-list-head">
-                  <span>包内节点 ({bundle.nodes.length})</span>
+                  <span>{t("包内节点 ({count})", { count: bundle.nodes.length })}</span>
                   {bundle.manifest.kind === "package" || bundle.nodes.length >= 1 ? (
                     <StudioButton type="button" className="studio-button" onClick={addNewNodeToBundle}>
-                      <Plus size={12} /><span>添加</span>
+                      <Plus size={12} /><span>{t("添加")}</span>
                     </StudioButton>
                   ) : null}
                 </div>
@@ -1083,7 +1121,7 @@ export function CustomNodeWizardModal({
                       <StudioButton
                         type="button"
                         className="studio-icon-button"
-                        aria-label={`移除节点 ${nd.label}`}
+                        aria-label={t("移除节点 {name}", { name: nd.label })}
                         onClick={(e) => {
                           e.stopPropagation();
                           removeNodeAt(idx);
@@ -1099,7 +1137,7 @@ export function CustomNodeWizardModal({
               <div className="cnw-node-editor">
                 <div className="cnw-grid-2">
                   <div className="cnw-field">
-                    <label>节点显示名称 *</label>
+                    <label>{t("节点显示名称 *")}</label>
                     <Input
                       size="small"
                       value={activeNode.label}
@@ -1107,7 +1145,7 @@ export function CustomNodeWizardModal({
                     />
                   </div>
                   <div className="cnw-field">
-                    <label>节点 ID *</label>
+                    <label>{t("节点 ID *")}</label>
                     <Input
                       size="small"
                       value={activeNode.id}
@@ -1116,7 +1154,7 @@ export function CustomNodeWizardModal({
                     />
                   </div>
                   <div className="cnw-field">
-                    <label>变量前缀 slug *</label>
+                    <label>{t("变量前缀 slug *")}</label>
                     <Input
                       size="small"
                       value={activeNode.slug}
@@ -1125,18 +1163,18 @@ export function CustomNodeWizardModal({
                     />
                   </div>
                   <div className="cnw-field">
-                    <label>所属编排分类</label>
+                    <label>{t("所属编排分类")}</label>
                     <Select
                       size="small"
                       value={activeNode.category}
                       onChange={(category) => updateActiveNode((nd) => ({ ...nd, category: String(category) }))}
-                      options={NODE_CATALOG.categories.map((c) => ({ label: c.label, value: c.key }))}
+                      options={NODE_CATALOG.categories.map((c) => ({ label: localizeCategory(c, locale).label, value: c.key }))}
                     />
                   </div>
                 </div>
 
                 <div className="cnw-field">
-                  <label>节点描述（供画布提示与 Agent 理解）</label>
+                  <label>{t("节点描述（供画布提示与 Agent 理解）")}</label>
                   <Input
                     size="small"
                     value={activeNode.description}
@@ -1153,7 +1191,7 @@ export function CustomNodeWizardModal({
                       data-active={activeNode.implementation === "http_template"}
                       onClick={() => switchNodeImpl("http_template")}
                     >
-                      <Send size={13} /><span>HTTP API 模板</span>
+                      <Send size={13} /><span>{t("HTTP API 模板")}</span>
                     </StudioButton>
                     <StudioButton
                       type="button"
@@ -1162,11 +1200,11 @@ export function CustomNodeWizardModal({
                       data-active={activeNode.implementation === "python_handler"}
                       onClick={() => switchNodeImpl("python_handler")}
                     >
-                      <Code2 size={13} /><span>Python 脚本</span>
+                      <Code2 size={13} /><span>{t("Python 脚本")}</span>
                     </StudioButton>
                     {activeNode.implementation === "composite" && (
                       <StudioButton type="button" className="studio-button" data-active>
-                        <span>子图封装</span>
+                        <span>{t("子图封装")}</span>
                       </StudioButton>
                     )}
                   </div>
@@ -1174,14 +1212,14 @@ export function CustomNodeWizardModal({
                     checked={activeNode.requiresPage}
                     onChange={(requiresPage) => updateActiveNode((nd) => ({ ...nd, requiresPage }))}
                   >
-                    运行前需要已打开浏览器页面
+                    {t("运行前需要已打开浏览器页面")}
                   </Checkbox>
                 </div>
 
                 {/* Node Input Parameters */}
                 <section className="cnw-section">
                   <div className="cnw-section-head">
-                    <h3>输入参数 ({activeNode.params.length})</h3>
+                    <h3>{t("输入参数 ({count})", { count: activeNode.params.length })}</h3>
                     <StudioButton
                       type="button"
                       className="studio-button"
@@ -1191,7 +1229,7 @@ export function CustomNodeWizardModal({
                           ...nd.params,
                           {
                             key: `param_${nd.params.length + 1}`,
-                            label: `参数 ${nd.params.length + 1}`,
+                            label: t("参数 {index}", { index: nd.params.length + 1 }),
                             kind: "string",
                             required: false,
                             default: "",
@@ -1200,7 +1238,7 @@ export function CustomNodeWizardModal({
                         ],
                       }))}
                     >
-                      <Plus size={12} /><span>添加入参</span>
+                      <Plus size={12} /><span>{t("添加入参")}</span>
                     </StudioButton>
                   </div>
                   <div className="cnw-rows">
@@ -1209,7 +1247,7 @@ export function CustomNodeWizardModal({
                         <Input
                           size="small"
                           value={p.key}
-                          placeholder="参数 Key"
+                          placeholder={t("参数 Key")}
                           onChange={(key) => updateActiveNode((nd) => ({
                             ...nd,
                             params: nd.params.map((it, i) => (i === idx ? { ...it, key } : it)),
@@ -1218,7 +1256,7 @@ export function CustomNodeWizardModal({
                         <Input
                           size="small"
                           value={p.label}
-                          placeholder="显示名称"
+                          placeholder={t("显示名称")}
                           onChange={(label) => updateActiveNode((nd) => ({
                             ...nd,
                             params: nd.params.map((it, i) => (i === idx ? { ...it, label } : it)),
@@ -1231,19 +1269,12 @@ export function CustomNodeWizardModal({
                             ...nd,
                             params: nd.params.map((it, i) => (i === idx ? { ...it, kind: kind as ParameterV2["kind"] } : it)),
                           }))}
-                          options={[
-                            { label: "文本 string", value: "string" },
-                            { label: "数字 number", value: "number" },
-                            { label: "布尔 boolean", value: "boolean" },
-                            { label: "JSON", value: "json" },
-                            { label: "键值对 kv", value: "kv" },
-                            { label: "任意 any", value: "any" },
-                          ]}
+                          options={PARAM_KIND_OPTIONS.map((opt) => ({ label: t(opt.label), value: opt.value }))}
                         />
                         <Input
                           size="small"
                           value={p.default == null ? "" : typeof p.default === "string" ? p.default : JSON.stringify(p.default)}
-                          placeholder="默认值"
+                          placeholder={t("默认值")}
                           onChange={(val) => updateActiveNode((nd) => ({
                             ...nd,
                             params: nd.params.map((it, i) => (i === idx ? { ...it, default: val } : it)),
@@ -1256,12 +1287,12 @@ export function CustomNodeWizardModal({
                             params: nd.params.map((it, i) => (i === idx ? { ...it, required } : it)),
                           }))}
                         >
-                          必填
+                          {t("必填")}
                         </Checkbox>
                         <StudioButton
                           type="button"
                           className="studio-icon-button"
-                          aria-label="删除入参"
+                          aria-label={t("删除入参")}
                           onClick={() => updateActiveNode((nd) => ({
                             ...nd,
                             params: nd.params.filter((_, i) => i !== idx),
@@ -1281,9 +1312,9 @@ export function CustomNodeWizardModal({
                     updateActiveNode((nd) => ({ ...nd, httpTemplate: { ...(nd.httpTemplate ?? defaultHttpTemplate()), ...patch } }));
                   return (
                     <section className="cnw-section">
-                      <h3>HTTP 请求模板与字段映射</h3>
+                      <h3>{t("HTTP 请求模板与字段映射")}</h3>
                       <p className="cnw-mini-note">
-                        支持使用 <code>{"{{$input.参数名}}"}</code> 引用入参，<code>{"{{$config.配置键}}"}</code> 引用共享配置。
+                        {t("支持使用")} <code>{`{{$input.${t("参数名")}}}`}</code> {t("引用入参，")}<code>{`{{$config.${t("配置键")}}}`}</code> {t("引用共享配置。")}
                       </p>
                       <div className="cnw-http-url-row">
                         <Select
@@ -1296,34 +1327,29 @@ export function CustomNodeWizardModal({
                           size="small"
                           value={tpl.url}
                           onChange={(url) => setTpl({ url })}
-                          placeholder="https://api.example.com/v1/query 或 {{$config.baseUrl}}/search"
+                          placeholder={`https://api.example.com/v1/query ${t("或")} {{$config.baseUrl}}/search`}
                         />
                         <Select
                           size="small"
                           value={tpl.responseFormat}
                           onChange={(fmt) => setTpl({ responseFormat: fmt as "json" | "text" })}
-                          options={[{ label: "JSON 响应", value: "json" }, { label: "纯文本", value: "text" }]}
+                          options={RESPONSE_FORMAT_OPTIONS.map((opt) => ({ label: t(opt.label), value: opt.value }))}
                         />
                       </div>
 
                       <div className="cnw-grid-3">
                         <div className="cnw-field">
-                          <label>请求鉴权方式</label>
+                          <label>{t("请求鉴权方式")}</label>
                           <Select
                             size="small"
                             value={tpl.auth.type}
                             onChange={(type) => setTpl({ auth: { ...tpl.auth, type: type as HttpTemplateSpecV2["auth"]["type"] } })}
-                            options={[
-                              { label: "无自动鉴权", value: "none" },
-                              { label: "Bearer Token", value: "bearer" },
-                              { label: "自定义 Header", value: "header" },
-                              { label: "Basic Auth", value: "basic" },
-                            ]}
+                            options={HTTP_AUTH_TYPE_OPTIONS.map((opt) => ({ label: t(opt.label), value: opt.value }))}
                           />
                         </div>
                         {(tpl.auth.type === "bearer" || tpl.auth.type === "header") && (
                           <div className="cnw-field">
-                            <label>Token / Key 表达式</label>
+                            <label>{t("Token / Key 表达式")}</label>
                             <Input
                               size="small"
                               value={tpl.auth.tokenExpr}
@@ -1334,7 +1360,7 @@ export function CustomNodeWizardModal({
                         )}
                         {tpl.auth.type === "header" && (
                           <div className="cnw-field">
-                            <label>Header 名称</label>
+                            <label>{t("Header 名称")}</label>
                             <Input
                               size="small"
                               value={tpl.auth.headerName}
@@ -1347,16 +1373,16 @@ export function CustomNodeWizardModal({
                       {/* Query Parameters */}
                       <div className="cnw-subblock">
                         <div className="cnw-section-head">
-                          <span>Query 参数 ({tpl.query.length})</span>
+                          <span>{t("Query 参数 ({count})", { count: tpl.query.length })}</span>
                           <StudioButton type="button" className="studio-button" onClick={() => setTpl({ query: [...tpl.query, { key: "", value: "" }] })}>
-                            <Plus size={12} /><span>添加 Query</span>
+                            <Plus size={12} /><span>{t("添加 Query")}</span>
                           </StudioButton>
                         </div>
                         {tpl.query.map((q, idx) => (
                           <div key={idx} className="cnw-kv-row">
-                            <Input size="small" value={q.key} placeholder="参数名" onChange={(key) => setTpl({ query: tpl.query.map((it, i) => (i === idx ? { ...it, key } : it)) })} />
-                            <Input size="small" value={q.value} placeholder="值 / {{$input.xxx}}" onChange={(value) => setTpl({ query: tpl.query.map((it, i) => (i === idx ? { ...it, value } : it)) })} />
-                            <StudioButton type="button" className="studio-icon-button" onClick={() => setTpl({ query: tpl.query.filter((_, i) => i !== idx) })}>
+                            <Input size="small" value={q.key} placeholder={t("参数名")} onChange={(key) => setTpl({ query: tpl.query.map((it, i) => (i === idx ? { ...it, key } : it)) })} />
+                            <Input size="small" value={q.value} placeholder={`${t("值")} / {{$input.xxx}}`} onChange={(value) => setTpl({ query: tpl.query.map((it, i) => (i === idx ? { ...it, value } : it)) })} />
+                            <StudioButton type="button" className="studio-icon-button" aria-label={t("删除 Query 参数")} onClick={() => setTpl({ query: tpl.query.filter((_, i) => i !== idx) })}>
                               <Trash2 size={13} />
                             </StudioButton>
                           </div>
@@ -1367,18 +1393,12 @@ export function CustomNodeWizardModal({
                       {tpl.method !== "GET" && (
                         <div className="cnw-subblock">
                           <div className="cnw-section-head">
-                            <span>请求体类型</span>
+                            <span>{t("请求体类型")}</span>
                             <Select
                               size="small"
                               value={tpl.bodyMode}
                               onChange={(bm) => setTpl({ bodyMode: bm as HttpTemplateSpecV2["bodyMode"] })}
-                              options={[
-                                { label: "无请求体 (none)", value: "none" },
-                                { label: "JSON (application/json)", value: "json" },
-                                { label: "表单 (form)", value: "form" },
-                                { label: "纯文本 (text)", value: "text" },
-                                { label: "Multipart 文件/产物上传", value: "multipart" },
-                              ]}
+                              options={BODY_MODE_OPTIONS.map((opt) => ({ label: t(opt.label), value: opt.value }))}
                             />
                           </div>
                           {tpl.bodyMode === "json" && (
@@ -1404,7 +1424,7 @@ export function CustomNodeWizardModal({
                       {/* JMESPath Output Mappings */}
                       <div className="cnw-subblock">
                         <div className="cnw-section-head">
-                          <span>出参字段映射 (JMESPath) ({tpl.outputMappings.length})</span>
+                          <span>{t("出参字段映射 (JMESPath) ({count})", { count: tpl.outputMappings.length })}</span>
                           <StudioButton
                             type="button"
                             className="studio-button"
@@ -1415,7 +1435,7 @@ export function CustomNodeWizardModal({
                               ],
                             })}
                           >
-                            <Plus size={12} /><span>添加出参</span>
+                            <Plus size={12} /><span>{t("添加出参")}</span>
                           </StudioButton>
                         </div>
                         {tpl.outputMappings.map((om, idx) => (
@@ -1423,13 +1443,13 @@ export function CustomNodeWizardModal({
                             <Input
                               size="small"
                               value={om.name}
-                              placeholder="输出字段名"
+                              placeholder={t("输出字段名")}
                               onChange={(name) => setTpl({ outputMappings: tpl.outputMappings.map((it, i) => (i === idx ? { ...it, name } : it)) })}
                             />
                             <Input
                               size="small"
                               value={om.expression}
-                              placeholder="JMESPath，如 data.items 或 $response.status"
+                              placeholder={t("JMESPath，如 data.items 或 $response.status")}
                               onChange={(expression) => setTpl({ outputMappings: tpl.outputMappings.map((it, i) => (i === idx ? { ...it, expression } : it)) })}
                             />
                             <Select
@@ -1449,11 +1469,12 @@ export function CustomNodeWizardModal({
                               checked={om.required}
                               onChange={(required) => setTpl({ outputMappings: tpl.outputMappings.map((it, i) => (i === idx ? { ...it, required } : it)) })}
                             >
-                              必填
+                              {t("必填")}
                             </Checkbox>
                             <StudioButton
                               type="button"
                               className="studio-icon-button"
+                              aria-label={t("删除出参映射")}
                               onClick={() => setTpl({ outputMappings: tpl.outputMappings.filter((_, i) => i !== idx) })}
                             >
                               <Trash2 size={13} />
@@ -1470,10 +1491,10 @@ export function CustomNodeWizardModal({
                   const py = activeNode.pythonHandler;
                   return (
                     <section className="cnw-section">
-                      <h3>Python 执行代码</h3>
+                      <h3>{t("Python 执行代码")}</h3>
                       <div className="cnw-grid-2">
                         <div className="cnw-field">
-                          <label>执行入口函数名</label>
+                          <label>{t("执行入口函数名")}</label>
                           <Input
                             size="small"
                             value={py.entryFunction}
@@ -1481,7 +1502,7 @@ export function CustomNodeWizardModal({
                           />
                         </div>
                         <div className="cnw-field">
-                          <label>连接测试函数名（可选）</label>
+                          <label>{t("连接测试函数名（可选）")}</label>
                           <Input
                             size="small"
                             value={py.testFunction}
@@ -1497,7 +1518,7 @@ export function CustomNodeWizardModal({
                       />
                       <div className="cnw-subblock">
                         <div className="cnw-section-head">
-                          <span>返回字段契约 ({activeNode.outputs.length})</span>
+                          <span>{t("返回字段契约 ({count})", { count: activeNode.outputs.length })}</span>
                           <StudioButton
                             type="button"
                             className="studio-button"
@@ -1506,7 +1527,7 @@ export function CustomNodeWizardModal({
                               outputs: [...nd.outputs, { name: `out_${nd.outputs.length + 1}`, type: "any", required: false }],
                             }))}
                           >
-                            <Plus size={12} /><span>添加出参</span>
+                            <Plus size={12} /><span>{t("添加出参")}</span>
                           </StudioButton>
                         </div>
                         {activeNode.outputs.map((outField, idx) => (
@@ -1514,7 +1535,7 @@ export function CustomNodeWizardModal({
                             <Input
                               size="small"
                               value={outField.name}
-                              placeholder="字段名"
+                              placeholder={t("字段名")}
                               onChange={(name) => updateActiveNode((nd) => ({
                                 ...nd,
                                 outputs: nd.outputs.map((it, i) => (i === idx ? { ...it, name } : it)),
@@ -1543,11 +1564,12 @@ export function CustomNodeWizardModal({
                                 outputs: nd.outputs.map((it, i) => (i === idx ? { ...it, required } : it)),
                               }))}
                             >
-                              必填
+                              {t("必填")}
                             </Checkbox>
                             <StudioButton
                               type="button"
                               className="studio-icon-button"
+                              aria-label={t("删除出参字段")}
                               onClick={() => updateActiveNode((nd) => ({
                                 ...nd,
                                 outputs: nd.outputs.filter((_, i) => i !== idx),
@@ -1570,7 +1592,7 @@ export function CustomNodeWizardModal({
             <div className="cnw-panel">
               <div className="cnw-grid-2">
                 <div className="cnw-field">
-                  <label>选择试跑节点</label>
+                  <label>{t("选择试跑节点")}</label>
                   <Select
                     size="small"
                     value={effectiveTestNode?.id}
@@ -1584,15 +1606,15 @@ export function CustomNodeWizardModal({
                   />
                 </div>
                 <div className="cnw-summary-pills">
-                  <span>包标识：<code>{bundle.manifest.id}@{bundle.manifest.version}</code></span>
-                  <span>共 {bundle.nodes.length} 个节点</span>
-                  <span>权限：{(bundle.manifest.permissions ?? []).join(", ") || "无特殊权限"}</span>
+                  <span>{t("包标识：")} <code>{bundle.manifest.id}@{bundle.manifest.version}</code></span>
+                  <span>{bundle.nodes.length === 1 ? t("共 1 个节点") : t("共 {count} 个节点", { count: bundle.nodes.length })}</span>
+                  <span>{t("权限：{perms}", { perms: (bundle.manifest.permissions ?? []).join(", ") || t("无特殊权限") })}</span>
                 </div>
               </div>
 
               {(bundle.manifest.packageConfigSchema || effectiveTestNode?.configSchema) && (
                 <div className="cnw-field">
-                  <label>临时测试配置值 ($config JSON — 仅用于本次沙箱试跑)</label>
+                  <label>{t("临时测试配置值 ($config JSON — 仅用于本次沙箱试跑)")}</label>
                   <textarea
                     rows={4}
                     className="nm-textarea font-mono"
@@ -1603,7 +1625,7 @@ export function CustomNodeWizardModal({
               )}
 
               <div className="cnw-field">
-                <label>测试输入参数 ($input JSON)</label>
+                <label>{t("测试输入参数 ($input JSON)")}</label>
                 <textarea
                   rows={4}
                   className="nm-textarea font-mono"
@@ -1615,10 +1637,10 @@ export function CustomNodeWizardModal({
               <div className="cnw-test-bar">
                 <StudioButton type="button" className="studio-button primary-button" disabled={busy} onClick={() => void handleSandboxTest()}>
                   {busy ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
-                  <span>沙箱试跑</span>
+                  <span>{t("沙箱试跑")}</span>
                 </StudioButton>
                 {bundle.nodes.some((n) => n.implementation === "python_handler") ? (
-                  <span className="cnw-risk-note"><ShieldAlert size={13} /> 包含本地 Python 代码执行，建议先试跑确认结果符合预期。</span>
+                  <span className="cnw-risk-note"><ShieldAlert size={13} /> {t("包含本地 Python 代码执行，建议先试跑确认结果符合预期。")}</span>
                 ) : null}
               </div>
 
@@ -1626,9 +1648,13 @@ export function CustomNodeWizardModal({
                 <div className={`cnw-sandbox-result ${testResult.status === "success" ? "is-ok" : "is-fail"}`} role="status">
                   <div className="cnw-sandbox-head">
                     {testResult.status === "success" ? <CheckCircle2 size={15} /> : <XCircle size={15} />}
-                    <strong>{testResult.status === "success" ? `试跑成功（${testResult.durationMs} ms）` : `试跑失败（${testResult.durationMs} ms）`}</strong>
+                    <strong>
+                      {testResult.status === "success"
+                        ? t("试跑成功（{duration} ms）", { duration: testResult.durationMs })
+                        : t("试跑失败（{duration} ms）", { duration: testResult.durationMs })}
+                    </strong>
                   </div>
-                  {testResult.error && <p className="cnw-sandbox-error">{testResult.error}</p>}
+                  {testResult.error && <p className="cnw-sandbox-error">{translateRuntimeMessage(testResult.error)}</p>}
                   {!!testResult.logs?.length && (
                     <pre className="cnw-sandbox-logs">{testResult.logs.join("\n")}</pre>
                   )}
@@ -1645,28 +1671,28 @@ export function CustomNodeWizardModal({
           <div className="cnw-footer-left">
             {step > 0 && (
               <StudioButton type="button" className="studio-button" disabled={busy} onClick={() => goToStep((step - 1) as 0 | 1 | 2)}>
-                上一步
+                {t("上一步")}
               </StudioButton>
             )}
           </div>
           <div className="cnw-footer-right">
             {step < 3 ? (
               <StudioButton type="button" className="studio-button primary-button" onClick={() => goToStep((step + 1) as 1 | 2 | 3)}>
-                <span>下一步</span>
+                <span>{t("下一步")}</span>
               </StudioButton>
             ) : (
               <>
                 {isEditing && bundle.manifest.version === initialVersion && (
                   <Checkbox checked={overwriteSameVersion} onChange={setOverwriteSameVersion}>
-                    覆盖更新当前版本 ({initialVersion})
+                    {t("覆盖更新当前版本 ({version})", { version: initialVersion })}
                   </Checkbox>
                 )}
                 <StudioButton type="button" className="studio-button" disabled={busy} onClick={() => void handleExportGfn()}>
-                  <Download size={14} /><span>导出 .gfn</span>
+                  <Download size={14} /><span>{t("导出 .gfn")}</span>
                 </StudioButton>
                 <StudioButton type="button" className="studio-button primary-button" disabled={busy} onClick={() => void handleInstall()}>
                   {busy ? <Loader2 size={14} className="animate-spin" /> : <PackagePlus size={14} />}
-                  <span>安装到本地节点管理器</span>
+                  <span>{t("安装到本地节点管理器")}</span>
                 </StudioButton>
               </>
             )}

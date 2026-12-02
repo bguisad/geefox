@@ -11,6 +11,7 @@ import {
   Search,
   X,
 } from "lucide-react";
+import { useI18n, type TranslationParams } from "@/i18n";
 
 export interface JsonViewerProps {
   data: unknown;
@@ -58,12 +59,12 @@ export function safeJsonStringify(value: unknown, space = 2): string {
   }
 }
 
-function summarizeRoot(data: unknown): string {
-  if (Array.isArray(data)) return `Array · ${data.length} 项`;
-  if (isExpandableContainer(data)) return `Object · ${Object.keys(data).length} 键`;
+function summarizeRoot(data: unknown, t: (key: string, params?: TranslationParams) => string): string {
+  if (Array.isArray(data)) return t("Array · {count} 项", { count: data.length });
+  if (isExpandableContainer(data)) return t("Object · {count} 键", { count: Object.keys(data).length });
   if (data === null) return "Null";
   if (data === undefined) return "Undefined";
-  if (typeof data === "string") return `String · ${data.length} 字符`;
+  if (typeof data === "string") return t("String · {count} 字符", { count: data.length });
   if (typeof data === "number") return "Number";
   if (typeof data === "boolean") return "Boolean";
   return typeof data;
@@ -223,6 +224,7 @@ function JsonScalarValue({
   queryLower: string;
   truncateLength: number;
 }) {
+  const { t } = useI18n();
   const [expandedText, setExpandedText] = useState(false);
 
   if (value === null) return <span className="gf-json-null"><HighlightText text="null" queryLower={queryLower} /></span>;
@@ -263,7 +265,7 @@ function JsonScalarValue({
               setExpandedText((prev) => !prev);
             }}
           >
-            {expandedText ? "收起" : `展开(${value.length})`}
+            {expandedText ? t("收起") : t("展开({count})", { count: value.length })}
           </button>
         )}
       </span>
@@ -299,6 +301,7 @@ function JsonTreeNode({
   onCopyValue: (val: unknown) => void;
   isLast?: boolean;
 }) {
+  const { t } = useI18n();
   const expandable = isExpandableContainer(value);
   const [open, setOpen] = useState<boolean>(() => depth < defaultExpandDepth);
   const [arrayLimit, setArrayLimit] = useState(ARRAY_CHUNK_SIZE);
@@ -365,8 +368,8 @@ function JsonTreeNode({
         <button
           type="button"
           className={`gf-json-row-copy ${copiedHere ? "is-copied" : ""}`}
-          title={`复制值 (${path})`}
-          aria-label={`复制 ${path}`}
+          title={t("复制值 ({path})", { path })}
+          aria-label={t("复制 {path}", { path })}
           onClick={handleCopyNode}
         >
           {copiedHere ? <Check size={11} /> : <Copy size={11} />}
@@ -395,7 +398,7 @@ function JsonTreeNode({
           <button
             type="button"
             className="gf-json-caret"
-            aria-label={isExpanded ? "折叠" : "展开"}
+            aria-label={isExpanded ? t("折叠") : t("展开")}
             onClick={(e) => {
               e.stopPropagation();
               setOpen((prev) => !prev);
@@ -427,7 +430,7 @@ function JsonTreeNode({
         ) : !isExpanded ? (
           <>
             <span className="gf-json-meta">
-              {isArray ? ` ${entries.length} 项 ` : ` ${entries.length} 键 `}
+              {isArray ? ` ${t("{count} 项", { count: entries.length })} ` : ` ${t("{count} 键", { count: entries.length })} `}
             </span>
             <CollapsedSummaryPreview value={value} />
             <span className="gf-json-punct">{closeBracket}</span>
@@ -435,14 +438,14 @@ function JsonTreeNode({
           </>
         ) : (
           <span className="gf-json-meta gf-json-inline-count">
-            {isArray ? ` // ${entries.length} 项` : ` // ${entries.length} 键`}
+            {isArray ? ` // ${t("{count} 项", { count: entries.length })}` : ` // ${t("{count} 键", { count: entries.length })}`}
           </span>
         )}
         <button
           type="button"
           className={`gf-json-row-copy ${copiedHere ? "is-copied" : ""}`}
-          title={`复制此节点 (${path})`}
-          aria-label={`复制 ${path}`}
+          title={t("复制此节点 ({path})", { path })}
+          aria-label={t("复制 {path}", { path })}
           onClick={handleCopyNode}
         >
           {copiedHere ? <Check size={11} /> : <Copy size={11} />}
@@ -479,7 +482,10 @@ function JsonTreeNode({
                   className="gf-json-load-more"
                   onClick={() => setArrayLimit((n) => n + ARRAY_CHUNK_SIZE)}
                 >
-                  显示后续 {Math.min(remainingCount, ARRAY_CHUNK_SIZE)} 项（剩余 {remainingCount} 项）
+                  {t("显示后续 {next} 项（剩余 {remaining} 项）", {
+                    next: Math.min(remainingCount, ARRAY_CHUNK_SIZE),
+                    remaining: remainingCount,
+                  })}
                 </button>
               </div>
             )}
@@ -509,6 +515,7 @@ export function JsonViewer({
   stringTruncateLength = 180,
   onCopy,
 }: JsonViewerProps) {
+  const { t, locale } = useI18n();
   const [viewMode, setViewMode] = useState<"tree" | "raw">("tree");
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState("");
@@ -520,7 +527,7 @@ export function JsonViewer({
   const queryLower = searchText.trim().toLowerCase();
 
   const rawText = useMemo(() => safeJsonStringify(data, 2), [data]);
-  const rootLabel = useMemo(() => summarizeRoot(data), [data]);
+  const rootLabel = useMemo(() => summarizeRoot(data, t), [data, t, locale]);
 
   const noSearchMatches = useMemo(() => {
     if (!queryLower) return false;
@@ -564,14 +571,14 @@ export function JsonViewer({
                   type="text"
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
-                  placeholder="搜索键或值…"
-                  aria-label="搜索 JSON 键或值"
+                  placeholder={t("搜索键或值…")}
+                  aria-label={t("搜索 JSON 键或值")}
                 />
                 {searchText && (
                   <button
                     type="button"
                     className="gf-json-search-clear"
-                    aria-label="清空搜索"
+                    aria-label={t("清空搜索")}
                     onClick={() => setSearchText("")}
                   >
                     <X size={11} />
@@ -586,8 +593,8 @@ export function JsonViewer({
               <button
                 type="button"
                 className="gf-json-tool-btn"
-                title="搜索键或值"
-                aria-label="搜索 JSON"
+                title={t("搜索键或值")}
+                aria-label={t("搜索 JSON")}
                 onClick={() => setSearchOpen(true)}
               >
                 <Search size={12} />
@@ -598,8 +605,8 @@ export function JsonViewer({
                 <button
                   type="button"
                   className="gf-json-tool-btn"
-                  title="全部展开"
-                  aria-label="全部展开"
+                  title={t("全部展开")}
+                  aria-label={t("全部展开")}
                   onClick={() => setExpandCmd((prev) => ({ gen: prev.gen + 1, mode: "all" }))}
                 >
                   <Maximize2 size={12} />
@@ -607,8 +614,8 @@ export function JsonViewer({
                 <button
                   type="button"
                   className="gf-json-tool-btn"
-                  title="全部折叠"
-                  aria-label="全部折叠"
+                  title={t("全部折叠")}
+                  aria-label={t("全部折叠")}
                   onClick={() => setExpandCmd((prev) => ({ gen: prev.gen + 1, mode: "collapseChildren" }))}
                 >
                   <Minimize2 size={12} />
@@ -619,23 +626,23 @@ export function JsonViewer({
               <button
                 type="button"
                 className={`gf-json-tool-btn ${viewMode === "raw" ? "is-active" : ""}`}
-                title={viewMode === "tree" ? "切换源码 JSON" : "切换树形视图"}
-                aria-label={viewMode === "tree" ? "切换源码 JSON" : "切换树形视图"}
+                title={viewMode === "tree" ? t("切换源码 JSON") : t("切换树形视图")}
+                aria-label={viewMode === "tree" ? t("切换源码 JSON") : t("切换树形视图")}
                 onClick={() => setViewMode((m) => (m === "tree" ? "raw" : "tree"))}
               >
                 {viewMode === "tree" ? <Braces size={12} /> : <ListTree size={12} />}
-                <span>{viewMode === "tree" ? "源码" : "树形"}</span>
+                <span>{viewMode === "tree" ? t("源码") : t("树形")}</span>
               </button>
             )}
             <button
               type="button"
               className={`gf-json-tool-btn ${copiedAll ? "is-active" : ""}`}
-              title="复制完整 JSON"
-              aria-label="复制完整 JSON"
+              title={t("复制完整 JSON")}
+              aria-label={t("复制完整 JSON")}
               onClick={handleCopyAll}
             >
               {copiedAll ? <Check size={12} /> : <Copy size={12} />}
-              {!compact && <span>{copiedAll ? "已复制" : "复制"}</span>}
+              {!compact && <span>{copiedAll ? t("已复制") : t("复制")}</span>}
             </button>
           </div>
         </div>
@@ -645,8 +652,8 @@ export function JsonViewer({
         <button
           type="button"
           className={`gf-json-inline-copy ${copiedAll ? "is-copied" : ""}`}
-          title="复制 JSON"
-          aria-label="复制 JSON"
+          title={t("复制 JSON")}
+          aria-label={t("复制 JSON")}
           onClick={handleCopyAll}
         >
           {copiedAll ? <Check size={11} /> : <Copy size={11} />}
@@ -657,7 +664,7 @@ export function JsonViewer({
         {viewMode === "raw" ? (
           <RawHighlightedJson rawText={rawText} queryLower={queryLower} />
         ) : noSearchMatches ? (
-          <div className="gf-json-empty">未找到包含“{searchText.trim()}”的字段或值</div>
+          <div className="gf-json-empty">{t("未找到包含“{query}”的字段或值", { query: searchText.trim() })}</div>
         ) : (
           <JsonTreeNode
             value={data}

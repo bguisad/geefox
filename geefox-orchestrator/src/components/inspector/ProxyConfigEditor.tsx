@@ -3,6 +3,7 @@ import { StudioSelect as Select } from "@/components/ui/StudioSelect";
 import { Switch } from "@arco-design/web-react";
 import React, { useCallback, useEffect, useState } from "react";
 import { Globe, Info, Settings2 } from "lucide-react";
+import { t, useI18n } from "@/i18n";
 import type { GFlowNode } from "@/protocol/types";
 
 interface ProxyProfileSummary {
@@ -22,36 +23,44 @@ interface ProxyProfileSummary {
   } | null;
 }
 
-const FLOW_HTTP_PROXY_MODES = [
-  { value: "inherit", label: "跟随运行环境默认（默认直连）" },
-  { value: "profile", label: "选用已配置代理网络" },
-  { value: "custom", label: "自定义代理地址 / 变量" },
-  { value: "direct", label: "强制本节点直连" },
-] as const;
+function getFlowHttpProxyModes() {
+  return [
+    { value: "inherit", label: t("跟随运行环境默认（默认直连）") },
+    { value: "profile", label: t("选用已配置代理网络") },
+    { value: "custom", label: t("自定义代理地址 / 变量") },
+    { value: "direct", label: t("强制本节点直连") },
+  ] as const;
+}
 
-const NET_PROXY_ACTIONS = [
-  { value: "profile", label: "切换至指定代理配置" },
-  { value: "rotate", label: "从启用代理池轮换下一条" },
-  { value: "custom", label: "自定义代理地址 / 变量" },
-  { value: "direct", label: "切回本机直连" },
-] as const;
+function getNetProxyActions() {
+  return [
+    { value: "profile", label: t("切换至指定代理配置") },
+    { value: "rotate", label: t("从启用代理池轮换下一条") },
+    { value: "custom", label: t("自定义代理地址 / 变量") },
+    { value: "direct", label: t("切回本机直连") },
+  ] as const;
+}
 
-const ROTATE_STRATEGIES = [
-  { value: "round_robin", label: "顺序轮询 (Round Robin)" },
-  { value: "random", label: "随机选取 (Random)" },
-] as const;
+function getRotateStrategies() {
+  return [
+    { value: "round_robin", label: t("顺序轮询 (Round Robin)") },
+    { value: "random", label: t("随机选取 (Random)") },
+  ] as const;
+}
 
-const APPLY_SCOPES = [
-  { value: "all", label: "浏览器与 HTTP 请求同步切换" },
-  { value: "http_only", label: "仅后续 HTTP / API 请求" },
-  { value: "browser_only", label: "仅后续浏览器上下文" },
-] as const;
+function getApplyScopes() {
+  return [
+    { value: "all", label: t("浏览器与 HTTP 请求同步切换") },
+    { value: "http_only", label: t("仅后续 HTTP / API 请求") },
+    { value: "browser_only", label: t("仅后续浏览器上下文") },
+  ] as const;
+}
 
 function formatProxyOptionLabel(p: ProxyProfileSummary): string {
   const tags: string[] = [String(p.protocol || "http").toUpperCase()];
   if (p.lastTest?.countryCode) tags.push(p.lastTest.countryCode);
   if (p.lastTest?.ok && p.lastTest.latencyMs != null) tags.push(`${p.lastTest.latencyMs}ms`);
-  return `${p.name}${p.isDefault ? " (默认)" : ""} · ${tags.join(" · ")}`;
+  return `${p.name}${p.isDefault ? t(" (默认)") : ""} · ${tags.join(" · ")}`;
 }
 
 export function useAvailableProxies() {
@@ -95,7 +104,7 @@ function ProxyProfileSelect({
   proxies,
   apiAvailable,
   onChange,
-  label = "选择代理网络",
+  label,
 }: {
   value: string;
   proxies: ProxyProfileSummary[] | null;
@@ -103,11 +112,13 @@ function ProxyProfileSelect({
   onChange: (nextId: string) => void;
   label?: string;
 }) {
+  const { t } = useI18n();
   const hasEnabled = Boolean(proxies && proxies.length > 0);
+  const resolvedLabel = label ?? t("选择代理网络");
   return (
     <div className="emit-field">
       <div className="flex items-center justify-between gap-2">
-        <label>{label}</label>
+        <label>{resolvedLabel}</label>
         {apiAvailable && (
           <StudioButton
             type="button"
@@ -115,20 +126,20 @@ function ProxyProfileSelect({
             onClick={openDesktopProxyManager}
           >
             <Settings2 size={12} />
-            <span>管理代理网络</span>
+            <span>{t("管理代理网络")}</span>
           </StudioButton>
         )}
       </div>
       {apiAvailable ? (
         <Select
           value={value || undefined}
-          placeholder={hasEnabled ? "请选择已启用的代理或默认代理" : "暂无已启用代理，点击右上角去配置"}
+          placeholder={hasEnabled ? t("请选择已启用的代理或默认代理") : t("暂无已启用代理，点击右上角去配置")}
           onChange={(v: string) => onChange(v)}
           getPopupContainer={() => document.body}
           showSearch
           allowClear
         >
-          <Select.Option value="__default__">使用默认代理（按桌面端当前默认项动态解析）</Select.Option>
+          <Select.Option value="__default__">{t("使用默认代理（按桌面端当前默认项动态解析）")}</Select.Option>
           {(proxies ?? []).map((p) => (
             <Select.Option key={p.id} value={p.id}>
               {formatProxyOptionLabel(p)}
@@ -139,7 +150,7 @@ function ProxyProfileSelect({
         <input
           type="text"
           value={value}
-          placeholder="输入 proxyProfileId 或 __default__"
+          placeholder={t("输入 proxyProfileId 或 __default__")}
           onChange={(e) => onChange(e.target.value)}
         />
       )}
@@ -156,6 +167,7 @@ export function ProxyConfigEditor({
   onChangeConfig: (patch: Record<string, any>) => void;
   renderParamByKey?: (key: string) => React.ReactNode;
 }) {
+  const { t } = useI18n();
   const { proxies, apiAvailable } = useAvailableProxies();
   const cfg = node.config || {};
 
@@ -170,19 +182,19 @@ export function ProxyConfigEditor({
       <div className="proxy-config-card">
         <div className="proxy-config-head">
           <Globe size={13} />
-          <span>代理网络策略</span>
+          <span>{t("代理网络策略")}</span>
           {selectedProxy && mode === "profile" && (
             <span className="emit-badge is-ready">{selectedProxy.protocol.toUpperCase()}</span>
           )}
         </div>
         <div className="emit-field">
-          <label>网络出口方式</label>
+          <label>{t("网络出口方式")}</label>
           <Select
             value={mode}
             onChange={(val: string) => onChangeConfig({ proxyMode: val })}
             getPopupContainer={() => document.body}
           >
-            {FLOW_HTTP_PROXY_MODES.map((opt) => (
+            {getFlowHttpProxyModes().map((opt) => (
               <Select.Option key={opt.value} value={opt.value}>
                 {opt.label}
               </Select.Option>
@@ -196,18 +208,18 @@ export function ProxyConfigEditor({
             proxies={proxies}
             apiAvailable={apiAvailable}
             onChange={(nextId) => onChangeConfig({ proxyProfileId: nextId || "" })}
-            label={node.type === "flow.start" ? "起始代理配置" : "节点代理配置"}
+            label={node.type === "flow.start" ? t("起始代理配置") : t("节点代理配置")}
           />
         )}
 
         {mode === "custom" && (
           renderParamByKey ? renderParamByKey("proxyUrl") : (
             <div className="emit-field">
-              <label>代理地址</label>
+              <label>{t("代理地址")}</label>
               <input
                 type="text"
                 value={String(cfg.proxyUrl || "")}
-                placeholder="http://127.0.0.1:7890 或 socks5://user:pass@host:port"
+                placeholder={t("http://127.0.0.1:7890 或 socks5://user:pass@host:port")}
                 onChange={(e) => onChangeConfig({ proxyUrl: e.target.value })}
               />
             </div>
@@ -216,7 +228,7 @@ export function ProxyConfigEditor({
 
         {node.type === "flow.start" && (mode === "profile" || mode === "custom") && (
           <div className="emit-envelope-row">
-            <span>同步代理出口所在时区</span>
+            <span>{t("同步代理出口所在时区")}</span>
             <Switch
               size="small"
               checked={syncTz}
@@ -228,7 +240,7 @@ export function ProxyConfigEditor({
         {node.type === "flow.start" && mode === "inherit" && groups.length >= 0 && (
           <div className="emit-runtime-note">
             <Info size={13} />
-            <span>默认仅在任务或计划中显式指定代理时生效；未指定时保持本机直连。</span>
+            <span>{t("默认仅在任务或计划中显式指定代理时生效；未指定时保持本机直连。")}</span>
           </div>
         )}
       </div>
@@ -251,17 +263,17 @@ export function ProxyConfigEditor({
     <div className="proxy-config-card">
       <div className="proxy-config-head">
         <Globe size={13} />
-        <span>动态代理切换</span>
+        <span>{t("动态代理切换")}</span>
       </div>
 
       <div className="emit-field">
-        <label>切换方式</label>
+        <label>{t("切换方式")}</label>
         <Select
           value={action}
           onChange={(val: string) => onChangeConfig({ action: val })}
           getPopupContainer={() => document.body}
         >
-          {NET_PROXY_ACTIONS.map((opt) => (
+          {getNetProxyActions().map((opt) => (
             <Select.Option key={opt.value} value={opt.value}>{opt.label}</Select.Option>
           ))}
         </Select>
@@ -273,18 +285,18 @@ export function ProxyConfigEditor({
           proxies={proxies}
           apiAvailable={apiAvailable}
           onChange={(nextId) => onChangeConfig({ proxyProfileId: nextId || "" })}
-          label="目标代理配置"
+          label={t("目标代理配置")}
         />
       )}
 
       {action === "rotate" && (
         <>
           <div className="emit-field">
-            <label>限定代理分组（可选）</label>
+            <label>{t("限定代理分组（可选）")}</label>
             {apiAvailable && groups.length > 0 ? (
               <Select
                 value={groupName || undefined}
-                placeholder="全部已启用代理"
+                placeholder={t("全部已启用代理")}
                 allowClear
                 allowCreate
                 showSearch
@@ -299,19 +311,19 @@ export function ProxyConfigEditor({
               <input
                 type="text"
                 value={groupName}
-                placeholder="留空则从全部已启用代理中轮换"
+                placeholder={t("留空则从全部已启用代理中轮换")}
                 onChange={(e) => onChangeConfig({ groupName: e.target.value })}
               />
             )}
           </div>
           <div className="emit-field">
-            <label>轮换策略</label>
+            <label>{t("轮换策略")}</label>
             <Select
               value={rotateStrategy}
               onChange={(val: string) => onChangeConfig({ rotateStrategy: val })}
               getPopupContainer={() => document.body}
             >
-              {ROTATE_STRATEGIES.map((opt) => (
+              {getRotateStrategies().map((opt) => (
                 <Select.Option key={opt.value} value={opt.value}>{opt.label}</Select.Option>
               ))}
             </Select>
@@ -322,11 +334,11 @@ export function ProxyConfigEditor({
       {action === "custom" && (
         renderParamByKey ? renderParamByKey("proxyUrl") : (
           <div className="emit-field">
-            <label>代理地址（支持 {"{{ 变量 }}"}）</label>
+            <label>{t("代理地址（支持 {{ 变量 }}）")}</label>
             <input
               type="text"
               value={String(cfg.proxyUrl || "")}
-              placeholder="http://127.0.0.1:7890 或 {{ fetch_ip.data.proxy }}"
+              placeholder={t("http://127.0.0.1:7890 或 {{ fetch_ip.data.proxy }}")}
               onChange={(e) => onChangeConfig({ proxyUrl: e.target.value })}
             />
           </div>
@@ -334,13 +346,13 @@ export function ProxyConfigEditor({
       )}
 
       <div className="emit-field">
-        <label>生效范围</label>
+        <label>{t("生效范围")}</label>
         <Select
           value={applyScope}
           onChange={(val: string) => onChangeConfig({ applyScope: val })}
           getPopupContainer={() => document.body}
         >
-          {APPLY_SCOPES.map((opt) => (
+          {getApplyScopes().map((opt) => (
             <Select.Option key={opt.value} value={opt.value}>{opt.label}</Select.Option>
           ))}
         </Select>
@@ -349,7 +361,7 @@ export function ProxyConfigEditor({
       {needsBrowserOpts && (
         <div className="emit-policy-box">
           <div className="emit-envelope-row">
-            <span>保留当前登录态 (Cookies / Storage)</span>
+            <span>{t("保留当前登录态 (Cookies / Storage)")}</span>
             <Switch
               size="small"
               checked={preserveBrowserState}
@@ -357,7 +369,7 @@ export function ProxyConfigEditor({
             />
           </div>
           <div className="emit-envelope-row">
-            <span>切换后自动重开当前网页</span>
+            <span>{t("切换后自动重开当前网页")}</span>
             <Switch
               size="small"
               checked={reopenCurrentUrl}
@@ -365,7 +377,7 @@ export function ProxyConfigEditor({
             />
           </div>
           <div className="emit-envelope-row">
-            <span>同步新代理出口所在时区</span>
+            <span>{t("同步新代理出口所在时区")}</span>
             <Switch
               size="small"
               checked={syncTimezone}

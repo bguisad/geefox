@@ -17,6 +17,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { useI18n } from "@/i18n";
+import { localizeCategory, localizeNodeSpec } from "@/i18n/nodeSpecsI18n";
 import { CATEGORY_MAP, GFlowNode, NODE_LIBRARY_MAP, NODE_SPEC_MAP, NodeParamSpec, nodeDisplayName, type GFlowWorkflow, type NodePackageMeta, type NodeSpec, type StepTrace, type StructuredFieldSpec } from "@/protocol/types";
 import { computeReachableScopeGroups, inferNodeOutputSchema, ScopeGroup } from "@/engine/scopeAnalyzer";
 import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
@@ -58,6 +60,7 @@ function ParamValueEditor({
   workflow?: GFlowWorkflow;
   packages?: NodePackageMeta[];
 }) {
+  const { t } = useI18n();
   const isRef = Boolean(value && typeof value === "object" && value.$kind === "ref");
   const isExpr = Boolean(value && typeof value === "object" && value.$kind === "expr");
   const mode: "literal" | "ref" | "expr" = isRef ? "ref" : isExpr ? "expr" : "literal";
@@ -109,12 +112,12 @@ function ParamValueEditor({
           {param.required && <span className="ml-1 text-rose-400">*</span>}
         </label>
 
-        {allowBindingSwitch && <Select size="mini" className={"field-binding-mode binding-" + mode} aria-label={param.label + "的绑定方式"}
+        {allowBindingSwitch && <Select size="mini" className={"field-binding-mode binding-" + mode} aria-label={t("{label}的绑定方式", { label: param.label })}
           value={mode}
           onChange={(nextValue) => switchMode(nextValue as typeof mode)}>
-          <Select.Option value="literal">固定值</Select.Option>
-          <Select.Option value="ref">引用</Select.Option>
-          <Select.Option value="expr">表达式</Select.Option>
+          <Select.Option value="literal">{t("固定值")}</Select.Option>
+          <Select.Option value="ref">{t("引用")}</Select.Option>
+          <Select.Option value="expr">{t("表达式")}</Select.Option>
         </Select>}
       </div>
       {/* Mode: Direct Typed Reference */}
@@ -132,7 +135,7 @@ function ParamValueEditor({
                 <span>{value.path}</span>
               </span>
             ) : (
-              <span className="text-slate-400">点击从可达上游节点选择数据来源...</span>
+              <span className="text-slate-400">{t("点击从可达上游节点选择数据来源...")}</span>
             )}
           </StudioButton>
           {pickerOpen && (
@@ -157,7 +160,7 @@ function ParamValueEditor({
               ref={inputRef as any}
               value={String(value?.expr ?? "")}
               onChange={(e) => onChange({ $kind: "expr", expr: e.target.value })}
-              placeholder="例如: extract_posts.count > 0 && $input.maxPages >= 2"
+              placeholder={t("例如: extract_posts.count > 0 && $input.maxPages >= 2")}
               className="font-mono"
             />
             <StudioButton
@@ -165,7 +168,7 @@ function ParamValueEditor({
               onClick={() => setPickerOpen(!pickerOpen)}
               className="studio-button inspector-field-action"
             >
-              +变量
+              {t("+变量")}
             </StudioButton>
           </div>
           {pickerOpen && (
@@ -196,10 +199,10 @@ function ParamValueEditor({
             const profiles = nodeSpec?.profiles ?? [];
             const defaultProfile = profiles.find((p) => p.isDefault) ?? profiles[0];
             const options = [
-              { value: "", label: defaultProfile ? `跟随默认 (${defaultProfile.name})` : "跟随默认配置" },
+              { value: "", label: defaultProfile ? t("跟随默认 ({name})", { name: defaultProfile.name }) : t("跟随默认配置") },
               ...profiles.map((p) => ({
                 value: p.id,
-                label: `${p.name}${p.isDefault ? " (默认)" : ""}${p.valid ? "" : " · 未完整"}`,
+                label: `${p.name}${p.isDefault ? t(" (默认)") : ""}${p.valid ? "" : t(" · 未完整")}`,
               })),
             ];
             return (
@@ -223,7 +226,7 @@ function ParamValueEditor({
                     workflowContext: workflow,
                   })}
                 >
-                  <SlidersHorizontal size={13} /><span>管理配置</span>
+                  <SlidersHorizontal size={13} /><span>{t("管理配置")}</span>
                 </StudioButton>
               </div>
             );
@@ -236,7 +239,7 @@ function ParamValueEditor({
                 checked={Boolean(value ?? param.default)}
                 onChange={onChange}
               />
-              <span>{Boolean(value ?? param.default) ? "已启用 (True)" : "已关闭 (False)"}</span>
+              <span>{Boolean(value ?? param.default) ? t("已启用 (True)") : t("已关闭 (False)")}</span>
             </label>
           )}
 
@@ -283,13 +286,13 @@ function ParamValueEditor({
                   ref={inputRef as any}
                   value={String(value ?? "")}
                   onChange={(e) => onChange(e.target.value)}
-                  placeholder={param.placeholder || "输入文本，或点击右侧插入 {{ 上游变量 }}"}
+                  placeholder={param.placeholder || t("输入文本，或点击右侧插入 {{ 上游变量 }}")}
                 />
                 <StudioButton
                   type="button"
                   onClick={() => setPickerOpen(!pickerOpen)}
                   className="studio-button inspector-field-action font-mono"
-                  title="插入变量" aria-label={param.label + "插入变量"} aria-expanded={pickerOpen}
+                  title={t("插入变量")} aria-label={t("{label}插入变量", { label: param.label })} aria-expanded={pickerOpen}
                 >
                   {"{x}"}
                 </StudioButton>
@@ -298,7 +301,7 @@ function ParamValueEditor({
               {/* Render interactive Variable Pills for referenced tokens */}
               {tokens.length > 0 && (
                 <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                  <span className="text-[10px] text-slate-500">已绑定变量:</span>
+                  <span className="text-[10px] text-slate-500">{t("已绑定变量:")}</span>
                   {tokens.map((tok, i) => (
                     <span
                       key={i}
@@ -313,7 +316,7 @@ function ParamValueEditor({
                           onChange(next);
                         }}
                         className="hover:text-rose-300"
-                        aria-label={`移除变量 ${tok}`}
+                        aria-label={t("移除变量 {token}", { token: tok })}
                       >
                         <X className="h-2.5 w-2.5" />
                       </StudioButton>
@@ -358,7 +361,7 @@ function ParamValueEditor({
                     .filter(Boolean)
                 )
               }
-              placeholder="多个字段名用逗号分隔，如: title, url, score"
+              placeholder={t("多个字段名用逗号分隔，如: title, url, score")}
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-200"
             />
           )}
@@ -381,6 +384,7 @@ function KvListEditor({
   onChange: (rows: Array<{ key: string; value: string }>) => void;
   scopeGroups: ScopeGroup[];
 }) {
+  const { t } = useI18n();
   const rows: Array<{ key: string; value: string }> = Array.isArray(value) ? value : [];
   const [activeRowPicker, setActiveRowPicker] = useState<number | null>(null);
 
@@ -396,7 +400,7 @@ function KvListEditor({
                 next[idx] = { ...row, key: e.target.value };
                 onChange(next);
               }}
-              placeholder="字段名 Key"
+              placeholder={t("字段名 Key")}
               className="kv-key font-mono"
             />
             <input
@@ -406,20 +410,20 @@ function KvListEditor({
                 next[idx] = { ...row, value: e.target.value };
                 onChange(next);
               }}
-              placeholder="值或 {{ 变量 }}"
+              placeholder={t("值或 {{ 变量 }}")}
               className="kv-value font-mono"
             />
             <StudioButton
               type="button"
               onClick={() => setActiveRowPicker(activeRowPicker === idx ? null : idx)}
-              className="studio-button inspector-field-action font-mono" aria-label="值中插入变量" aria-expanded={activeRowPicker === idx}
+              className="studio-button inspector-field-action font-mono" aria-label={t("值中插入变量")} aria-expanded={activeRowPicker === idx}
             >
               {"{x}"}
             </StudioButton>
             <StudioButton
               type="button"
               onClick={() => onChange(rows.filter((_, i) => i !== idx))}
-              className="studio-icon-button inspector-delete" aria-label="删除键值"
+              className="studio-icon-button inspector-delete" aria-label={t("删除键值")}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </StudioButton>
@@ -443,13 +447,14 @@ function KvListEditor({
         onClick={() => onChange([...rows, { key: "", value: "" }])}
         className="flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300"
       >
-        <Plus className="h-3 w-3" /> 添加键值映射行
+        <Plus className="h-3 w-3" /> {t("添加键值映射行")}
       </StudioButton>
     </div>
   );
 }
 
 export function NodeInspector({ onClose }: { onClose: () => void }) {
+  const { locale, t, translateRuntimeMessage } = useI18n();
   const workflow = useWorkflowStore((s) => s.workflow);
   const selectedNodeId = useWorkflowStore((s) => s.selectedNodeId);
   const recentTrace = useWorkflowStore((s) => s.traces.filter((trace) => trace.nodeId === s.selectedNodeId).at(-1));
@@ -469,7 +474,12 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
 
   const [subTab, setSubTab] = useState<"params" | "output" | "policy">("params");
   const [stepRunning, setStepRunning] = useState(false);
-  const [stepContext, setStepContext] = useState<{ nodeId: string; workflow: GFlowNode[]; text: string } | null>(null);
+  const [stepContext, setStepContext] = useState<{
+    nodeId: string;
+    workflow: GFlowNode[];
+    reusedContext: boolean;
+    preceding: number;
+  } | null>(null);
   const [advancedNode, setAdvancedNode] = useState<string | null>(null);
   const advancedContentId = useId();
   const [fieldPreview, setFieldPreview] = useState<{ config: GFlowNode["config"]; rows: unknown[]; error?: string } | null>(null);
@@ -482,7 +492,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
   const catalog = useNodeCatalog();
   const scopeGroups = useMemo(
     () => computeReachableScopeGroups(selectedNodeId, workflow, pinnedSamples),
-    [selectedNodeId, workflow, pinnedSamples, catalog]
+    [selectedNodeId, workflow, pinnedSamples, catalog, locale]
   );
 
   const outputSchema = useMemo(() => (node ? inferNodeOutputSchema(node) : null), [node, catalog]);
@@ -491,16 +501,19 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
     return (
       <div className="inspector-empty">
         <span className="node-symbol"><Braces size={22} /></span>
-        <strong>选择一个节点</strong>
-        <p>在画布中选中节点，即可编辑参数和查看输出。</p>
+        <strong>{t("选择一个节点")}</strong>
+        <p>{t("在画布中选中节点，即可编辑参数和查看输出。")}</p>
       </div>
     );
   }
 
-  const spec = NODE_SPEC_MAP[node.type];
-  const scalarPreset = node.type === "extract.scalar" ? NODE_LIBRARY_MAP[`extract.scalar.${node.config.target ?? "text"}`] : undefined;
+  const rawSpec = NODE_SPEC_MAP[node.type];
+  const spec = rawSpec ? localizeNodeSpec(rawSpec, locale) : undefined;
+  const rawScalarPreset = node.type === "extract.scalar" ? NODE_LIBRARY_MAP[`extract.scalar.${node.config.target ?? "text"}`] : undefined;
+  const scalarPreset = rawScalarPreset ? localizeNodeSpec(rawScalarPreset, locale) : undefined;
   const advancedOpen = advancedNode === node.id;
-  const cat = spec ? CATEGORY_MAP[spec.category] : undefined;
+  const rawCat = spec ? CATEGORY_MAP[spec.category] : undefined;
+  const cat = rawCat ? localizeCategory(rawCat, locale) : undefined;
   const Icon = getNodeIcon(node.type, spec?.category);
   const sample = pinnedSamples[node.id];
 
@@ -518,15 +531,17 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
         body: JSON.stringify({ workflow, nodeId: node.id }),
       });
       const data = await resp.json();
-      if (!resp.ok) throw new Error(typeof data.detail === "string" ? data.detail : `单步试跑请求失败（HTTP ${resp.status}）`);
+      if (!resp.ok) throw new Error(typeof data.detail === "string" ? data.detail : t("单步试跑请求失败（HTTP {status}）", { status: resp.status }));
       if (data.trace) {
         const traces: StepTrace[] = Array.isArray(data.traces) ? data.traces : [data.trace];
         state.recordStepTraces(traces);
         const preceding = new Set(traces.filter((trace) => trace.nodeId !== node.id).map((trace) => trace.nodeId)).size;
-        setStepContext({ nodeId: node.id, workflow: workflow.nodes, text: [
-          data.reusedContext && "沿用已有运行状态",
-          preceding > 0 && `执行了 ${preceding} 个前置节点`,
-        ].filter(Boolean).join(" · ") });
+        setStepContext({
+          nodeId: node.id,
+          workflow: workflow.nodes,
+          reusedContext: Boolean(data.reusedContext),
+          preceding,
+        });
         handleActuatorEvent({
           event: data.trace.status === "success" ? "node.completed"
             : data.trace.status === "skipped" ? "node.skipped" : "node.failed",
@@ -543,7 +558,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
       }
       setSubTab("output");
     } catch (err) {
-      const error = err instanceof Error ? err.message : "无法连接 geefox-actuator";
+      const error = err instanceof Error ? translateRuntimeMessage(err.message) : t("无法连接 geefox-actuator");
       handleActuatorEvent({
         event: "node.failed",
         nodeId: node.id,
@@ -561,9 +576,9 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
     const group = choice === "collection" ? element.collection : null;
     const selectors = group ?? element;
     const selector = strategy === "xpath" ? selectors.xpathSelector : group?.selector ?? element.cssSelector;
-    if (!selector) return "当前模式没有可用的列表定位器。";
+    if (!selector) return t("当前模式没有可用的列表定位器。");
     const current = useWorkflowStore.getState().workflow.nodes.find(({ id }) => id === node.id)?.config;
-    if (!current) return "找不到要填回的节点。";
+    if (!current) return t("找不到要填回的节点。");
     const fields = current.fields;
     const defaults = NODE_SPEC_MAP["extract.structured"].defaultConfig.fields;
     const canFillFields = !Array.isArray(fields) || !fields.length || JSON.stringify(fields) === JSON.stringify(defaults);
@@ -579,13 +594,13 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
       ...(suggestedFields ? { fields: suggestedFields } : {}),
     });
   }, { collection: true, nodeId: node.id, strategy: node.config.containerLocator?.strategy === "xpath" ? "xpath" : "css",
-    label: "点选一条列表项，自动查找同类项" });
+    label: t("点选一条列表项，自动查找同类项") });
 
   const showFields = async () => {
     const state = useWorkflowStore.getState();
     if (state.isRunning || isAgentEditing(state)) return;
     if (!state.livePageUrl || state.livePageUrl === "about:blank") {
-      setFieldPreview({ config: node.config, rows: [], error: "先在浏览器预览打开要采集的页面。" });
+      setFieldPreview({ config: node.config, rows: [], error: t("先在浏览器预览打开要采集的页面。") });
       state.setCenterView("browser");
       return;
     }
@@ -597,12 +612,16 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
         body: JSON.stringify({ workflow, nodeId: node.id, sampleLimit: 5 }),
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "字段预览失败。");
-      if (result.trace.status !== "success") throw new Error(result.trace.error || "未能读取字段。");
+      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : t("字段预览失败。"));
+      if (result.trace.status !== "success") throw new Error(result.trace.error || t("未能读取字段。"));
       const rows = isListExtraction ? result.trace.output?.items ?? [] : [result.trace.output];
       setFieldPreview({ config: node.config, rows });
     } catch (cause) {
-      setFieldPreview({ config: node.config, rows: [], error: cause instanceof Error ? cause.message : "字段预览失败。" });
+      setFieldPreview({
+        config: node.config,
+        rows: [],
+        error: cause instanceof Error ? translateRuntimeMessage(cause.message) : t("字段预览失败。"),
+      });
     } finally {
       state.setIsRunning(false);
     }
@@ -653,9 +672,11 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
             }}
           />
           <StudioButton type="button" className="studio-button" disabled={browserBusy || !actuatorOnline}
-            onClick={() => void showFields()}>预览采集字段{isListExtraction && "（前 5 条）"}</StudioButton>
-          {currentPreview?.error && <p className="text-xs text-rose-300" role="alert">{currentPreview.error}</p>}
-          {currentPreview && !currentPreview.error && <DatasetInspector name="当前网页字段预览" rows={currentPreview.rows} compact />}
+            onClick={() => void showFields()}>
+            {isListExtraction ? t("预览采集字段（前 5 条）") : t("预览采集字段")}
+          </StudioButton>
+          {currentPreview?.error && <p className="text-xs text-rose-300" role="alert">{translateRuntimeMessage(currentPreview.error)}</p>}
+          {currentPreview && !currentPreview.error && <DatasetInspector name={t("当前网页字段预览")} rows={currentPreview.rows} compact />}
         </div>
       );
     }
@@ -674,6 +695,13 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
     );
   };
 
+  const stepContextText = stepContext && stepContext.nodeId === node.id && stepContext.workflow === workflow.nodes
+    ? [
+        stepContext.reusedContext && t("沿用已有运行状态"),
+        stepContext.preceding > 0 && t("执行了 {count} 个前置节点", { count: stepContext.preceding }),
+      ].filter(Boolean).join(" · ")
+    : "";
+
   return (
     <div className="inspector-content" data-dense={spec?.params.some((param) =>
       ["locator", "kv", "fieldExtractorList", "json", "code"].includes(param.kind))}>
@@ -683,15 +711,15 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
           <div className="inspector-node-id">
             <span className="node-symbol"><Icon size={20} strokeWidth={1.8} /></span>
             <div className="min-w-0 flex-1">
-              <input className="inspector-name" aria-label="节点名称" value={nodeDisplayName(node)} spellCheck={false}
+              <input className="inspector-name" aria-label={t("节点名称")} value={nodeDisplayName(node)} spellCheck={false}
                 onChange={(e) => updateNodeLabel(node.id, e.target.value)} />
             </div>
           </div>
           {!spec?.isEntry && (
             <StudioButton type="button" onClick={() => removeNode(node.id)} disabled={browserBusy}
-              className="studio-icon-button inspector-delete" title="删除此节点" aria-label="删除此节点"><Trash2 size={15} /></StudioButton>
+              className="studio-icon-button inspector-delete" title={t("删除此节点")} aria-label={t("删除此节点")}><Trash2 size={15} /></StudioButton>
           )}
-          <StudioButton className="studio-icon-button" aria-label="关闭节点检查器" title="关闭节点检查器"
+          <StudioButton className="studio-icon-button" aria-label={t("关闭节点检查器")} title={t("关闭节点检查器")}
             onClick={onClose}><X size={17} /></StudioButton>
         </div>
       </div>
@@ -699,18 +727,18 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
       {/* Inspector Sub-Tabs */}
       <div className="inspector-tabs">
         {([
-          { id: "params", label: "配置" },
-          { id: "output", label: "输入与输出" },
-          { id: "policy", label: "执行策略" },
-        ] as const).map((t) => (
+          { id: "params", label: t("配置") },
+          { id: "output", label: t("输入与输出") },
+          { id: "policy", label: t("执行策略") },
+        ] as const).map((tab) => (
           <StudioButton
-            key={t.id}
+            key={tab.id}
             type="button"
-            onClick={() => setSubTab(t.id)}
-            aria-pressed={subTab === t.id}
+            onClick={() => setSubTab(tab.id)}
+            aria-pressed={subTab === tab.id}
           >
-            {t.label}
-            {t.id === "output" && sample !== undefined && <span className="sample-dot" data-tooltip="已有样本" />}
+            {tab.label}
+            {tab.id === "output" && sample !== undefined && <span className="sample-dot" data-tooltip={t("已有样本")} />}
           </StudioButton>
         ))}
       </div>
@@ -719,10 +747,10 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
       {subTab === "params" && (
         <div className="inspector-form">
           {node.type.startsWith("custom.") && !spec && <p className="composite-error" role="alert">
-            缺少 {node.type}，请从节点库重新安装对应版本。
+            {t("缺少 {type}，请从节点库重新安装对应版本。", { type: node.type })}
           </p>}
           {spec?.packageId && (spec.available === false || node.packageDigest && node.packageDigest !== spec.digest)
-            && <p className="composite-error" role="alert">此节点需要重新安装原始版本或缺少的依赖。</p>}
+            && <p className="composite-error" role="alert">{t("此节点需要重新安装原始版本或缺少的依赖。")}</p>}
           {!node.disabled && spec?.availability?.usable === false && (
             <div className="inspector-unavailable-banner" role="alert">
               <div className="inspector-unavailable-copy">
@@ -730,12 +758,12 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
                 <div>
                   <strong>
                     {spec.availability.status === "needs_config"
-                      ? "节点待配置"
+                      ? t("节点待配置")
                       : spec.availability.status === "config_invalid"
-                        ? "节点配置异常"
-                        : "节点已停用"}
+                        ? t("节点配置异常")
+                        : t("节点已停用")}
                   </strong>
-                  <p>{spec.availability.reason || "请先在节点管理器中完成配置并启用后使用。"}</p>
+                  <p>{spec.availability.reason ? translateRuntimeMessage(spec.availability.reason) : t("请先在节点管理器中完成配置并启用后使用。")}</p>
                 </div>
               </div>
               <StudioButton
@@ -750,7 +778,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
                   workflowContext: workflow,
                 })}
               >
-                去节点管理器配置
+                {t("去节点管理器配置")}
               </StudioButton>
             </div>
           )}
@@ -759,7 +787,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
           )}
           {spec?.packageId && (spec.implementation === "http_template" || spec.implementation === "python_handler") && (
             <div className="inspector-custom-node-bar">
-              <span>{spec.implementation === "http_template" ? "HTTP 模板自定义节点" : "Python 处理器自定义节点"}</span>
+              <span>{spec.implementation === "http_template" ? t("HTTP 模板自定义节点") : t("Python 处理器自定义节点")}</span>
               <StudioButton
                 type="button"
                 className="studio-button"
@@ -771,7 +799,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
                   workflowContext: workflow,
                 })}
               >
-                在节点管理器中查看 / 编辑
+                {t("在节点管理器中查看 / 编辑")}
               </StudioButton>
             </div>
           )}
@@ -821,7 +849,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
               {(scalarPreset || node.type === "page.navigate") && <>
                 <StudioButton className="disclosure-trigger inspector-advanced-trigger" aria-expanded={advancedOpen}
                   aria-controls={advancedContentId} onClick={() => setAdvancedNode(advancedOpen ? null : node.id)}>
-                  {scalarPreset ? "高级读取参数" : "更多导航选项"}<DisclosureIndicator />
+                  {scalarPreset ? t("高级读取参数") : t("更多导航选项")}<DisclosureIndicator />
                 </StudioButton>
                 <DisclosureContent id={advancedContentId} open={advancedOpen}>
                   <div className="inspector-advanced-fields">{params.filter(isAdvancedParam).map(renderParam)}</div>
@@ -835,15 +863,15 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
       {/* Sub-Tab 2: Output Schema & Pinned Sample */}
       {subTab === "output" && (
         <div className="inspector-details space-y-3">
-          {stepContext?.text && stepContext.nodeId === node.id && stepContext.workflow === workflow.nodes &&
-            <p className="text-xs text-slate-400" role="status">{stepContext.text}</p>}
+          {stepContextText &&
+            <p className="text-xs text-slate-400" role="status">{stepContextText}</p>}
           {recentTrace?.inputPreview && <Disclosure defaultOpen className="inspector-run-input"
-            label={`实际输入${recentTrace.iteration != null ? ` · 第 ${recentTrace.iteration + 1} 轮` : ""}`}>
+            label={recentTrace.iteration != null ? t("实际输入 · 第 {round} 轮", { round: recentTrace.iteration + 1 }) : t("实际输入")}>
             <JsonViewer data={recentTrace.inputPreview} compact defaultExpandDepth={2} maxHeight={220} />
           </Disclosure>}
           <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-200">下游引用路径预览</span>
+              <span className="text-xs font-semibold text-slate-200">{t("下游引用路径预览")}</span>
               <span className="font-mono text-[11px] text-emerald-400">{outputSchema?.type}</span>
             </div>
             <div className="font-mono text-[11px] text-blue-300 bg-slate-900 rounded p-2 border border-slate-800">
@@ -858,12 +886,12 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
           </div>
 
           <div className="space-y-1.5">
-            <span className="text-xs font-semibold text-slate-200">最近一次试跑真实产出数据</span>
+            <span className="text-xs font-semibold text-slate-200">{t("最近一次试跑真实产出数据")}</span>
             {staleSamples && sample !== undefined && !(stepContext?.nodeId === node.id && stepContext.workflow === workflow.nodes)
-              && <p className="text-xs text-amber-300">此样本来自改动前的运行。</p>}
+              && <p className="text-xs text-amber-300">{t("此样本来自改动前的运行。")}</p>}
             {sample === undefined ? (
               <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
-                尚未试跑该节点。点击右上角「单步试跑」或顶部「运行完整流程」即可在此固定真实样本数据！
+                {t("尚未试跑该节点。点击右上角「单步试跑」或顶部「运行完整流程」即可在此固定真实样本数据！")}
               </div>
             ) : (
               <JsonViewer data={sample} compact defaultExpandDepth={2} maxHeight={260} />
@@ -876,24 +904,24 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
       {subTab === "policy" && (
         <div className="inspector-details space-y-3">
           <label className="inspector-variable">
-            <span className="field-label">变量标识</span>
+            <span className="field-label">{t("变量标识")}</span>
             <span className="inspector-slug">
               <span aria-hidden="true">#</span>
-              <input aria-label="变量标识" defaultValue={node.slug} key={node.id + ":" + node.slug} spellCheck={false}
+              <input aria-label={t("变量标识")} defaultValue={node.slug} key={node.id + ":" + node.slug} spellCheck={false}
                 onBlur={(event) => renameNodeSlug(node.id, event.target.value)} />
             </span>
           </label>
           {spec?.description && <Disclosure key={node.id} defaultOpen className="inspector-description"
-            label={<><BookOpen size={14} aria-hidden="true" /> 节点说明</>}>
+            label={<><BookOpen size={14} aria-hidden="true" /> {t("节点说明")}</>}>
             <code>{node.type}</code><p>{scalarPreset?.description ?? spec.description}</p>
           </Disclosure>}
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
             <Shield className="h-4 w-4 text-blue-400" />
-            <span>节点级超时、自动重试与异常降级策略</span>
+            <span>{t("节点级超时、自动重试与异常降级策略")}</span>
           </div>
 
           <div>
-            <label className="block text-xs text-slate-300 mb-1">最大超时时间 (ms)</label>
+            <label className="block text-xs text-slate-300 mb-1">{t("最大超时时间 (ms)")}</label>
             <input
               type="number"
               value={node.policy?.timeoutMs ?? 30000}
@@ -904,7 +932,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
 
           <div className="inspector-form-grid">
             <div>
-              <label className="block text-xs text-slate-300 mb-1">失败自动重试次数</label>
+              <label className="block text-xs text-slate-300 mb-1">{t("失败自动重试次数")}</label>
               <input
                 type="number"
                 min={0}
@@ -915,7 +943,7 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-300 mb-1">重试退避间隔 (ms)</label>
+              <label className="block text-xs text-slate-300 mb-1">{t("重试退避间隔 (ms)")}</label>
               <input
                 type="number"
                 value={node.policy?.retryBackoffMs ?? 1000}
@@ -926,25 +954,25 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
           </div>
 
           <div>
-            <label className="block text-xs text-slate-300 mb-1">最终失败处理方式 (onError)</label>
+            <label className="block text-xs text-slate-300 mb-1">{t("最终失败处理方式 (onError)")}</label>
             <Select
               value={node.policy?.onError || "fail"}
               onChange={(nextValue) => updateNodePolicy(node.id, { onError: nextValue })}
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
             >
-              <Select.Option value="fail">抛出异常（或交由外层异常捕获容器处理）</Select.Option>
-              <Select.Option value="continue_with_null">忽略错误并输出 null 继续下游</Select.Option>
-              <Select.Option value="fallback_value">使用自定义兜底默认值继续下游</Select.Option>
+              <Select.Option value="fail">{t("抛出异常（或交由外层异常捕获容器处理）")}</Select.Option>
+              <Select.Option value="continue_with_null">{t("忽略错误并输出 null 继续下游")}</Select.Option>
+              <Select.Option value="fallback_value">{t("使用自定义兜底默认值继续下游")}</Select.Option>
             </Select>
           </div>
         </div>
       )}
       <footer className="inspector-footer">
-        {stepError && <p role="alert" className="break-words text-xs text-rose-300">{stepError}</p>}
+        {stepError && <p role="alert" className="break-words text-xs text-rose-300">{translateRuntimeMessage(stepError)}</p>}
         <StudioButton type="button" onClick={handleRunSingleStep} disabled={browserBusy || !actuatorOnline}
-          className="studio-button step-button" title="试跑到这个节点，优先沿用已有的前置状态">
+          className="studio-button step-button" title={t("试跑到这个节点，优先沿用已有的前置状态")}>
           {stepRunning ? <Loader2 size={15} className="animate-spin" /> : <Play size={15} />}
-          单步试跑
+          {t("单步试跑")}
         </StudioButton>
       </footer>
     </div>

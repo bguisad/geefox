@@ -26,6 +26,7 @@ class AgentChatRequest(BaseModel):
     llmConfig: dict[str, Any] | None = None
     workflowManagement: bool = False
     schedulesEnabled: bool | None = None
+    locale: str | None = None
 
 
 class WorkflowOperationReply(BaseModel):
@@ -89,6 +90,7 @@ def create_agent_app() -> FastAPI:
                 llm_override=req.llmConfig,
                 workflow_operations=workspace if req.workflowManagement else None,
                 schedules_enabled=req.schedulesEnabled,
+                locale=req.locale,
             )) as stream:
                 async for evt in stream:
                     yield {

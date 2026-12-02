@@ -25,6 +25,7 @@ import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { readPreference, savePreference } from "@/engine/appearance";
 import { WindowControls } from "./WindowControls";
 import { formatDuration } from "./formatDuration";
+import { useI18n } from "@/i18n";
 
 // The Desktop Vite adapter awaits this callback. Core keeps its synchronous type.
 const DesktopAgentPanel = AgentCopilotPanel as unknown as ComponentType<
@@ -56,10 +57,11 @@ export interface CoreStudioProps {
 }
 
 function ServiceStatus({ name, online }: { name: string; online: boolean }) {
+  const { t } = useI18n();
   return (
     <span className="service-status" data-online={online}>
       <span className="service-light" aria-hidden="true" />
-      <span>{name} {online ? "在线" : "离线"}</span>
+      <span>{name} {online ? t("在线") : t("离线")}</span>
     </span>
   );
 }
@@ -69,17 +71,19 @@ function TaskReplayDetails({ task, onClose, onOpenBrowser }: {
   onClose: () => void;
   onOpenBrowser?: () => void;
 }) {
-  const progress = taskProgressText(task);
+  const { t, formatDateTime, translateRuntimeMessage } = useI18n();
+  const rawProgress = taskProgressText(task);
+  const progress = rawProgress ? translateRuntimeMessage(rawProgress) : "";
   const live = isActiveTaskStatus(task.status);
   const duration = task.startedAt && !live
     ? formatDuration(task.durationMs)
     : live && task.startedAt
-      ? `进行中 (${Math.max(0, Math.round((Date.now() - Date.parse(task.startedAt)) / 1000))} s)`
+      ? t("进行中 ({seconds} s)", { seconds: Math.max(0, Math.round((Date.now() - Date.parse(task.startedAt)) / 1000)) })
       : "—";
   const times = [
-    { label: "提交时间", value: task.queuedAt },
-    { label: "开始时间", value: task.startedAt },
-    { label: "结束时间", value: task.finishedAt },
+    { label: t("提交时间"), value: task.queuedAt },
+    { label: t("开始时间"), value: task.startedAt },
+    { label: t("结束时间"), value: task.finishedAt },
   ];
 
   return (
@@ -88,8 +92,8 @@ function TaskReplayDetails({ task, onClose, onOpenBrowser }: {
         if (event.key === "Escape" && !event.defaultPrevented) onClose();
       }}>
       <header>
-        <h2 id="desktop-task-details-title">任务详情</h2>
-        <StudioButton autoFocus className="studio-icon-button" aria-label="关闭任务详情" title="关闭任务详情" onClick={onClose}>
+        <h2 id="desktop-task-details-title">{t("任务详情")}</h2>
+        <StudioButton autoFocus className="studio-icon-button" aria-label={t("关闭任务详情")} title={t("关闭任务详情")} onClick={onClose}>
           <X size={16} />
         </StudioButton>
       </header>
@@ -100,34 +104,34 @@ function TaskReplayDetails({ task, onClose, onOpenBrowser }: {
         </div>
         {task.activeCheckpoint && (
           <div className="desktop-replay-details-checkpoint">
-            <h3><ShieldAlert size={14} /> 等待人工介入</h3>
-            <p>{task.activeCheckpoint.instructions || task.activeCheckpoint.title || "请在实时浏览器中完成操作并点击继续执行。"}</p>
+            <h3><ShieldAlert size={14} /> {t("等待人工介入")}</h3>
+            <p>{task.activeCheckpoint.instructions || task.activeCheckpoint.title || t("请在实时浏览器中完成操作并点击继续执行。")}</p>
             {onOpenBrowser && (
               <StudioButton className="studio-button primary-button" onClick={onOpenBrowser}>
-                <Monitor size={13} /><span>前往实时浏览器处理</span>
+                <Monitor size={13} /><span>{t("前往实时浏览器处理")}</span>
               </StudioButton>
             )}
           </div>
         )}
         <dl>
-          <div><dt>执行进度</dt><dd>{task.completedSteps} / {task.totalSteps} 步</dd></div>
-          <div><dt>执行环境</dt><dd>{task.runtimeName || "—"}</dd></div>
-          <div><dt>代理网络</dt><dd>{task.proxyName || "跟随流程配置"}</dd></div>
-          <div><dt>采集数据</dt><dd>{task.totalRows} 条</dd></div>
-          <div><dt>耗时</dt><dd>{duration}</dd></div>
+          <div><dt>{t("执行进度")}</dt><dd>{t("{completed} / {total} 步", { completed: task.completedSteps, total: task.totalSteps })}</dd></div>
+          <div><dt>{t("执行环境")}</dt><dd>{task.runtimeName || "—"}</dd></div>
+          <div><dt>{t("代理网络")}</dt><dd>{task.proxyName || t("跟随流程配置")}</dd></div>
+          <div><dt>{t("采集数据")}</dt><dd>{task.totalRows === 1 ? t("1 条") : t("{count} 条", { count: task.totalRows })}</dd></div>
+          <div><dt>{t("耗时")}</dt><dd>{duration}</dd></div>
           {times.map(({ label, value }) => (
             <div key={label}>
-              <dt>{label}</dt><dd>{value ? <time dateTime={value}>{new Date(value).toLocaleString()}</time> : "—"}</dd>
+              <dt>{label}</dt><dd>{value ? <time dateTime={value}>{formatDateTime(value)}</time> : "—"}</dd>
             </div>
           ))}
-          <div><dt>任务编号</dt><dd><code>#{task.runId}</code></dd></div>
+          <div><dt>{t("任务编号")}</dt><dd><code>#{task.runId}</code></dd></div>
           {task.triggerSource === "schedule" && (
-            <div><dt>触发来源</dt><dd>{task.scheduleName ? `计划 · ${task.scheduleName}` : "计划任务"}</dd></div>
+            <div><dt>{t("触发来源")}</dt><dd>{task.scheduleName ? t("计划 · {name}", { name: task.scheduleName }) : t("计划任务")}</dd></div>
           )}
         </dl>
         {task.errorMessage && <div className="desktop-replay-details-error">
-          <h3>错误信息</h3>
-          <p>{task.errorMessage}</p>
+          <h3>{t("错误信息")}</h3>
+          <p>{translateRuntimeMessage(task.errorMessage)}</p>
         </div>}
       </div>
     </aside>
@@ -155,6 +159,7 @@ export default function CoreStudioHost({
   onOpenScreenshotSettings,
   onOpenScheduleForWorkflow,
 }: CoreStudioProps) {
+  const { t, translateRuntimeMessage } = useI18n();
   const isReadOnly = mode === "readonly";
   const isTaskLive = isReadOnly && Boolean(taskMeta && isActiveTaskStatus(taskMeta.status));
   const workflow = useWorkflowStore((s) => s.workflow);
@@ -181,9 +186,9 @@ export default function CoreStudioHost({
   const saveState = lastSave?.workflowId === workflow.id ? lastSave.state : "idle";
   const saveStatus = {
     idle: "",
-    saving: "正在保存流程",
-    saved: "流程已保存",
-    error: "流程保存失败",
+    saving: t("正在保存流程"),
+    saved: t("流程已保存"),
+    error: t("流程保存失败"),
   }[saveState];
 
   useEffect(() => {
@@ -299,9 +304,9 @@ export default function CoreStudioHost({
     workflowFiles.current?.clearPendingSave(state.workflow);
     const ok = await persistWorkflow(state.workflow);
     onNotice(ok
-      ? { state: "success", title: "流程已保存" }
-      : { state: "error", title: "流程保存失败", detail: "请检查服务状态或导出流程。" });
-  }, [isReadOnly, persistWorkflow, onNotice]);
+      ? { state: "success", title: t("流程已保存") }
+      : { state: "error", title: t("流程保存失败"), detail: t("请检查服务状态或导出流程。") });
+  }, [isReadOnly, persistWorkflow, onNotice, t]);
 
   useEffect(() => {
     if (isReadOnly) return;
@@ -315,7 +320,8 @@ export default function CoreStudioHost({
     return () => window.removeEventListener("keydown", save);
   }, [isReadOnly, handleDesktopSave]);
 
-  const liveProgress = isTaskLive && taskMeta ? taskProgressText(taskMeta) : "";
+  const rawLiveProgress = isTaskLive && taskMeta ? taskProgressText(taskMeta) : "";
+  const liveProgress = rawLiveProgress ? translateRuntimeMessage(rawLiveProgress) : "";
   const livePaused = Boolean(taskMeta && (taskMeta.status === "paused" || taskMeta.status === "pausing"));
   const taskActionBusy = (action: "pause" | "resume" | "stop") =>
     Boolean(taskMeta && pendingTaskAction?.runId === taskMeta.runId && pendingTaskAction.action === action);
@@ -344,25 +350,25 @@ export default function CoreStudioHost({
               ) : (
                 <span className="desktop-badge desktop-badge-neutral">
                   <Lock size={11} />
-                  <span>只读回放</span>
+                  <span>{t("只读回放")}</span>
                 </span>
               )}
             </div>
           ) : (
             <>
               <label className="workflow-name">
-                <span className="sr-only">工作流名称</span>
+                <span className="sr-only">{t("工作流名称")}</span>
                 <Input value={workflow.name} disabled={busy} spellCheck={false}
                   onChange={(name) => useWorkflowStore.getState().updateWorkflowMeta({ name })} />
               </label>
               <StudioButton className="studio-button workflow-save-button desktop-workflow-save"
                 aria-keyshortcuts="Control+S Meta+S" aria-busy={saveState === "saving"} disabled={busy}
-                data-save-state={saveState} title={saveStatus || "保存流程（Ctrl+S）"} onClick={() => void handleDesktopSave()}>
+                data-save-state={saveState} title={saveStatus || t("保存流程（Ctrl+S）")} onClick={() => void handleDesktopSave()}>
                 {saveState === "saving" ? <LoaderCircle size={14} className="motion-safe:animate-spin" aria-hidden="true" />
                   : saveState === "saved" ? <Check size={14} aria-hidden="true" />
                   : saveState === "error" ? <CircleAlert size={14} aria-hidden="true" />
                   : <Save size={14} aria-hidden="true" />}
-                <span>保存流程</span>
+                <span>{t("保存流程")}</span>
               </StudioButton>
               <span className="sr-only" aria-live="polite">{saveStatus}</span>
             </>
@@ -370,20 +376,20 @@ export default function CoreStudioHost({
         </div>
 
         {(!isReadOnly || isTaskLive) && (
-          <nav className="canvas-view-tabs" aria-label="工作区视图">
-            <StudioButton className="canvas-view-tab" aria-label="流程画布" aria-pressed={centerView === "flow"}
-              onClick={() => setCenterView("flow")}><Waypoints size={15} /><span>流程画布</span></StudioButton>
-            <StudioButton className="canvas-view-tab" aria-label="浏览器预览" aria-pressed={centerView === "browser"}
-              onClick={() => setCenterView("browser")}><Monitor size={15} /><span>{isTaskLive ? "实时浏览器" : "浏览器预览"}</span></StudioButton>
+          <nav className="canvas-view-tabs" aria-label={t("工作区视图")}>
+            <StudioButton className="canvas-view-tab" aria-label={t("流程画布")} aria-pressed={centerView === "flow"}
+              onClick={() => setCenterView("flow")}><Waypoints size={15} /><span>{t("流程画布")}</span></StudioButton>
+            <StudioButton className="canvas-view-tab" aria-label={t("浏览器预览")} aria-pressed={centerView === "browser"}
+              onClick={() => setCenterView("browser")}><Monitor size={15} /><span>{isTaskLive ? t("实时浏览器") : t("浏览器预览")}</span></StudioButton>
           </nav>
         )}
 
         <div className="header-actions">
           {isReadOnly ? (
             <>
-              <StudioButton className="studio-button" onClick={onBack} title="返回任务中心">
+              <StudioButton className="studio-button" onClick={onBack} title={t("返回任务中心")}>
                 <ArrowLeft size={14} />
-                <span>返回任务中心</span>
+                <span>{t("返回任务中心")}</span>
               </StudioButton>
               {isTaskLive && taskMeta && onTaskAction && (
                 <>
@@ -395,7 +401,7 @@ export default function CoreStudioHost({
                     >
                       {taskActionBusy(livePaused ? "resume" : "pause") ? <LoaderCircle size={13} className="motion-safe:animate-spin" />
                         : livePaused ? <Play size={13} /> : <Pause size={13} />}
-                      <span>{livePaused ? "继续运行" : "暂停"}</span>
+                      <span>{livePaused ? t("继续运行") : t("暂停")}</span>
                     </StudioButton>
                   )}
                   <StudioButton
@@ -404,13 +410,13 @@ export default function CoreStudioHost({
                     onClick={() => onTaskAction(taskMeta, "stop")}
                   >
                     {taskActionBusy("stop") ? <LoaderCircle size={13} className="motion-safe:animate-spin" /> : <Square size={13} />}
-                    <span>{taskMeta.status === "queued" ? "取消排队" : "中断"}</span>
+                    <span>{taskMeta.status === "queued" ? t("取消排队") : t("中断")}</span>
                   </StudioButton>
                 </>
               )}
               {onOpenRuleEdit && (
                 <StudioButton className="studio-button new-workflow-button" onClick={onOpenRuleEdit}>
-                  <span>编辑此流程</span>
+                  <span>{t("编辑此流程")}</span>
                 </StudioButton>
               )}
               {taskMeta && (
@@ -424,21 +430,21 @@ export default function CoreStudioHost({
                     }
                   }}>
                   <Info size={14} />
-                  <span>查看任务详情</span>
+                  <span>{t("查看任务详情")}</span>
                 </StudioButton>
               )}
               {!isTaskLive && onTriggerTaskRun && (
                 <StudioButton className="studio-button primary-button" onClick={() => void onTriggerTaskRun()}>
                   <Play size={14} />
-                  <span>重新运行任务</span>
+                  <span>{t("重新运行任务")}</span>
                 </StudioButton>
               )}
             </>
           ) : (
             <>
-              <StudioButton className="studio-button" onClick={onBack} title="返回流程管理">
+              <StudioButton className="studio-button" onClick={onBack} title={t("返回流程管理")}>
                 <ArrowLeft size={14} />
-                <span>返回流程管理</span>
+                <span>{t("返回流程管理")}</span>
               </StudioButton>
               <DesktopWorkflowFiles rules={rules} theme={theme} busy={busy} activeAgentWorkflowIds={activeAgentWorkflowIds}
                 switchingBlocked={switchingBlocked} autoSave={autoSaveWorkflow} operationsRef={workflowFiles} onSave={persistWorkflow} onDelete={onDeleteRule} onNotice={onNotice} />
@@ -446,18 +452,18 @@ export default function CoreStudioHost({
                 <StudioButton
                   className="studio-button"
                   disabled={busy}
-                  title="设置定时或周期执行此流程"
+                  title={t("设置定时或周期执行此流程")}
                   onClick={() => onOpenScheduleForWorkflow(workflow)}
                 >
                   <CalendarClock size={14} />
-                  <span>计划任务</span>
+                  <span>{t("计划任务")}</span>
                 </StudioButton>
               )}
               <WorkflowRunControls onFeedback={onRunFeedback} />
             </>
           )}
-          <StudioButton className="studio-icon-button theme-switch" aria-label={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"}
-            title={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"} onClick={onToggleTheme}>
+          <StudioButton className="studio-icon-button theme-switch" aria-label={theme === "dark" ? t("切换到亮色模式") : t("切换到深色模式")}
+            title={theme === "dark" ? t("切换到亮色模式") : t("切换到深色模式")} onClick={onToggleTheme}>
             {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
           </StudioButton>
           <WindowControls />
@@ -475,19 +481,19 @@ export default function CoreStudioHost({
         </div>
         {(!isReadOnly || isTaskLive) && centerView === "browser" && <div className="canvas-view browser-workspace"><BrowserPreview /></div>}
 
-        {!isReadOnly && centerView === "flow" && <div className="canvas-tool-rail floating-panel" data-canvas-obstacle aria-label="画布工具">
-          <StudioButton ref={libraryButton} className="studio-icon-button" aria-label="节点库" title="节点库（/）"
+        {!isReadOnly && centerView === "flow" && <div className="canvas-tool-rail floating-panel" data-canvas-obstacle aria-label={t("画布工具")}>
+          <StudioButton ref={libraryButton} className="studio-icon-button" aria-label={t("节点库")} title={t("节点库（/）")}
             aria-controls="workflow-library" aria-expanded={showPalette} disabled={busy}
             onClick={() => showPalette ? hideLibrary() : showLibrary()}><Plus size={20} /></StudioButton>
-          <StudioButton className="studio-icon-button" aria-label="撤销" title="撤销" disabled={busy || !canUndo}
+          <StudioButton className="studio-icon-button" aria-label={t("撤销")} title={t("撤销")} disabled={busy || !canUndo}
             onClick={() => useWorkflowStore.getState().undo()}><Undo2 size={16} /></StudioButton>
-          <StudioButton className="studio-icon-button" aria-label="重做" title="重做" disabled={busy || !canRedo}
+          <StudioButton className="studio-icon-button" aria-label={t("重做")} title={t("重做")} disabled={busy || !canRedo}
             onClick={() => useWorkflowStore.getState().redo()}><Redo2 size={16} /></StudioButton>
           <span className="rail-divider" aria-hidden="true" />
-          <StudioButton className="studio-icon-button" aria-label="自动排版" title="自动排版" disabled={busy || !workflow.nodes.length}
+          <StudioButton className="studio-icon-button" aria-label={t("自动排版")} title={t("自动排版")} disabled={busy || !workflow.nodes.length}
             onClick={() => useWorkflowStore.getState().autoLayout()}><LayoutDashboard size={16} /></StudioButton>
-          <StudioButton className="studio-icon-button follow-control" aria-label="自动跟随" aria-pressed={autoFollow}
-            title={autoFollow ? "暂停自动跟随" : "开启自动跟随"} onClick={() => setAutoFollow(!autoFollow)}><ScanLine size={16} /></StudioButton>
+          <StudioButton className="studio-icon-button follow-control" aria-label={t("自动跟随")} aria-pressed={autoFollow}
+            title={autoFollow ? t("暂停自动跟随") : t("开启自动跟随")} onClick={() => setAutoFollow(!autoFollow)}><ScanLine size={16} /></StudioButton>
         </div>}
 
         {!isReadOnly && (
@@ -496,7 +502,7 @@ export default function CoreStudioHost({
               left: `clamp(8px, ${quickDrop.menu.x}px, calc(100% - min(285px, 100% - 16px) - 8px))`,
               top: `clamp(8px, ${quickDrop.menu.y}px, calc(100% - min(380px, 100% - 16px) - 8px))`,
             } : undefined} data-canvas-obstacle hidden={!showPalette}
-            inert={busy} aria-label="节点库" onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented) hideLibrary(); }}>
+            inert={busy} aria-label={t("节点库")} onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented) hideLibrary(); }}>
             <NodePaletteSidebar onInsert={hideLibrary} onSearch={showLibrary} onClose={hideLibrary}
               edgeId={insertEdgeId} quickDrop={quickDrop} />
           </section>
@@ -504,9 +510,9 @@ export default function CoreStudioHost({
 
         {!isReadOnly && (
           <aside id="workflow-agent" className="floating-panel agent-panel" data-canvas-obstacle hidden={!showAgent} aria-labelledby="agent-panel-title">
-            <div className="agent-resize" role="separator" tabIndex={0} aria-label="调整 GeeFox Agent 面板宽度"
+            <div className="agent-resize" role="separator" tabIndex={0} aria-label={t("调整 GeeFox Agent 面板宽度")}
               aria-orientation="vertical" aria-valuemin={minAgentWidth} aria-valuemax={maxAgentWidth} aria-valuenow={shownAgentWidth}
-              data-tooltip="拖动调整 GeeFox Agent 宽度"
+              data-tooltip={t("拖动调整 GeeFox Agent 宽度")}
               onPointerDown={(event) => {
                 if (event.button !== 0) return;
                 event.currentTarget.setPointerCapture(event.pointerId);
@@ -529,12 +535,12 @@ export default function CoreStudioHost({
 
         {(!isReadOnly && !showAgent && !focused) && <StudioButton className="floating-panel panel-launcher agent-launcher"
           data-canvas-obstacle aria-controls="workflow-agent" aria-expanded={false} onClick={toggleAgent}>
-          <Sparkles size={17} aria-hidden="true" /> GeeFox Agent {agentEditing ? <span className="agent-working" aria-label="运行中" />
-            : agentFailed && <span className="agent-working" data-failed aria-label="上次运行失败" />}
+          <Sparkles size={17} aria-hidden="true" /> GeeFox Agent {agentEditing ? <span className="agent-working" aria-label={t("运行中")} />
+            : agentFailed && <span className="agent-working" data-failed aria-label={t("上次运行失败")} />}
         </StudioButton>}
 
         {selectedNode && inspectorOpen && <aside className="floating-panel inspector-panel" data-canvas-obstacle
-          hidden={!showInspector} aria-label="节点检查器" onFocusCapture={(event) => {
+          hidden={!showInspector} aria-label={t("节点检查器")} onFocusCapture={(event) => {
             const state = useWorkflowStore.getState();
             if (state.autoFollow && busy && event.target.matches("input, textarea, select, [contenteditable=true]")) {
               state.setAutoFollow(false);
@@ -545,10 +551,10 @@ export default function CoreStudioHost({
           {isReadOnly ? <div className="desktop-replay-inspector">
             <header>
               <div className="min-w-0"><h3>{selectedNode.label || selectedNode.slug}</h3><code>{selectedNode.type}</code></div>
-              <StudioButton className="studio-icon-button" aria-label="关闭节点检查器" onClick={closeInspector}><X size={16} /></StudioButton>
+              <StudioButton className="studio-icon-button" aria-label={t("关闭节点检查器")} onClick={closeInspector}><X size={16} /></StudioButton>
             </header>
-            <details open><summary>节点参数</summary><JsonViewer data={selectedNode.config} compact defaultExpandDepth={2} maxHeight={260} /></details>
-            <details><summary>运行策略</summary><JsonViewer data={selectedNode.policy ?? {}} compact defaultExpandDepth={2} maxHeight={260} /></details>
+            <details open><summary>{t("节点参数")}</summary><JsonViewer data={selectedNode.config} compact defaultExpandDepth={2} maxHeight={260} /></details>
+            <details><summary>{t("运行策略")}</summary><JsonViewer data={selectedNode.policy ?? {}} compact defaultExpandDepth={2} maxHeight={260} /></details>
           </div> : <NodeInspector onClose={closeInspector} />}
         </aside>}
 
@@ -577,30 +583,30 @@ export default function CoreStudioHost({
             setDiagnosticsOpen(false);
             event.currentTarget.querySelector("button")?.focus();
           }}>
-            <StudioButton className="workspace-info-trigger" title="流程诊断" aria-label="流程诊断"
+            <StudioButton className="workspace-info-trigger" title={t("流程诊断")} aria-label={t("流程诊断")}
               aria-expanded={diagnosticsOpen} aria-controls="workflow-diagnostics"
               onClick={() => setDiagnosticsOpen(!diagnosticsOpen)}>
               <AudioLines size={15} />{issues.length > 0 && <span className="text-amber-300">{issues.length}</span>}
             </StudioButton>
-            <section id="workflow-diagnostics" className="floating-panel diagnostic-popover" aria-label="流程诊断"
+            <section id="workflow-diagnostics" className="floating-panel diagnostic-popover" aria-label={t("流程诊断")}
               data-open={diagnosticsOpen} inert={!diagnosticsOpen}>
               <div className="flex flex-wrap gap-3"><ServiceStatus name="Actuator" online={actuatorOnline} /><ServiceStatus name="GeeFox Agent" online={agentOnline} /></div>
               <ul>
-                {!issues.length && <li>未发现静态问题</li>}
+                {!issues.length && <li>{t("未发现静态问题")}</li>}
                 {issues.map((issue, index) => (
                   <li key={index} className={issue.severity === "error" ? "text-rose-300" : "text-amber-300"}>
                     <StudioButton type="button" disabled={!issue.nodeId} onClick={() => {
                       if (issue.nodeId) useWorkflowStore.getState().focusNode(issue.nodeId);
                       setDiagnosticsOpen(false);
                       setFocused(false);
-                    }}>{issue.message}</StudioButton>
+                    }}>{translateRuntimeMessage(issue.message)}</StudioButton>
                   </li>
                 ))}
               </ul>
             </section>
           </div>
-          <StudioButton className="studio-icon-button" aria-pressed={focused} aria-label={focused ? "恢复工作区面板" : "专注画布"}
-            title={focused ? "恢复工作区面板" : "专注画布"} onClick={() => setFocused(!focused)}>{focused ? <PanelRight size={16} /> : <Focus size={16} />}</StudioButton>
+          <StudioButton className="studio-icon-button" aria-pressed={focused} aria-label={focused ? t("恢复工作区面板") : t("专注画布")}
+            title={focused ? t("恢复工作区面板") : t("专注画布")} onClick={() => setFocused(!focused)}>{focused ? <PanelRight size={16} /> : <Focus size={16} />}</StudioButton>
         </div>
 
       </main>

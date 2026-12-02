@@ -1,4 +1,6 @@
 import { inferNodeOutputSchema } from "@/engine/scopeAnalyzer";
+import { getLocale, t } from "@/i18n";
+import { localizeNodeSpec } from "@/i18n/nodeSpecsI18n";
 import { NODE_SPEC_MAP, type GFlowNode, type GFlowWorkflow, type NodeParamSpec, type TypeDescriptor } from "@/protocol/types";
 
 type InputKind = Extract<NodeParamSpec["kind"], "string" | "number" | "boolean" | "locator" | "json" | "any">;
@@ -57,7 +59,9 @@ function authorKind(kind: NodeParamSpec["kind"] | undefined): InputKind {
 }
 
 export function exposeConfig(node: GFlowNode, key: string, inputs: DraftInput[]): DraftInput {
-  const param = NODE_SPEC_MAP[node.type]?.params.find(item => item.key === key);
+  const rawSpec = NODE_SPEC_MAP[node.type];
+  const spec = rawSpec ? localizeNodeSpec(rawSpec, getLocale()) : undefined;
+  const param = spec?.params.find(item => item.key === key);
   let value = node.config[key] ?? param?.default;
   if (typeof value === "string" && /\{\{|\$\{/.test(value)
     || value && typeof value === "object" && "$kind" in value) value = undefined;
@@ -74,15 +78,15 @@ export function prepareComposite(workflow: GFlowWorkflow, selected: string[]): C
   }
   const nodes = workflow.nodes.filter(node => ids.has(node.id));
   const top = nodes.filter(node => !node.parentId || !ids.has(node.parentId));
-  if (!top.length || new Set(top.map(node => node.parentId ?? null)).size !== 1) throw new Error("请选择同一作用域中的节点。");
+  if (!top.length || new Set(top.map(node => node.parentId ?? null)).size !== 1) throw new Error(t("请选择同一作用域中的节点。"));
   if (nodes.some(node => node.disabled || ["flow.start", "output.emit", "code.script"].includes(node.type))) {
-    throw new Error("请选择已启用的普通节点。流程入口、标准结果输出和脚本不能封装。");
+    throw new Error(t("请选择已启用的普通节点。流程入口、标准结果输出和脚本不能封装。"));
   }
   const edges = workflow.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target));
   const topIds = new Set(top.map(node => node.id));
   const entries = top.filter(node => !edges.some(edge => topIds.has(edge.source) && edge.target === node.id));
   const exits = top.filter(node => !edges.some(edge => edge.source === node.id && topIds.has(edge.target)));
-  if (entries.length !== 1 || exits.length !== 1) throw new Error("选区需要一个执行入口和一个正常出口。");
+  if (entries.length !== 1 || exits.length !== 1) throw new Error(t("选区需要一个执行入口和一个正常出口。"));
   const [entry] = entries;
   const [exit] = exits;
   const internal = new Map(nodes.flatMap(node => [[node.slug, node], [node.id, node]] as const));
@@ -113,7 +117,7 @@ export function prepareComposite(workflow: GFlowWorkflow, selected: string[]): C
     }, () => {});
   }
   const graph = structuredClone({
-    version: "1.0", id: "composite", name: "封装节点",
+    version: "1.0", id: "composite", name: t("封装节点"),
     inputs: [], stateSchema: workflow.stateSchema.filter(slot => localState.has(slot.name))
       .map(({ name, type }) => ({ name, type })),
     nodes: nodes.map(node => ({ ...node, parentId: topIds.has(node.id) ? null : node.parentId })),
@@ -133,7 +137,7 @@ export function buildCompositePackage(draft: CompositeDraft, metadata: {
     const spec = NODE_SPEC_MAP[entry.type];
     if (entry.type.startsWith("custom.")) {
       if (!spec?.digest || entry.packageDigest && entry.packageDigest !== spec.digest) {
-        throw new Error(`请先安装原始节点 ${entry.type}。`);
+        throw new Error(t("请先安装原始节点 {type}。", { type: entry.type }));
       }
       dependencies[entry.type] = spec.digest;
       entry.packageDigest = spec.digest;
@@ -156,12 +160,13 @@ export function buildCompositePackage(draft: CompositeDraft, metadata: {
 }
 
 export function replaceCompositeSelection(draft: CompositeDraft, type: string, inputs: DraftInput[], outputs: DraftOutput[]): GFlowWorkflow {
-  const spec = NODE_SPEC_MAP[type];
-  if (!spec?.available) throw new Error("请先保存节点到节点库。");
+  const rawSpec = NODE_SPEC_MAP[type];
+  if (!rawSpec?.available) throw new Error(t("请先保存节点到节点库。"));
+  const spec = localizeNodeSpec(rawSpec, getLocale());
   const { workflow, ids, entry, exit } = draft;
   if (draft.graph.nodes.some(node => node.type === "data.transform"
     && !["composeObject", "jmespath"].includes(node.config.operation))) {
-    throw new Error("选区包含全局状态写入。节点已可单独安装使用，如需替换请先将状态写入移到封装外。");
+    throw new Error(t("选区包含全局状态写入。节点已可单独安装使用，如需替换请先将状态写入移到封装外。"));
   }
   const rest = workflow.nodes.filter(node => !ids.has(node.id));
   const slug = unique(spec.defaultSlug, rest.flatMap(node => [node.id, node.slug]));
@@ -173,19 +178,19 @@ export function replaceCompositeSelection(draft: CompositeDraft, type: string, i
     const old = oldRoots.get(root);
     if (!old) return path;
     const output = outputs.find(item => item.path === old + path.slice(root.length));
-    if (!output) throw new Error(`下游仍在引用 ${path}，请先将它公开为输出。`);
+    if (!output) throw new Error(t("下游仍在引用 {path}，请先将它公开为输出。", { path }));
     return `${slug}.${output.name}`;
   };
   const checkComplex = (expression: string) => {
     if (expression.split(/[^\w$]+/).some(token => oldRoots.has(token))) {
-      throw new Error(`下游表达式 ${expression} 需要先改为可映射的变量绑定。`);
+      throw new Error(t("下游表达式 {expression} 需要先改为可映射的变量绑定。", { expression }));
     }
   };
   const edges = workflow.edges.flatMap(edge => {
     const insideSource = ids.has(edge.source), insideTarget = ids.has(edge.target);
     if (insideSource && insideTarget) return [];
     if (insideSource && (edge.source !== exit.id || edge.sourceHandle !== "out") || insideTarget && edge.target !== entry.id) {
-      throw new Error("选区外的连线需要接在封装入口或正常出口上。");
+      throw new Error(t("选区外的连线需要接在封装入口或正常出口上。"));
     }
     return [{ ...edge, source: insideSource ? nodeId : edge.source, target: insideTarget ? nodeId : edge.target }];
   });

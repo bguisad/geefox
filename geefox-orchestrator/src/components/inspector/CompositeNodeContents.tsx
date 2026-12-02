@@ -1,15 +1,17 @@
 import { Modal } from "@arco-design/web-react";
 import { Layers } from "lucide-react";
 import { useState } from "react";
+import { useI18n } from "@/i18n";
 import { Disclosure } from "@/components/ui/Disclosure";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { JsonViewer } from "@/components/ui/JsonViewer";
 import { checkedResponse } from "@/engine/nodePackages";
 import { CompositeNodeDialog, type CompositeRevision } from "@/components/canvas/CompositeNodeDialog";
 import type { CompositeDraft, DraftInput, DraftOutput } from "@/engine/compositeDraft";
-import type { GFlowWorkflow } from "@/protocol/types";
+import { nodeDisplayName, type GFlowWorkflow } from "@/protocol/types";
 
 export function CompositeNodeContents({ type }: { type: string }) {
+  const { t, translateRuntimeMessage } = useI18n();
   const [installed, setInstalled] = useState<{
     graph: GFlowWorkflow;
     manifest: { id: string; version: string };
@@ -25,7 +27,7 @@ export function CompositeNodeContents({ type }: { type: string }) {
       const response = await checkedResponse(await fetch(`/api/actuator/node-packages/${encodeURIComponent(type)}`));
       setInstalled(await response.json());
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "无法读取内部编排。");
+      setError(cause instanceof Error ? translateRuntimeMessage(cause.message) : t("无法读取内部编排。"));
     } finally {
       setPending(false);
     }
@@ -48,20 +50,31 @@ export function CompositeNodeContents({ type }: { type: string }) {
   };
   return <>
     <StudioButton className="studio-button" disabled={pending} onClick={() => void open()}>
-      <Layers size={15} />查看内部编排
+      <Layers size={15} />{t("查看内部编排")}
     </StudioButton>
     {error && <p className="composite-error" role="alert">{error}</p>}
     {graph && <Modal visible title={graph.name} className="workbench-modal composite-dialog" footer={null} onCancel={() => setInstalled(null)}>
       <div className="composite-section">
-        {graph.nodes.map(node => <Disclosure key={node.id} label={node.label}>
-          <div className="composite-form">
-            {node.parentId && <span>所在容器 · {graph.nodes.find(item => item.id === node.parentId)?.label}</span>}
-            <JsonViewer data={node.config} compact defaultExpandDepth={2} maxHeight={230} />
-            {graph.edges.filter(edge => edge.source === node.id).map(edge =>
-              <span key={edge.id}>{edge.sourceHandle} → {graph.nodes.find(item => item.id === edge.target)?.label}</span>)}
-          </div>
-        </Disclosure>)}
-        <StudioButton className="studio-button" onClick={edit}>编辑新版本</StudioButton>
+        {graph.nodes.map(node => {
+          const parentNode = node.parentId ? graph.nodes.find(item => item.id === node.parentId) : undefined;
+          return (
+            <Disclosure key={node.id} label={nodeDisplayName(node)}>
+              <div className="composite-form">
+                {parentNode && <span>{t("所在容器 · {label}", { label: nodeDisplayName(parentNode) })}</span>}
+                <JsonViewer data={node.config} compact defaultExpandDepth={2} maxHeight={230} />
+                {graph.edges.filter(edge => edge.source === node.id).map(edge => {
+                  const targetNode = graph.nodes.find(item => item.id === edge.target);
+                  return (
+                    <span key={edge.id}>
+                      {edge.sourceHandle} → {targetNode ? nodeDisplayName(targetNode) : ""}
+                    </span>
+                  );
+                })}
+              </div>
+            </Disclosure>
+          );
+        })}
+        <StudioButton className="studio-button" onClick={edit}>{t("编辑新版本")}</StudioButton>
       </div>
     </Modal>}
     {revision && <CompositeNodeDialog draft={revision.draft} revision={revision.metadata} close={() => setRevision(null)} />}

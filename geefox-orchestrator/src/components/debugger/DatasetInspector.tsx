@@ -6,6 +6,7 @@ import { Download, LocateFixed, Search } from "lucide-react";
 import { Disclosure } from "@/components/ui/Disclosure";
 import { StudioPagination } from "@/components/ui/StudioPagination";
 import { JsonViewer } from "@/components/ui/JsonViewer";
+import { useI18n, t, tc } from "@/i18n";
 import type { StepTrace } from "@/protocol/types";
 
 const PAGE_SIZE = 25;
@@ -58,6 +59,7 @@ export function DatasetInspector({ name, rows, traces = [], onTrace, compact = f
   onTrace?: (index: number) => void;
   compact?: boolean;
 }) {
+  useI18n();
   const [filter, setFilter] = useState<"all" | "empty" | "duplicates">("all");
   const [duplicateKey, setDuplicateKey] = useState("");
   const [query, setQuery] = useState("");
@@ -107,28 +109,28 @@ export function DatasetInspector({ name, rows, traces = [], onTrace, compact = f
 
   return <section className="dataset-inspector space-y-2" aria-label={name}>
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="font-semibold text-slate-200">{name} · {rows.length} 条记录</h3>
-      {!compact && <StudioButton type="button" className="studio-button" onClick={download}><Download size={13} /> 下载 JSON</StudioButton>}
+      <h3 className="font-semibold text-slate-200">{t("{name} · {count} 条记录", { name, count: rows.length })}</h3>
+      {!compact && <StudioButton type="button" className="studio-button" onClick={download}><Download size={13} /> {t("下载 JSON")}</StudioButton>}
     </div>
     {!compact && <div className="dataset-filters">
-      <Input className="dataset-filter-input" prefix={<Search size={13} />} aria-label="搜索记录" placeholder="搜索记录" value={query}
+      <Input className="dataset-filter-input" prefix={<Search size={13} />} aria-label={t("搜索记录")} placeholder={t("搜索记录")} value={query}
         onChange={(value) => { setQuery(value); setPage(0); setSelected(null); }} />
-      <Select className="dataset-filter-select" aria-label="记录筛选" value={filter} onChange={(value) => {
+      <Select className="dataset-filter-select" aria-label={t("记录筛选")} value={filter} onChange={(value) => {
         setFilter(value as typeof filter); setPage(0); setSelected(null);
       }} options={[
-        { value: "all", label: "全部记录" },
-        { value: "empty", label: `含空字段 · ${examined.filter((item) => item.empty).length}` },
-        { value: "duplicates", label: `重复记录 · ${examined.filter((item) => item.duplicate).length}` },
+        { value: "all", label: t("全部记录") },
+        { value: "empty", label: t("含空字段 · {count}", { count: examined.filter((item) => item.empty).length }) },
+        { value: "duplicates", label: t("重复记录 · {count}", { count: examined.filter((item) => item.duplicate).length }) },
       ]} />
-      {!!columns.length && <Select className="dataset-filter-select" aria-label="判重字段" value={duplicateKey} onChange={(value) => {
+      {!!columns.length && <Select className="dataset-filter-select" aria-label={t("判重字段")} value={duplicateKey} onChange={(value) => {
         setDuplicateKey(value as string); setPage(0); setSelected(null);
-      }} options={[{ value: "", label: "按整条记录判重" }, ...columns.map((column) => ({ value: column, label: column }))]} />}
+      }} options={[{ value: "", label: t("按整条记录判重") }, ...columns.map((column) => ({ value: column, label: column }))]} />}
     </div>}
     {!!shown.length && compact && <div className="compact-records">
       {shown.map(({ index, row }) => (
-        <Disclosure key={`${index}:${shown.length === 1}`} defaultOpen={shown.length === 1} label={`第 ${index + 1} 条记录`}>
+        <Disclosure key={`${index}:${shown.length === 1}`} defaultOpen={shown.length === 1} label={t("第 {index} 条记录", { index: index + 1 })}>
           <dl>
-            {Object.entries(rowObject(row) ?? { 值: row }).map(([key, value]) => (
+            {Object.entries(rowObject(row) ?? { [t("值")]: row }).map(([key, value]) => (
               <div key={key}><dt>{key}</dt><dd>{displayValue(value)}</dd></div>
             ))}
           </dl>
@@ -141,7 +143,7 @@ export function DatasetInspector({ name, rows, traces = [], onTrace, compact = f
         onRow={({ index }) => ({
           tabIndex: 0,
           "aria-haspopup": "dialog",
-          "aria-label": `查看第 ${index + 1} 条记录`,
+          "aria-label": t("查看第 {index} 条记录", { index: index + 1 }),
           onClick: (event: MouseEvent<HTMLTableRowElement>) => {
             if (!window.getSelection()?.toString()) openRecord(index, event.currentTarget);
           },
@@ -152,16 +154,16 @@ export function DatasetInspector({ name, rows, traces = [], onTrace, compact = f
           },
         })}
         columns={[
-          { title: "序号", dataIndex: "index", width: 58,
+          { title: t("序号"), dataIndex: "index", width: 58,
             render: (_, { index }) => <span className="dataset-row-number">{index + 1}</span> },
           ...columns.map((column, index) => ({ title: column, dataIndex: `field-${index}`, ellipsis: true,
             render: (_: unknown, { row }: (typeof shown)[number]) => displayValue(rowObject(row)?.[column]) })),
-          ...(hasScalarRows ? [{ title: "值", dataIndex: "row", ellipsis: true,
+          ...(hasScalarRows ? [{ title: t("值"), dataIndex: "row", ellipsis: true,
             render: (row: unknown) => rowObject(row) && columns.length ? "—" : displayValue(row) }] : []),
         ]} />
     )}
-    {!shown.length && <p className="text-slate-400">没有符合条件的记录。</p>}
-    {recordOpen && <Modal visible title={`第 ${selected + 1} 条记录`} className="workbench-modal dataset-record-dialog"
+    {!shown.length && <p className="text-slate-400">{t("没有符合条件的记录。")}</p>}
+    {recordOpen && <Modal visible title={t("第 {index} 条记录", { index: selected + 1 })} className="workbench-modal dataset-record-dialog"
       focusLock autoFocus unmountOnExit
       onCancel={() => {
         setSelected(null);
@@ -170,7 +172,7 @@ export function DatasetInspector({ name, rows, traces = [], onTrace, compact = f
       footer={onTrace && source >= 0 ? <StudioButton className="studio-button" onClick={() => {
         setSelected(null);
         onTrace(source);
-      }}><LocateFixed size={14} /> 定位{traces[source].nodeType === "output.emit" ? "输出步骤" : "提取步骤"}</StudioButton> : null}>
+      }}><LocateFixed size={14} /> {traces[source].nodeType === "output.emit" ? t("定位输出步骤") : t("定位提取步骤")}</StudioButton> : null}>
       <div className="dataset-record">
         <p>{name}</p>
         <JsonViewer data={rows[selected]} defaultExpandDepth={3} maxHeight="56vh" />
@@ -181,11 +183,11 @@ export function DatasetInspector({ name, rows, traces = [], onTrace, compact = f
         as="nav"
         compact
         className="dataset-pagination"
-        ariaLabel="数据集分页"
+        ariaLabel={t("数据集分页")}
         page={current + 1}
         totalPages={pageCount}
         totalItems={filtered.length}
-        itemUnit="条"
+        itemUnit={tc("dataset", "条")}
         onPageChange={(nextPage) => {
           setPage(nextPage - 1);
           setSelected(null);

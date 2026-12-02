@@ -8,6 +8,7 @@ import { copyWorkflow, createWorkflow, deleteDraft, listDrafts, parseWorkflow, s
 import type { GFlowWorkflow, WorkflowOperation, WorkflowOperationResult } from "@/protocol/types";
 import { useAgentChatStore } from "@/store/useAgentChatStore";
 import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
+import { useI18n } from "@/i18n";
 
 export interface WorkflowFilesHandle {
   runOperation: (operation: WorkflowOperation) => WorkflowOperationResult;
@@ -20,6 +21,7 @@ function summarize({ id, name, nodes }: GFlowWorkflow) {
 export function WorkflowFiles({ busy, switchingBlocked, activeAgentWorkflowIds, saveAnchor, operationsRef, onSaveFeedback }: {
   busy: boolean; switchingBlocked: boolean; activeAgentWorkflowIds: Readonly<Record<string, boolean>>; saveAnchor: HTMLElement | null; operationsRef: Ref<WorkflowFilesHandle>; onSaveFeedback: (saved: boolean) => void;
 }) {
+  const { t, formatDateTime, translateRuntimeMessage } = useI18n();
   const fileInput = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLDivElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -140,7 +142,7 @@ export function WorkflowFiles({ busy, switchingBlocked, activeAgentWorkflowIds, 
   useImperativeHandle(operationsRef, () => ({
     runOperation(operation) {
       const state = useWorkflowStore.getState();
-      if (state.isRunning) return { ok: false, error: "请等待当前流程运行结束。" };
+      if (state.isRunning) return { ok: false, error: t("请等待当前流程运行结束。") };
       const active = state.workflow;
       try {
         const entries = listDrafts();
@@ -153,9 +155,9 @@ export function WorkflowFiles({ busy, switchingBlocked, activeAgentWorkflowIds, 
           ? createWorkflow(operation.name?.trim() || undefined, true)
           : operation.workflowId === active.id ? active
             : entries.find(({ workflow }) => workflow.id === operation.workflowId)?.workflow;
-        if (!target) return { ok: false, error: "没有找到指定流程，请重新查看流程列表。" };
+        if (!target) return { ok: false, error: t("没有找到指定流程，请重新查看流程列表。") };
         if (operation.action === "delete") {
-          if (target.id === state.manualRunWorkflowId) return { ok: false, error: "请等待目标流程运行结束。" };
+          if (target.id === state.manualRunWorkflowId) return { ok: false, error: t("请等待目标流程运行结束。") };
           removeWorkflow(target.id);
           const workflow = useWorkflowStore.getState().workflow;
           return { ok: true, activeWorkflowId: workflow.id, target: summarize(target),
@@ -163,7 +165,7 @@ export function WorkflowFiles({ busy, switchingBlocked, activeAgentWorkflowIds, 
         }
         if (operation.action === "rename") {
           const name = operation.name.trim();
-          if (!name) return { ok: false, error: "请填写新的流程名称。" };
+          if (!name) return { ok: false, error: t("请填写新的流程名称。") };
           const renamed = { ...target, name };
           const isActive = active.id === target.id;
           writeDraft(renamed, isActive);
@@ -182,8 +184,8 @@ export function WorkflowFiles({ busy, switchingBlocked, activeAgentWorkflowIds, 
         setRecent(null);
         return { ok: true, activeWorkflowId: workflow.id, target: summarize(workflow), workflow };
       } catch (cause) {
-        const detail = cause instanceof Error ? cause.message : "";
-        return { ok: false, error: `无法完成流程管理操作。${detail}` };
+        const detail = cause instanceof Error ? translateRuntimeMessage(cause.message) : "";
+        return { ok: false, error: detail ? t("无法完成流程管理操作：{detail}", { detail }) : t("无法完成流程管理操作。") };
       }
     },
   }));
@@ -197,7 +199,7 @@ export function WorkflowFiles({ busy, switchingBlocked, activeAgentWorkflowIds, 
       setPendingDelete(null);
       requestAnimationFrame(() => menuButton.current?.focus());
     } catch {
-      setError("删除失败，请检查浏览器存储后重试。");
+      setError(t("删除失败，请检查浏览器存储后重试。"));
       setPendingDelete(null);
     }
   };
@@ -224,52 +226,52 @@ export function WorkflowFiles({ busy, switchingBlocked, activeAgentWorkflowIds, 
       state.setCenterView("flow");
       setRecent(null);
     } catch (cause) {
-      setError(cause instanceof SyntaxError ? "文件不是有效的 JSON。" : cause instanceof Error ? cause.message : "导入失败。");
+      setError(cause instanceof SyntaxError ? t("文件不是有效的 JSON。") : cause instanceof Error ? translateRuntimeMessage(cause.message) : t("导入失败。"));
     }
   };
 
-  const saveStatus = status === "saved" ? "已保存到此浏览器" : status === "saving" ? "正在保存"
-    : status === "error" ? "保存失败，请重试或导出 JSON。" : "";
+  const saveStatus = status === "saved" ? t("已保存到此浏览器") : status === "saving" ? t("正在保存")
+    : status === "error" ? t("保存失败，请重试或导出 JSON。") : "";
 
   return <div ref={files} className="workflow-files">
     {saveAnchor && createPortal(<>
       <StudioButton className="studio-button workflow-save-button" disabled={busy} data-save-state={status}
-        aria-label="保存流程" aria-keyshortcuts="Control+S Meta+S" title={saveStatus || "保存流程（Ctrl+S）"} onClick={saveCurrentWorkflow}>
-        {status === "saved" ? <Check size={14} /> : <Save size={14} />}<span>保存流程</span>
+        aria-label={t("保存流程")} aria-keyshortcuts="Control+S Meta+S" title={saveStatus || t("保存流程（Ctrl+S）")} onClick={saveCurrentWorkflow}>
+        {status === "saved" ? <Check size={14} /> : <Save size={14} />}<span>{t("保存流程")}</span>
       </StudioButton>
       <span className="sr-only" aria-live="polite">{saveStatus}</span>
     </>, saveAnchor)}
-    <StudioButton ref={menuButton} className="studio-button" disabled={switchingBlocked} title="管理工作流" aria-label="流程"
+    <StudioButton ref={menuButton} className="studio-button" disabled={switchingBlocked} title={t("管理工作流")} aria-label={t("流程")}
       aria-expanded={menuOpen} aria-controls="workflow-file-list" onClick={() => {
         setError("");
         if (menuOpen) { setRecent(null); return; }
         try { setRecent(listDrafts()); }
-        catch { setRecent([]); setError("无法读取浏览器草稿，仍可导入或导出 JSON。"); }
+        catch { setRecent([]); setError(t("无法读取浏览器草稿，仍可导入或导出 JSON。")); }
       }}>
-      <FolderOpen size={15} /><span>流程</span>
+      <FolderOpen size={15} /><span>{t("流程")}</span>
     </StudioButton>
-    <input ref={fileInput} hidden type="file" accept=".json,application/json" aria-label="选择工作流 JSON"
+    <input ref={fileInput} hidden type="file" accept=".json,application/json" aria-label={t("选择工作流 JSON")}
       onChange={(event) => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = "";
         setError("");
         if (file) void importFile(file);
       }} />
-    {recent && <section id="workflow-file-list" className="workflow-files-menu" aria-label="工作流文件">
+    {recent && <section id="workflow-file-list" className="workflow-files-menu" aria-label={t("工作流文件")}>
       <div className="workflow-files-heading">
-        <h2>我的流程</h2>
-        <StudioButton className="studio-icon-button" aria-label="导入 JSON" disabled={busy} onClick={() => fileInput.current?.click()}>
+        <h2>{t("我的流程")}</h2>
+        <StudioButton className="studio-icon-button" aria-label={t("导入 JSON")} disabled={busy} onClick={() => fileInput.current?.click()}>
           <Upload size={15} />
         </StudioButton>
-        <StudioButton className="studio-icon-button" aria-label="导出当前流程 JSON" disabled={busy} onClick={download}>
+        <StudioButton className="studio-icon-button" aria-label={t("导出当前流程 JSON")} disabled={busy} onClick={download}>
           <Download size={15} />
         </StudioButton>
       </div>
-      {error && <p role="alert" className="workflow-files-error">{error}</p>}
-      {!recent.length && <p className="workflow-files-empty">暂无已保存的流程</p>}
+      {error && <p role="alert" className="workflow-files-error">{translateRuntimeMessage(error)}</p>}
+      {!recent.length && <p className="workflow-files-empty">{t("暂无已保存的流程")}</p>}
       <ul>
         {recent.map(({ workflow, savedAt }) => {
-          const name = workflow.name || "未命名流程";
+          const name = workflow.name || t("未命名流程");
           const date = new Date(savedAt);
           return <li key={workflow.id} data-active={workflow.id === activeId}>
             <StudioButton className="workflow-file-row" disabled={switchingBlocked} onClick={() => {
@@ -283,23 +285,23 @@ export function WorkflowFiles({ busy, switchingBlocked, activeAgentWorkflowIds, 
               <WorkflowThumbnail workflow={workflow} />
               <span className="workflow-file-info">
                 <strong data-tooltip={name}>{name}</strong>
-                <time dateTime={date.toISOString()}>{date.toLocaleString()}</time>
+                <time dateTime={date.toISOString()}>{formatDateTime(date)}</time>
               </span>
             </StudioButton>
-            <StudioButton className="studio-icon-button workflow-delete-button" aria-label={`删除流程 ${name}`} title="删除流程"
+            <StudioButton className="studio-icon-button workflow-delete-button" aria-label={t("删除流程 {name}", { name })} title={t("删除流程")}
               disabled={busy || Boolean(activeAgentWorkflowIds[workflow.id]) || workflow.id === manualRunWorkflowId}
               onClick={() => setPendingDelete(workflow)}><Trash2 size={15} /></StudioButton>
           </li>;
         })}
       </ul>
     </section>}
-    {pendingDelete && <Modal visible title="删除流程" className="workbench-modal workflow-delete-dialog"
+    {pendingDelete && <Modal visible title={t("删除流程")} className="workbench-modal workflow-delete-dialog"
       onCancel={() => setPendingDelete(null)} focusLock autoFocus
       footer={<div className="workflow-delete-actions">
-        <StudioButton className="studio-button" onClick={() => setPendingDelete(null)}>取消</StudioButton>
-        <StudioButton className="studio-button workflow-delete-confirm" disabled={busy} onClick={confirmDelete}>删除流程</StudioButton>
+        <StudioButton className="studio-button" onClick={() => setPendingDelete(null)}>{t("取消")}</StudioButton>
+        <StudioButton className="studio-button workflow-delete-confirm" disabled={busy} onClick={confirmDelete}>{t("删除流程")}</StudioButton>
       </div>}>
-      <p>「{pendingDelete.name || "未命名流程"}」将从此浏览器删除。</p>
+      <p>{t("「{name}」将从此浏览器删除。", { name: pendingDelete.name || t("未命名流程") })}</p>
     </Modal>}
   </div>;
 }

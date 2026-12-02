@@ -1,3 +1,5 @@
+import { useI18n } from "@/i18n";
+
 export function agentEndpointOrigin(value: string) {
   try {
     const url = new URL(value);
@@ -20,11 +22,12 @@ export function AgentApiKeyField({ id, value, placeholder, disabled, onChange }:
   disabled?: boolean;
   onChange: (apiKey: string) => void;
 }) {
+  const { t } = useI18n();
   return (
     <>
       <div className="desktop-agent-key-label">
         <label htmlFor={id}><strong>API Key</strong></label>
-        <p id={`${id}-help`}>{placeholder ? "已配置 API Key，留空沿用。" : "请输入模型服务提供的 API Key。"}</p>
+        <p id={`${id}-help`}>{placeholder ? t("已配置 API Key，留空沿用。") : t("请输入模型服务提供的 API Key。")}</p>
       </div>
       <input id={id} className="desktop-field-input desktop-agent-setting-input" type="password"
         aria-describedby={`${id}-help`} autoComplete="new-password" value={value}

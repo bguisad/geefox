@@ -1,6 +1,7 @@
 import { StudioButton } from "@/components/ui/StudioButton";
 import React, { useId, useMemo, useState } from "react";
 import { Blocks, Database, Link2, Repeat2, Search, Settings2, Shield, X } from "lucide-react";
+import { useI18n } from "@/i18n";
 import { DisclosureContent, DisclosureIndicator } from "@/components/ui/Disclosure";
 import { ScopeGroup, ScopeTreeItem } from "@/engine/scopeAnalyzer";
 
@@ -20,6 +21,7 @@ function TreeItemRow({
   depth: number;
   onSelect: (path: string, item: ScopeTreeItem) => void;
 }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(depth < 1);
   const contentId = useId();
   const hasChildren = Boolean(item.children && item.children.length > 0);
@@ -35,7 +37,7 @@ function TreeItemRow({
               type="button"
               onClick={() => setOpen(!open)}
               className="variable-disclosure"
-              aria-label={(open ? "收起 " : "展开 ") + item.label}
+              aria-label={open ? t("收起 {label}", { label: item.label }) : t("展开 {label}", { label: item.label })}
               aria-expanded={open} aria-controls={contentId}
             >
               <DisclosureIndicator />
@@ -62,6 +64,7 @@ function TreeItemRow({
 }
 
 export function VariablePickerPopover({ groups, onSelectPath, onClose }: Props) {
+  const { t } = useI18n();
   const [kw, setKw] = useState("");
 
   const filteredGroups = useMemo(() => {
@@ -97,9 +100,9 @@ export function VariablePickerPopover({ groups, onSelectPath, onClose }: Props) 
       <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-3 py-2 bg-slate-900/90">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-blue-300">
           <Link2 className="h-3.5 w-3.5 shrink-0" />
-          <span>选择变量</span>
+          <span>{t("选择变量")}</span>
         </div>
-        <StudioButton type="button" onClick={onClose} className="studio-icon-button" aria-label="关闭变量选择">
+        <StudioButton type="button" onClick={onClose} className="studio-icon-button" aria-label={t("关闭变量选择")}>
           <X className="h-3.5 w-3.5" />
         </StudioButton>
       </div>
@@ -111,8 +114,8 @@ export function VariablePickerPopover({ groups, onSelectPath, onClose }: Props) 
             autoFocus
             value={kw}
             onChange={(e) => setKw(e.target.value)}
-            placeholder="过滤字段路径或样本值 (如 item.url / items)..."
-            className="w-full variable-search" aria-label="搜索变量"
+            placeholder={t("过滤字段路径或样本值 (如 item.url / items)...")}
+            className="w-full variable-search" aria-label={t("搜索变量")}
           />
         </div>
       </div>
@@ -120,7 +123,7 @@ export function VariablePickerPopover({ groups, onSelectPath, onClose }: Props) 
       <div className="max-h-64 overflow-y-auto p-2 space-y-2.5">
         {filteredGroups.length === 0 ? (
           <div className="py-6 text-center text-xs text-slate-500">
-            当前节点暂无可达的上游输出变量（请先连接上游节点）
+            {t("当前节点暂无可达的上游输出变量（请先连接上游节点）")}
           </div>
         ) : (
           filteredGroups.map((g) => {

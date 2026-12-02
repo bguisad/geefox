@@ -13,6 +13,7 @@ import { DesktopPageHeading } from "./DesktopPageHeading";
 import { SETTINGS_SAVED_TITLE, type OperationNotice } from "./DesktopNotice";
 import { formatDuration } from "./formatDuration";
 import { formatScheduleTimeShort } from "./scheduleTypes";
+import { t as translateGlobal, useI18n } from "@/i18n";
 import type { GFlowWorkflow, HumanCheckpointPrompt, StepTrace } from "@/protocol/types";
 import type { NodeExecStatus } from "@/store/useWorkflowStore";
 
@@ -140,34 +141,42 @@ export interface DesktopTaskDetail extends DesktopTaskSummary {
   liveState?: DesktopTaskLiveState | null;
 }
 
-export function taskProgressText(task: DesktopTaskSummary) {
+export function taskProgressText(
+  task: DesktopTaskSummary,
+  translate: (key: string, vars?: Record<string, string | number>) => string = translateGlobal,
+) {
   if (task.activeCheckpoint) {
-    return `等待人工介入 · ${task.activeCheckpoint.title || task.activeCheckpoint.nodeLabel || "请在实时浏览器中处理"}`;
+    return translate("等待人工介入 · {target}", {
+      target: task.activeCheckpoint.title || task.activeCheckpoint.nodeLabel || translate("请在实时浏览器中处理"),
+    });
   }
-  if (task.status === "queued" && task.queuePosition) return `排队第 ${task.queuePosition} 位`;
-  if (task.status === "pausing") return "当前节点结束后暂停";
-  if (task.status === "paused") return `${task.completedSteps} / ${task.totalSteps} 步 · 等待继续`;
+  if (task.status === "queued" && task.queuePosition) return translate("排队第 {position} 位", { position: task.queuePosition });
+  if (task.status === "pausing") return translate("当前节点结束后暂停");
+  if (task.status === "paused") {
+    return translate("{completed} / {total} 步 · 等待继续", { completed: task.completedSteps, total: task.totalSteps });
+  }
   return task.progressText;
 }
 
 export function DesktopTaskStatusBadge({ task }: { task: DesktopTaskSummary }) {
+  const { t } = useI18n();
   if ((task.status === "running" || task.status === "pausing") && task.activeCheckpoint) {
-    return <span className="desktop-badge desktop-badge-warning desktop-badge-human"><ShieldAlert size={12} />等待人工介入</span>;
+    return <span className="desktop-badge desktop-badge-warning desktop-badge-human"><ShieldAlert size={12} />{t("等待人工介入")}</span>;
   }
   switch (task.status) {
     case "completed":
-      return <span className="desktop-badge desktop-badge-success"><Check size={12} />已完成</span>;
+      return <span className="desktop-badge desktop-badge-success"><Check size={12} />{t("已完成")}</span>;
     case "running":
-      return <span className="desktop-badge desktop-badge-accent"><Loader2 size={12} className="animate-spin" />运行中</span>;
+      return <span className="desktop-badge desktop-badge-accent"><Loader2 size={12} className="animate-spin" />{t("运行中")}</span>;
     case "paused":
     case "pausing":
-      return <span className="desktop-badge desktop-badge-warning"><Pause size={11} />{task.status === "paused" ? "已暂停" : "正在暂停"}</span>;
+      return <span className="desktop-badge desktop-badge-warning"><Pause size={11} />{task.status === "paused" ? t("已暂停") : t("正在暂停")}</span>;
     case "queued":
-      return <span className="desktop-badge desktop-badge-neutral"><Clock size={12} />排队中</span>;
+      return <span className="desktop-badge desktop-badge-neutral"><Clock size={12} />{t("排队中")}</span>;
     case "stopped":
-      return <span className="desktop-badge desktop-badge-neutral"><Square size={11} />{task.startedAt ? "已停止" : "已取消"}</span>;
+      return <span className="desktop-badge desktop-badge-neutral"><Square size={11} />{task.startedAt ? t("已停止") : t("已取消")}</span>;
     case "failed":
-      return <span className="desktop-badge desktop-badge-danger"><XCircle size={12} />执行失败</span>;
+      return <span className="desktop-badge desktop-badge-danger"><XCircle size={12} />{t("执行失败")}</span>;
   }
 }
 
@@ -220,6 +229,7 @@ export function RulesManagerView({
   onOpenNodeManager: () => void;
   onNotice: (notice: OperationNotice) => void;
 }) {
+  const { t, formatTime, translateRuntimeMessage } = useI18n();
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -243,20 +253,20 @@ export function RulesManagerView({
     a.download = `${rule.id}.gflow.json`;
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    onNotice({ state: "success", title: `已发起「${rule.name}」的导出。` });
+    onNotice({ state: "success", title: t("已发起「{name}」的导出。", { name: rule.name }) });
   };
 
   return (
-    <section className="desktop-page-view desktop-rules-view" aria-label="流程管理">
-      <DesktopPageHeading title="流程管理" description="新建、导入和编辑采集流程，或选择一个流程发起任务。" />
+    <section className="desktop-page-view desktop-rules-view" aria-label={t("流程管理")}>
+      <DesktopPageHeading title={t("流程管理")} description={t("新建、导入和编辑采集流程，或选择一个流程发起任务。")} />
       <div className="desktop-surface-card desktop-rules-panel">
         <div className="desktop-panel-toolbar">
           <div className="desktop-search-box">
             <Search size={14} />
             <input
               type="text"
-              placeholder="搜索流程名称或目标域名..."
-              aria-label="搜索流程"
+              placeholder={t("搜索流程名称或目标域名...")}
+              aria-label={t("搜索流程")}
               value={query}
               onChange={(e) => { setQuery(e.target.value); setPage(1); }}
             />
@@ -265,7 +275,7 @@ export function RulesManagerView({
           <div className="flex items-center gap-2">
             <StudioButton className="studio-button" onClick={onOpenNodeManager}>
               <Blocks size={14} />
-              <span>节点管理器</span>
+              <span>{t("节点管理器")}</span>
             </StudioButton>
             <input
               ref={fileInput}
@@ -280,44 +290,44 @@ export function RulesManagerView({
             />
             <StudioButton className="studio-button" onClick={() => fileInput.current?.click()}>
               <Upload size={14} />
-              <span>导入流程</span>
+              <span>{t("导入流程")}</span>
             </StudioButton>
             <StudioButton className="studio-button primary-button" onClick={onCreateRule}>
               <FilePlus2 size={15} />
-              <span>新建流程</span>
+              <span>{t("新建流程")}</span>
             </StudioButton>
           </div>
         </div>
 
-        <div className="desktop-rules-grid" ref={rulesScroll} tabIndex={0} role="region" aria-label="流程列表">
+        <div className="desktop-rules-grid" ref={rulesScroll} tabIndex={0} role="region" aria-label={t("流程列表")}>
           {visibleRules.length === 0 && <p className="desktop-rules-empty" role="status">
-            {rules.length ? "没有匹配的流程。" : "暂无流程，您可以新建流程或导入流程。"}
+            {rules.length ? t("没有匹配的流程。") : t("暂无流程，您可以新建流程或导入流程。")}
           </p>}
           {visibleRules.map((rule) => {
             const statusBadge =
               rule.lastRunStatus === "completed" ? (
                 <span className="desktop-badge desktop-badge-success">
                   <CheckCircle2 size={11} />
-                  <span>{rule.lastRunRows} 条</span>
+                  <span>{t("{count} 条", { count: rule.lastRunRows })}</span>
                 </span>
               ) : rule.lastRunStatus === "pausing" || rule.lastRunStatus === "paused" ? (
-                <span className="desktop-badge desktop-badge-warning"><Pause size={11} />{rule.lastRunStatus === "paused" ? "已暂停" : "正在暂停"}</span>
+                <span className="desktop-badge desktop-badge-warning"><Pause size={11} />{rule.lastRunStatus === "paused" ? t("已暂停") : t("正在暂停")}</span>
               ) : rule.lastRunStatus === "running" ? (
                 <span className="desktop-badge desktop-badge-accent">
                   <Loader2 size={11} className="animate-spin" />
-                  <span>运行中</span>
+                  <span>{t("运行中")}</span>
                 </span>
               ) : rule.lastRunStatus === "queued" ? (
-                <span className="desktop-badge desktop-badge-neutral"><Clock size={11} />排队中</span>
+                <span className="desktop-badge desktop-badge-neutral"><Clock size={11} />{t("排队中")}</span>
               ) : rule.lastRunStatus === "stopped" ? (
-                <span className="desktop-badge desktop-badge-neutral">已停止</span>
+                <span className="desktop-badge desktop-badge-neutral">{t("已停止")}</span>
               ) : rule.lastRunStatus === "failed" ? (
                 <span className="desktop-badge desktop-badge-danger">
                   <XCircle size={11} />
-                  <span>上次异常</span>
+                  <span>{t("上次异常")}</span>
                 </span>
               ) : (
-                <span className="desktop-badge desktop-badge-neutral">待运行</span>
+                <span className="desktop-badge desktop-badge-neutral">{t("待运行")}</span>
               );
 
             const isAgentActive = Boolean(activeAgentWorkflowIds?.[rule.id]);
@@ -326,7 +336,7 @@ export function RulesManagerView({
             return (
               <article key={rule.id} className="desktop-rule-card">
                 <div className="desktop-rule-preview">
-                  <StudioButton className="desktop-rule-preview-link" aria-label={"打开流程 " + rule.name} onClick={() => onEditRule(rule)}>
+                  <StudioButton className="desktop-rule-preview-link" aria-label={t("打开流程 {name}", { name: rule.name })} onClick={() => onEditRule(rule)}>
                     <DesktopRuleThumbnail workflow={rule.workflow} />
                   </StudioButton>
                   {(isAgentActive || hasSchedule) && (
@@ -334,14 +344,14 @@ export function RulesManagerView({
                       {isAgentActive && (
                         <span className="desktop-badge desktop-badge-agent" role="status">
                           <Sparkles size={11} className="desktop-agent-badge-icon" aria-hidden="true" />
-                          <span>Agent编排中</span>
+                          <span>{t("Agent编排中")}</span>
                         </span>
                       )}
                       {hasSchedule && (
                         <button
                           type="button"
                           className="desktop-badge desktop-badge-schedule desktop-rule-schedule-pill"
-                          title={rule.nextScheduleSummary || "管理计划任务"}
+                          title={rule.nextScheduleSummary ? translateRuntimeMessage(rule.nextScheduleSummary) : t("管理计划任务")}
                           onClick={(e) => {
                             e.stopPropagation();
                             onScheduleRule(rule);
@@ -349,7 +359,7 @@ export function RulesManagerView({
                         >
                           <CalendarClock size={11} />
                           <span>
-                            计划中{rule.nextScheduledRunAt ? ` · ${formatScheduleTimeShort(rule.nextScheduledRunAt)}` : ""}
+                            {t("计划中")}{rule.nextScheduledRunAt ? ` · ${formatScheduleTimeShort(rule.nextScheduledRunAt)}` : ""}
                           </span>
                         </button>
                       )}
@@ -357,13 +367,13 @@ export function RulesManagerView({
                   )}
                   <div className="desktop-rule-badges-right">{statusBadge}</div>
                   <div className="desktop-rule-preview-actions">
-                    <StudioButton className="studio-button primary-button" aria-label={"编辑流程 " + rule.name} onClick={() => onEditRule(rule)}>
+                    <StudioButton className="studio-button primary-button" aria-label={t("编辑流程 {name}", { name: rule.name })} onClick={() => onEditRule(rule)}>
                       <Pencil size={13} />
-                      <span>编辑流程</span>
+                      <span>{t("编辑流程")}</span>
                     </StudioButton>
-                    <StudioButton className="studio-button" aria-label={"运行 " + rule.name} onClick={() => onRunRule(rule)}>
+                    <StudioButton className="studio-button" aria-label={t("运行 {name}", { name: rule.name })} onClick={() => onRunRule(rule)}>
                       <Play size={13} />
-                      <span>运行</span>
+                      <span>{t("运行")}</span>
                     </StudioButton>
                   </div>
                 </div>
@@ -378,32 +388,32 @@ export function RulesManagerView({
                         <StudioButton
                           className="studio-icon-button !w-7 !h-7 desktop-rule-schedule-btn"
                           data-scheduled={(rule.activeScheduleCount ?? 0) > 0 ? "true" : undefined}
-                          title={(rule.totalScheduleCount ?? 0) > 0 ? `管理计划任务 (${rule.activeScheduleCount ?? 0} 生效中)` : "设置计划任务"}
-                          aria-label={"设置计划任务 " + rule.name}
+                          title={(rule.totalScheduleCount ?? 0) > 0 ? t("管理计划任务 ({count} 生效中)", { count: rule.activeScheduleCount ?? 0 }) : t("设置计划任务")}
+                          aria-label={t("设置计划任务 {name}", { name: rule.name })}
                           onClick={() => onScheduleRule(rule)}
                         >
                           <CalendarClock size={13} />
                         </StudioButton>
                         <StudioButton
                           className="studio-icon-button !w-7 !h-7"
-                          title="复制流程"
-                          aria-label="复制流程"
+                          title={t("复制流程")}
+                          aria-label={t("复制流程")}
                           onClick={() => onDuplicateRule(rule)}
                         >
                           <Copy size={13} />
                         </StudioButton>
                         <StudioButton
                           className="studio-icon-button !w-7 !h-7"
-                          title="导出流程"
-                          aria-label="导出流程"
+                          title={t("导出流程")}
+                          aria-label={t("导出流程")}
                           onClick={() => exportRuleJson(rule)}
                         >
                           <Download size={13} />
                         </StudioButton>
                         <StudioButton
                           className="studio-icon-button !w-7 !h-7 hover:!text-[var(--danger)]"
-                          title={isAgentActive ? "Agent 正在编排中，暂不可删除" : "删除流程"}
-                          aria-label="删除流程"
+                          title={isAgentActive ? t("Agent 正在编排中，暂不可删除") : t("删除流程")}
+                          aria-label={t("删除流程")}
                           disabled={isAgentActive}
                           onClick={() => onDeleteRule(rule)}
                         >
@@ -415,13 +425,13 @@ export function RulesManagerView({
                       <Globe size={12} />
                       <span>{rule.targetDomain}</span>
                       <span>·</span>
-                      <span>{rule.nodeCount} 个节点</span>
+                      <span>{t("{count} 个节点", { count: rule.nodeCount })}</span>
                     </div>
                   </div>
 
                   <div className="desktop-rule-footer">
-                    <span>{rule.lastRunAt ? `最近执行: ${new Date(rule.lastRunAt).toLocaleTimeString()}` : "尚未执行"}</span>
-                    <time>更新于 {new Date(rule.updatedAt).toLocaleTimeString()}</time>
+                    <span>{rule.lastRunAt ? t("最近执行: {time}", { time: formatTime(rule.lastRunAt) }) : t("尚未执行")}</span>
+                    <time>{t("更新于 {time}", { time: formatTime(rule.updatedAt) })}</time>
                   </div>
                 </div>
               </article>
@@ -432,11 +442,11 @@ export function RulesManagerView({
           <StudioPagination
             as="footer"
             className="desktop-pagination"
-            ariaLabel="流程分页"
+            ariaLabel={t("流程分页")}
             page={visiblePage}
             totalPages={pages}
             totalItems={filtered.length}
-            itemUnit="个流程"
+            itemUnit={t("个流程")}
             onPageChange={setPage}
           />
         )}
@@ -472,6 +482,7 @@ export function TaskCenterView({
   pendingAction: { runId: string; action: DesktopTaskAction } | null;
   onCreateTask: () => void;
 }) {
+  const { t, formatDateTime, translateRuntimeMessage } = useI18n();
   const { tasks, stats, page, pageSize, total, pendingCheckpoints } = result;
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const tableScroll = useRef<HTMLDivElement>(null);
@@ -481,16 +492,16 @@ export function TaskCenterView({
   }, [page, query, status]);
 
   return (
-    <section className="desktop-page-view desktop-task-view" aria-label="任务中心">
-      <DesktopPageHeading title="任务中心" description="查看任务排队、执行进度和采集结果。" />
+    <section className="desktop-page-view desktop-task-view" aria-label={t("任务中心")}>
+      <DesktopPageHeading title={t("任务中心")} description={t("查看任务排队、执行进度和采集结果。")} />
       <div className="desktop-kpi-grid">
         <div className="desktop-surface-card desktop-kpi-card">
           <div className="desktop-kpi-body">
-            <div className="desktop-kpi-label">运行中任务</div>
+            <div className="desktop-kpi-label">{t("运行中任务")}</div>
             <div className="flex items-baseline gap-2 mt-0.5 whitespace-nowrap">
               <strong className="desktop-kpi-value text-[var(--accent-ink)]">{stats.running}</strong>
-              {(stats.waitingHuman ?? 0) > 0 && <span className="text-xs font-semibold text-[var(--warning)]">待人工 {stats.waitingHuman}</span>}
-              {(stats.paused ?? 0) > 0 && <span className="text-xs text-[var(--muted)]">暂停 {stats.paused}</span>}
+              {(stats.waitingHuman ?? 0) > 0 && <span className="text-xs font-semibold text-[var(--warning)]">{t("待人工 {count}", { count: stats.waitingHuman ?? 0 })}</span>}
+              {(stats.paused ?? 0) > 0 && <span className="text-xs text-[var(--muted)]">{t("暂停 {count}", { count: stats.paused ?? 0 })}</span>}
             </div>
           </div>
           <span className="desktop-kpi-icon" data-tone="accent" aria-hidden="true">
@@ -499,7 +510,7 @@ export function TaskCenterView({
         </div>
         <div className="desktop-surface-card desktop-kpi-card">
           <div className="desktop-kpi-body">
-            <div className="desktop-kpi-label">排队中</div>
+            <div className="desktop-kpi-label">{t("排队中")}</div>
             <div className="desktop-kpi-value">{stats.queued ?? 0}</div>
           </div>
           <span className="desktop-kpi-icon" data-tone="warning" aria-hidden="true">
@@ -508,7 +519,7 @@ export function TaskCenterView({
         </div>
         <div className="desktop-surface-card desktop-kpi-card">
           <div className="desktop-kpi-body">
-            <div className="desktop-kpi-label">已完成任务</div>
+            <div className="desktop-kpi-label">{t("已完成任务")}</div>
             <div className="desktop-kpi-value text-[var(--success)]">{stats.completed}</div>
           </div>
           <span className="desktop-kpi-icon" data-tone="success" aria-hidden="true">
@@ -517,7 +528,7 @@ export function TaskCenterView({
         </div>
         <div className="desktop-surface-card desktop-kpi-card">
           <div className="desktop-kpi-body">
-            <div className="desktop-kpi-label">异常记录</div>
+            <div className="desktop-kpi-label">{t("异常记录")}</div>
             <div className="desktop-kpi-value text-[var(--danger)]">{stats.failed}</div>
           </div>
           <span className="desktop-kpi-icon" data-tone="danger" aria-hidden="true">
@@ -526,7 +537,7 @@ export function TaskCenterView({
         </div>
         <div className="desktop-surface-card desktop-kpi-card">
           <div className="desktop-kpi-body">
-            <div className="desktop-kpi-label">累计采集记录</div>
+            <div className="desktop-kpi-label">{t("累计采集记录")}</div>
             <div className="desktop-kpi-value">{stats.totalRows}</div>
           </div>
           <span className="desktop-kpi-icon" data-tone="neutral" aria-hidden="true">
@@ -545,10 +556,10 @@ export function TaskCenterView({
                   <div className="min-w-0">
                     <div className="desktop-human-banner-title">
                       <strong>{item.ruleName}</strong>
-                      <span>等待人工介入 · {item.checkpoint.title || item.checkpoint.nodeLabel || "人工操作"}</span>
+                      <span>{t("等待人工介入 · {target}", { target: item.checkpoint.title || item.checkpoint.nodeLabel || t("人工操作") })}</span>
                     </div>
                     {item.checkpoint.instructions && (
-                      <p className="desktop-human-banner-desc">{item.checkpoint.instructions}</p>
+                      <p className="desktop-human-banner-desc">{translateRuntimeMessage(item.checkpoint.instructions)}</p>
                     )}
                   </div>
                 </div>
@@ -556,7 +567,7 @@ export function TaskCenterView({
                   className="studio-button primary-button"
                   onClick={() => onOpenTaskDetail(item.runId, { focusCheckpoint: true })}
                 >
-                  <ShieldAlert size={13} /><span>立即处理</span>
+                  <ShieldAlert size={13} /><span>{t("立即处理")}</span>
                 </StudioButton>
               </div>
             ))}
@@ -571,33 +582,33 @@ export function TaskCenterView({
               <Search size={14} />
               <input
                 type="text"
-                placeholder="搜索任务 ID、流程名称或运行环境..."
-                aria-label="搜索任务"
+                placeholder={t("搜索任务 ID、流程名称或运行环境...")}
+                aria-label={t("搜索任务")}
                 maxLength={200}
                 value={query}
                 onChange={(e) => onSearch(e.target.value)}
               />
             </div>
-            <StudioSelect aria-label="任务状态" className="desktop-task-status-filter" value={status} onChange={onStatusChange}>
-              {TASK_STATUS_OPTIONS.map(({ value, label }) => <StudioSelect.Option key={value} value={value}>{label}</StudioSelect.Option>)}
+            <StudioSelect aria-label={t("任务状态")} className="desktop-task-status-filter" value={status} onChange={onStatusChange}>
+              {TASK_STATUS_OPTIONS.map(({ value, label }) => <StudioSelect.Option key={value} value={value}>{t(label)}</StudioSelect.Option>)}
             </StudioSelect>
           </div>
           <StudioButton className="studio-button primary-button" aria-haspopup="dialog" onClick={onCreateTask}>
-            <Play size={14} aria-hidden="true" /><span>发起任务</span>
+            <Play size={14} aria-hidden="true" /><span>{t("发起任务")}</span>
           </StudioButton>
         </div>
 
-        <div className="desktop-task-table-scroll" ref={tableScroll} tabIndex={0} role="region" aria-label="任务列表" data-empty={tasks.length === 0}>
+        <div className="desktop-task-table-scroll" ref={tableScroll} tabIndex={0} role="region" aria-label={t("任务列表")} data-empty={tasks.length === 0}>
           <table className="desktop-task-table">
             <thead>
               <tr>
-                <th>状态</th>
-                <th>任务 ID / 流程名称</th>
-                <th>运行环境</th>
-                <th>执行进度</th>
-                <th>采集数据量</th>
-                <th>提交 / 耗时</th>
-                <th className="text-right">操作</th>
+                <th>{t("状态")}</th>
+                <th>{t("任务 ID / 流程名称")}</th>
+                <th>{t("运行环境")}</th>
+                <th>{t("执行进度")}</th>
+                <th>{t("采集数据量")}</th>
+                <th>{t("提交 / 耗时")}</th>
+                <th className="text-right">{t("操作")}</th>
               </tr>
             </thead>
             <tbody>
@@ -619,31 +630,33 @@ export function TaskCenterView({
                       <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
                         <span className="tabular-nums text-[11px] text-[var(--muted-quiet)]">#{task.runId}</span>
                         {task.triggerSource === "schedule" && (
-                          <span className="desktop-badge desktop-badge-schedule" title={task.scheduleName || "由计划任务自动触发"}>
+                          <span className="desktop-badge desktop-badge-schedule" title={task.scheduleName || t("由计划任务自动触发")}>
                             <CalendarClock size={10} />
-                            <span>计划{task.scheduleName ? ` · ${task.scheduleName}` : ""}</span>
+                            <span>{t("计划")}{task.scheduleName ? ` · ${task.scheduleName}` : ""}</span>
                           </span>
                         )}
                         {task.proxyName && (
-                          <span className="desktop-badge desktop-badge-neutral" title={`本次代理策略：${task.proxyName}`}>
+                          <span className="desktop-badge desktop-badge-neutral" title={t("本次代理策略：{name}", { name: translateRuntimeMessage(task.proxyName) })}>
                             <Globe size={10} />
-                            <span>{task.proxyName}</span>
+                            <span>{translateRuntimeMessage(task.proxyName)}</span>
                           </span>
                         )}
                       </div>
                     </td>
                     <td>
-                      <span className="desktop-badge desktop-badge-neutral">{task.runtimeName}</span>
+                      <span className="desktop-badge desktop-badge-neutral">{translateRuntimeMessage(task.runtimeName)}</span>
                     </td>
                     <td className={task.status === "failed" ? "text-[var(--danger)]" : undefined}>
-                      {taskProgressText(task)}
+                      {task.activeCheckpoint || (task.status === "queued" && task.queuePosition) || task.status === "pausing" || task.status === "paused"
+                        ? taskProgressText(task, t)
+                        : translateRuntimeMessage(task.progressText)}
                       {task.status === "failed" && task.errorMessage && (
-                        <div className="desktop-task-error" data-tooltip={task.errorMessage}>{task.errorMessage}</div>
+                        <div className="desktop-task-error" data-tooltip={translateRuntimeMessage(task.errorMessage)}>{translateRuntimeMessage(task.errorMessage)}</div>
                       )}
                     </td>
-                    <td className="tabular-nums font-semibold">{task.totalRows} 条</td>
+                    <td className="tabular-nums font-semibold">{t("{count} 条", { count: task.totalRows })}</td>
                     <td className="tabular-nums text-[var(--muted)]">
-                      <div>{submissionTime ? new Date(submissionTime).toLocaleString() : "—"}</div>
+                      <div>{submissionTime ? formatDateTime(submissionTime) : "—"}</div>
                       <div className="text-[11px]">{task.startedAt && !active ? formatDuration(task.durationMs) : "—"}</div>
                     </td>
                     <td className="text-right" onClick={(e) => e.stopPropagation()}>
@@ -651,8 +664,8 @@ export function TaskCenterView({
                         {waitingHuman && (
                           <StudioButton
                             className="studio-icon-button desktop-action-human"
-                            title="人工介入"
-                            aria-label={`人工介入 ${task.ruleName}`}
+                            title={t("人工介入")}
+                            aria-label={t("人工介入 {name}", { name: task.ruleName })}
                             onClick={() => onOpenTaskDetail(task.runId, { focusCheckpoint: true })}
                           >
                             <ShieldAlert size={14} />
@@ -661,8 +674,8 @@ export function TaskCenterView({
                         {(task.status === "running" || paused) && (
                           <StudioButton
                             className="studio-icon-button"
-                            title={paused ? "继续运行" : "暂停运行"}
-                            aria-label={`${paused ? "继续运行" : "暂停运行"} ${task.ruleName}`}
+                            title={paused ? t("继续运行") : t("暂停运行")}
+                            aria-label={paused ? t("继续运行 {name}", { name: task.ruleName }) : t("暂停运行 {name}", { name: task.ruleName })}
                             disabled={pendingAction !== null}
                             onClick={() => onTaskAction(task, paused ? "resume" : "pause")}
                           >
@@ -672,8 +685,8 @@ export function TaskCenterView({
                         {active && (
                           <StudioButton
                             className="studio-icon-button desktop-action-danger"
-                            title={task.status === "queued" ? "取消排队" : "中断运行"}
-                            aria-label={`${task.status === "queued" ? "取消排队" : "中断运行"} ${task.ruleName}`}
+                            title={task.status === "queued" ? t("取消排队") : t("中断运行")}
+                            aria-label={task.status === "queued" ? t("取消排队 {name}", { name: task.ruleName }) : t("中断运行 {name}", { name: task.ruleName })}
                             disabled={pendingAction !== null}
                             onClick={() => onTaskAction(task, "stop")}
                           >
@@ -682,8 +695,8 @@ export function TaskCenterView({
                         )}
                         <StudioButton
                           className="studio-icon-button desktop-action-accent"
-                          title="查看详情"
-                          aria-label={`查看详情 ${task.ruleName}`}
+                          title={t("查看详情")}
+                          aria-label={t("查看详情 {name}", { name: task.ruleName })}
                           onClick={() => onOpenTaskDetail(task.runId)}
                         >
                           <Eye size={14} />
@@ -691,8 +704,8 @@ export function TaskCenterView({
                         {!active && (
                           <StudioButton
                             className="studio-icon-button desktop-action-danger"
-                            title="删除任务"
-                            aria-label={`删除任务 ${task.ruleName}`}
+                            title={t("删除任务")}
+                            aria-label={t("删除任务 {name}", { name: task.ruleName })}
                             disabled={pendingAction !== null}
                             onClick={() => onDeleteTask(task)}
                           >
@@ -707,17 +720,17 @@ export function TaskCenterView({
             </tbody>
           </table>
           {tasks.length === 0 && <p className="desktop-task-empty" role="status">
-            {loading ? "正在读取任务" : query.trim() || status !== "all" ? "没有匹配的任务" : "暂无任务，选择流程即可发起任务。"}
+            {loading ? t("正在读取任务") : query.trim() || status !== "all" ? t("没有匹配的任务") : t("暂无任务，选择流程即可发起任务。")}
           </p>}
         </div>
         <StudioPagination
           as="footer"
           className="desktop-pagination"
-          ariaLabel="任务分页"
+          ariaLabel={t("任务分页")}
           page={page}
           totalPages={pages}
           totalItems={total}
-          itemUnit="条任务"
+          itemUnit={t("条任务")}
           disabled={loading}
           onPageChange={onPage}
         />
@@ -744,11 +757,11 @@ interface CloakInstallStatus {
   executablePath: string | null;
 }
 
-function runtimeShortName(kind: string): string {
+function runtimeShortName(kind: string, translate: (key: string) => string): string {
   if (kind === "local-edge") return "Edge";
   if (kind === "local-chrome") return "Chrome";
   if (kind === "cloakbrowser") return "CloakBrowser";
-  return "浏览器";
+  return translate("浏览器");
 }
 
 function officialDownloadUrl(kind: string): string | null {
@@ -786,6 +799,7 @@ export function RuntimeEnvView({
   onRefreshBootstrap: () => Promise<boolean>;
   onNotice: (notice: OperationNotice) => void;
 }) {
+  const { t, translateRuntimeMessage } = useI18n();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -812,12 +826,12 @@ export function RuntimeEnvView({
       if (notifyOnFinish) {
         onNotice({
           state: "success",
-          title: "CloakBrowser 安装完成",
-          detail: next.executablePath ? `已就绪：${next.executablePath}` : undefined,
+          title: t("CloakBrowser 安装完成"),
+          detail: next.executablePath ? t("已就绪：{path}", { path: next.executablePath }) : undefined,
         });
       }
     } else if (next.state === "error" && prev === "running" && notifyOnFinish) {
-      onNotice({ state: "error", title: "CloakBrowser 安装失败", detail: next.error || undefined });
+      onNotice({ state: "error", title: t("CloakBrowser 安装失败"), detail: next.error ? translateRuntimeMessage(next.error) : undefined });
     }
   };
 
@@ -853,9 +867,9 @@ export function RuntimeEnvView({
     };
   }, [cloakInstall?.state]);
 
-  if (!current) return <section className="desktop-page-view" aria-label="运行环境配置">
-    <DesktopPageHeading {...runtimeHeading} />
-    <p role="status">正在等待后台服务读取浏览器运行环境。</p>
+  if (!current) return <section className="desktop-page-view" aria-label={t("运行环境配置")}>
+    <DesktopPageHeading title={t(runtimeHeading.title)} description={t(runtimeHeading.description)} />
+    <p role="status">{t("正在等待后台服务读取浏览器运行环境。")}</p>
   </section>;
 
   const draft = drafts[current.id] ?? {};
@@ -870,12 +884,12 @@ export function RuntimeEnvView({
   };
   const report = current.probe?.checkedAt && current.probe.mode === effectiveMode ? current.probe : undefined;
   const reportRows = report?.status === "online" ? [
-    ["实际模式", report.mode === "local-cdp" ? "本地CDP连接"
-      : report.mode === "connect" ? "连接已打开的浏览器" : isLocalBrowser ? "本地启动" : "启动本机浏览器"],
-    ["连接耗时", report.latencyMs == null ? undefined : formatDuration(report.latencyMs)],
-    ["浏览器版本", report.kernelVersion],
-    ["navigator.webdriver", report.webdriver == null ? "未暴露" : String(report.webdriver)],
-    ["运行形态", report.headless == null ? "未确认" : report.headless ? "无头" : "有窗口"],
+    [t("实际模式"), report.mode === "local-cdp" ? t("本地CDP连接")
+      : report.mode === "connect" ? t("连接已打开的浏览器") : isLocalBrowser ? t("本地启动") : t("启动本机浏览器")],
+    [t("连接耗时"), report.latencyMs == null ? undefined : formatDuration(report.latencyMs)],
+    [t("浏览器版本"), report.kernelVersion],
+    ["navigator.webdriver", report.webdriver == null ? t("未暴露") : String(report.webdriver)],
+    [t("运行形态"), report.headless == null ? t("未确认") : report.headless ? t("无头") : t("有窗口")],
   ] : [];
 
   const handleSave = async () => {
@@ -888,9 +902,9 @@ export function RuntimeEnvView({
         delete next[current.id];
         return next;
       });
-      onNotice({ state: "success", title: SETTINGS_SAVED_TITLE });
+      onNotice({ state: "success", title: t(SETTINGS_SAVED_TITLE) });
     } catch (error) {
-      onNotice({ state: "error", title: error instanceof Error ? error.message : "保存配置失败。" });
+      onNotice({ state: "error", title: error instanceof Error ? translateRuntimeMessage(error.message) : t("保存配置失败。") });
     } finally {
       setSaving(false);
     }
@@ -909,7 +923,7 @@ export function RuntimeEnvView({
         });
       }
     } catch (error) {
-      onNotice({ state: "error", title: error instanceof Error ? error.message : "环境检测失败。" });
+      onNotice({ state: "error", title: error instanceof Error ? translateRuntimeMessage(error.message) : t("环境检测失败。") });
     } finally {
       setProbing(false);
     }
@@ -918,9 +932,9 @@ export function RuntimeEnvView({
   const setDefault = async (id: string) => {
     try {
       await onSetDefault(id);
-      onNotice({ state: "success", title: SETTINGS_SAVED_TITLE });
+      onNotice({ state: "success", title: t(SETTINGS_SAVED_TITLE) });
     } catch (error) {
-      onNotice({ state: "error", title: error instanceof Error ? error.message : "切换默认环境失败。" });
+      onNotice({ state: "error", title: error instanceof Error ? translateRuntimeMessage(error.message) : t("切换默认环境失败。") });
     }
   };
 
@@ -940,13 +954,13 @@ export function RuntimeEnvView({
         ? await desktopBridge.openExternalUrl(url)
         : (window.open(url, "_blank", "noopener,noreferrer"), { ok: true as const });
       if ("error" in opened) {
-        onNotice({ state: "error", title: `无法打开 ${runtimeShortName(current.kind)} 官方下载页`, detail: opened.error });
+        onNotice({ state: "error", title: t("无法打开 {browser} 官方下载页", { browser: runtimeShortName(current.kind, t) }), detail: translateRuntimeMessage(opened.error) });
         return;
       }
       onNotice({
         state: "success",
-        title: `已打开 ${runtimeShortName(current.kind)} 官方下载页面`,
-        detail: "安装完成后可点击「重新检测」刷新环境状态。",
+        title: t("已打开 {browser} 官方下载页面", { browser: runtimeShortName(current.kind, t) }),
+        detail: t("安装完成后可点击「重新检测」刷新环境状态。"),
       });
       return;
     }
@@ -957,7 +971,7 @@ export function RuntimeEnvView({
       });
       if (!resp.ok) {
         const body = await resp.json().catch(() => null);
-        throw new Error(body?.detail || "启动 CloakBrowser 安装失败。");
+        throw new Error(body?.detail ? translateRuntimeMessage(body.detail) : t("启动 CloakBrowser 安装失败。"));
       }
       const data: CloakInstallStatus = await resp.json();
       setManualConfigIds((previous) => {
@@ -968,7 +982,7 @@ export function RuntimeEnvView({
       });
       applyInstallSnapshot(data, true);
     } catch (error) {
-      onNotice({ state: "error", title: error instanceof Error ? error.message : "启动 CloakBrowser 安装失败。" });
+      onNotice({ state: "error", title: error instanceof Error ? translateRuntimeMessage(error.message) : t("启动 CloakBrowser 安装失败。") });
     }
   };
 
@@ -978,9 +992,9 @@ export function RuntimeEnvView({
       if (!resp.ok) return;
       const data: CloakInstallStatus = await resp.json();
       applyInstallSnapshot(data, false);
-      onNotice({ state: "stopped", title: "已取消 CloakBrowser 安装" });
+      onNotice({ state: "stopped", title: t("已取消 CloakBrowser 安装") });
     } catch {
-      onNotice({ state: "error", title: "取消安装失败" });
+      onNotice({ state: "error", title: t("取消安装失败") });
     }
   };
 
@@ -1001,8 +1015,8 @@ export function RuntimeEnvView({
     } catch (error) {
       onNotice({
         state: "error",
-        title: field === "executable" ? "选择浏览器可执行文件失败" : "选择浏览器数据目录失败",
-        detail: error instanceof Error ? error.message : undefined,
+        title: field === "executable" ? t("选择浏览器可执行文件失败") : t("选择浏览器数据目录失败"),
+        detail: error instanceof Error ? translateRuntimeMessage(error.message) : undefined,
       });
     } finally {
       setPickingField(null);
@@ -1010,8 +1024,8 @@ export function RuntimeEnvView({
   };
 
   return (
-    <section className="desktop-page-view" aria-label="运行环境配置">
-      <DesktopPageHeading {...runtimeHeading} />
+    <section className="desktop-page-view" aria-label={t("运行环境配置")}>
+      <DesktopPageHeading title={t(runtimeHeading.title)} description={t(runtimeHeading.description)} />
 
       <div className="desktop-runtime-cards-grid">
         {runtimes.map((rt) => {
@@ -1026,21 +1040,21 @@ export function RuntimeEnvView({
             >
               <div className="absolute top-3.5 right-3.5">
                 <span className={`desktop-badge ${rt.isDefault ? "desktop-badge-success" : "desktop-badge-neutral"}`}>
-                  <span>{rt.isDefault ? "默认环境" : rt.tag}</span>
+                  <span>{rt.isDefault ? t("默认环境") : translateRuntimeMessage(rt.tag)}</span>
                 </span>
               </div>
               <div className="desktop-browser-logo-wrap">
                 <BrowserLogo kind={rt.logoKey} size={42} />
               </div>
-              <h3 className="text-base font-bold tracking-tight text-[var(--fg)]">{rt.name}</h3>
+              <h3 className="text-base font-bold tracking-tight text-[var(--fg)]">{translateRuntimeMessage(rt.name)}</h3>
               <span className={`desktop-badge mt-2 ${local?.installed ? "desktop-badge-success" : "desktop-badge-neutral"}`}>
-                {rt.kind === "cdp" ? "外部连接" : !local ? "等待检测" : local.installed ? "已安装" : "未安装"}
+                {rt.kind === "cdp" ? t("外部连接") : !local ? t("等待检测") : local.installed ? t("已安装") : t("未安装")}
               </span>
-              <p className="text-xs mt-2 leading-relaxed flex-1 text-[var(--muted)]">{rt.summary}</p>
+              <p className="text-xs mt-2 leading-relaxed flex-1 text-[var(--muted)]">{translateRuntimeMessage(rt.summary)}</p>
               <div className="flex flex-wrap items-center justify-center gap-1.5 mt-3.5">
                 {rt.features.map((f) => (
                   <span key={f} className="desktop-badge desktop-badge-neutral text-[10px]">
-                    {f}
+                    {translateRuntimeMessage(f)}
                   </span>
                 ))}
               </div>
@@ -1051,7 +1065,7 @@ export function RuntimeEnvView({
                 {rt.isDefault ? (
                   <span className="text-xs font-semibold inline-flex items-center gap-1 text-[var(--success)]">
                     <Check size={13} />
-                    <span>当前默认环境</span>
+                    <span>{t("当前默认环境")}</span>
                   </span>
                 ) : (() => {
                   const canSetDefault = rt.kind === "cdp" || Boolean(local?.installed);
@@ -1059,10 +1073,10 @@ export function RuntimeEnvView({
                     <StudioButton
                       className="studio-button !min-h-7 !px-2.5"
                       disabled={!canSetDefault}
-                      title={!canSetDefault ? "请先安装或配置有效的浏览器路径" : undefined}
+                      title={!canSetDefault ? t("请先安装或配置有效的浏览器路径") : undefined}
                       onClick={() => void setDefault(rt.id)}
                     >
-                      <span>设为默认</span>
+                      <span>{t("设为默认")}</span>
                     </StudioButton>
                   );
                 })()}
@@ -1070,7 +1084,7 @@ export function RuntimeEnvView({
                   className="studio-button !border-transparent !bg-transparent !px-1 text-[var(--accent-ink)]"
                   onClick={() => setSelectedId(rt.id)}
                 >
-                  <span>{active ? "当前选中" : "查看配置"}</span>
+                  <span>{active ? t("当前选中") : t("查看配置")}</span>
                 </StudioButton>
               </div>
             </article>
@@ -1087,12 +1101,12 @@ export function RuntimeEnvView({
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h3 className="text-sm font-bold text-[var(--fg)]">{current.name} · 参数配置</h3>
+                  <h3 className="text-sm font-bold text-[var(--fg)]">{t("{name} · 参数配置", { name: translateRuntimeMessage(current.name) })}</h3>
                   <span className={`desktop-badge ${current.isDefault ? "desktop-badge-success" : "desktop-badge-accent"}`}>
-                    <span>{current.isDefault ? "全局默认" : current.tag}</span>
+                    <span>{current.isDefault ? t("全局默认") : translateRuntimeMessage(current.tag)}</span>
                   </span>
                 </div>
-                <p className="text-xs mt-0.5 text-[var(--muted)]">配置适用于新会话</p>
+                <p className="text-xs mt-0.5 text-[var(--muted)]">{t("配置适用于新会话")}</p>
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -1102,16 +1116,16 @@ export function RuntimeEnvView({
                   <StudioButton
                     className="studio-button"
                     disabled={!canSetCurrentDefault}
-                    title={!canSetCurrentDefault ? "请先安装或配置有效的浏览器路径" : undefined}
+                    title={!canSetCurrentDefault ? t("请先安装或配置有效的浏览器路径") : undefined}
                     onClick={() => void setDefault(current.id)}
                   >
-                    <span>设为默认运行环境</span>
+                    <span>{t("设为默认运行环境")}</span>
                   </StudioButton>
                 );
               })()}
               {!(showCloakProgress || showUninstalledCard) && (
                 <StudioButton className="studio-button primary-button" disabled={saving} onClick={() => void handleSave()}>
-                  <span>{saving ? "保存中..." : "保存配置"}</span>
+                  <span>{saving ? t("保存中...") : t("保存配置")}</span>
                 </StudioButton>
               )}
             </div>
@@ -1124,7 +1138,7 @@ export function RuntimeEnvView({
               </div>
               <div className="flex items-center justify-center gap-2">
                 <h4>
-                  {cloakInstall.state === "error" ? "CloakBrowser 安装失败" : "正在安装 CloakBrowser 浏览器环境"}
+                  {cloakInstall.state === "error" ? t("CloakBrowser 安装失败") : t("正在安装 CloakBrowser 浏览器环境")}
                 </h4>
                 {cloakInstall.version && (
                   <span className="desktop-badge desktop-badge-accent tabular-nums">v{cloakInstall.version}</span>
@@ -1132,15 +1146,21 @@ export function RuntimeEnvView({
               </div>
               <p>
                 {cloakInstall.state === "error"
-                  ? (cloakInstall.error || cloakInstall.message || "安装过程出现异常，请重试或改为手动配置。")
-                  : (cloakInstall.message || "正在准备下载 CloakBrowser...")}
+                  ? (cloakInstall.error
+                      ? translateRuntimeMessage(cloakInstall.error)
+                      : cloakInstall.message
+                        ? translateRuntimeMessage(cloakInstall.message)
+                        : t("安装过程出现异常，请重试或改为手动配置。"))
+                  : (cloakInstall.message
+                      ? translateRuntimeMessage(cloakInstall.message)
+                      : t("正在准备下载 CloakBrowser..."))}
               </p>
               {cloakInstall.state !== "error" && (
                 <div className="desktop-install-progress-wrap">
                   <div
                     className="desktop-install-progress-track"
                     role="progressbar"
-                    aria-label="CloakBrowser 安装进度"
+                    aria-label={t("CloakBrowser 安装进度")}
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={cloakInstall.progress}
@@ -1155,8 +1175,8 @@ export function RuntimeEnvView({
                       {cloakInstall.totalBytes > 0
                         ? `${formatBytes(cloakInstall.downloadedBytes)} / ${formatBytes(cloakInstall.totalBytes)}`
                         : cloakInstall.downloadedBytes > 0
-                          ? `已下载 ${formatBytes(cloakInstall.downloadedBytes)}`
-                          : "准备就绪"}
+                          ? t("已下载 {size}", { size: formatBytes(cloakInstall.downloadedBytes) })
+                          : t("准备就绪")}
                       {cloakInstall.speedBytesPerSec > 0 ? ` · ${formatSpeed(cloakInstall.speedBytesPerSec)}` : ""}
                     </span>
                     <strong>{cloakInstall.progress}%</strong>
@@ -1169,17 +1189,17 @@ export function RuntimeEnvView({
                   onClick={() => setManualConfigIds((previous) => ({ ...previous, [current.id]: true }))}
                 >
                   <Wrench size={14} aria-hidden="true" />
-                  <span>手动配置</span>
+                  <span>{t("手动配置")}</span>
                 </StudioButton>
                 {cloakInstall.state === "error" ? (
                   <StudioButton className="studio-button primary-button" onClick={() => void handleInstallBrowser()}>
                     <Download size={14} aria-hidden="true" />
-                    <span>重试安装</span>
+                    <span>{t("重试安装")}</span>
                   </StudioButton>
                 ) : (
                   <StudioButton className="studio-button" onClick={() => void handleCancelCloakInstall()}>
                     <X size={14} aria-hidden="true" />
-                    <span>取消安装</span>
+                    <span>{t("取消安装")}</span>
                   </StudioButton>
                 )}
               </div>
@@ -1189,13 +1209,13 @@ export function RuntimeEnvView({
               <div className="desktop-runtime-missing-icon">
                 <BrowserLogo kind={current.logoKey} size={28} />
               </div>
-              <h4>未能在您的电脑上找到 {runtimeShortName(current.kind)} 浏览器环境</h4>
+              <h4>{t("未能在您的电脑上找到 {browser} 浏览器环境", { browser: runtimeShortName(current.kind, t) })}</h4>
               <p>
                 {installation?.configuredPathMissing && current.executablePath.trim()
-                  ? `原配置的路径已失效（${current.executablePath}），可前往安装或点击手动配置重新指定路径。`
+                  ? t("原配置的路径已失效（{path}），可前往安装或点击手动配置重新指定路径。", { path: current.executablePath })
                   : current.kind === "cloakbrowser"
-                    ? "可自动从 CloakBrowser 官方发布源下载并配置隐身 Chromium 环境，或手动指定本机可执行文件与数据目录。"
-                    : `请前往 ${runtimeShortName(current.kind)} 官方页面下载安装，或手动配置本机可执行文件路径与数据目录。`}
+                    ? t("可自动从 CloakBrowser 官方发布源下载并配置隐身 Chromium 环境，或手动指定本机可执行文件与数据目录。")
+                    : t("请前往 {browser} 官方页面下载安装，或手动配置本机可执行文件路径与数据目录。", { browser: runtimeShortName(current.kind, t) })}
               </p>
               <div className="desktop-runtime-missing-actions">
                 <StudioButton
@@ -1203,7 +1223,7 @@ export function RuntimeEnvView({
                   onClick={() => setManualConfigIds((previous) => ({ ...previous, [current.id]: true }))}
                 >
                   <Wrench size={14} aria-hidden="true" />
-                  <span>手动配置</span>
+                  <span>{t("手动配置")}</span>
                 </StudioButton>
                 <StudioButton
                   className="studio-button primary-button"
@@ -1213,7 +1233,7 @@ export function RuntimeEnvView({
                   {current.kind === "cloakbrowser"
                     ? <Download size={14} aria-hidden="true" />
                     : <ExternalLink size={14} aria-hidden="true" />}
-                  <span>安装</span>
+                  <span>{t("安装")}</span>
                 </StudioButton>
               </div>
             </div>
@@ -1221,35 +1241,35 @@ export function RuntimeEnvView({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-xs">
               {!isCloakBrowser && (
                 <div className="space-y-1.5 md:col-span-2">
-                  <label className="block font-semibold text-[var(--fg)]" htmlFor="desktop-runtime-mode">连接方式</label>
-                  <StudioSelect id="desktop-runtime-mode" aria-label="连接方式" style={{ width: "100%" }}
+                  <label className="block font-semibold text-[var(--fg)]" htmlFor="desktop-runtime-mode">{t("连接方式")}</label>
+                  <StudioSelect id="desktop-runtime-mode" aria-label={t("连接方式")} style={{ width: "100%" }}
                     value={config.connectionMode} onChange={(connectionMode) => updateDraft({ connectionMode })}>
-                    <StudioSelect.Option value="launch">{isLocalBrowser ? "本地启动" : "启动本机浏览器"}</StudioSelect.Option>
+                    <StudioSelect.Option value="launch">{isLocalBrowser ? t("本地启动") : t("启动本机浏览器")}</StudioSelect.Option>
                     {isLocalBrowser
-                      ? <StudioSelect.Option value="local-cdp">本地CDP连接</StudioSelect.Option>
-                      : <StudioSelect.Option value="connect">连接已打开的浏览器</StudioSelect.Option>}
+                      ? <StudioSelect.Option value="local-cdp">{t("本地CDP连接")}</StudioSelect.Option>
+                      : <StudioSelect.Option value="connect">{t("连接已打开的浏览器")}</StudioSelect.Option>}
                   </StudioSelect>
                   {isLocalBrowser && <p className="text-[var(--muted)]">
                     {config.connectionMode === "local-cdp"
-                      ? "Desktop 先启动浏览器，再自动连接它的本地调试端口。"
-                      : "Playwright 直接启动浏览器。"}
+                      ? t("Desktop 先启动浏览器，再自动连接它的本地调试端口。")
+                      : t("Playwright 直接启动浏览器。")}
                   </p>}
                 </div>
               )}
               {config.connectionMode === "connect" ? (
                 <label className="space-y-1.5 block md:col-span-2">
-                  <span className="font-semibold text-[var(--fg)]">CDP 连接地址</span>
+                  <span className="font-semibold text-[var(--fg)]">{t("CDP 连接地址")}</span>
                   <input type="text" value={config.cdpEndpoint} className="desktop-field-input tabular-nums"
                     onChange={(e) => updateDraft({ cdpEndpoint: e.target.value })} />
-                  <span className="block text-[var(--muted)]">沿用目标浏览器的资料和登录状态。连接失败会显示具体原因。</span>
+                  <span className="block text-[var(--muted)]">{t("沿用目标浏览器的资料和登录状态。连接失败会显示具体原因。")}</span>
                 </label>
               ) : (
                 <>
                   <div className="space-y-1.5 md:col-span-2">
-                    <label className="block font-semibold text-[var(--fg)]" htmlFor="desktop-runtime-exe">浏览器可执行文件路径</label>
+                    <label className="block font-semibold text-[var(--fg)]" htmlFor="desktop-runtime-exe">{t("浏览器可执行文件路径")}</label>
                     <div className="desktop-path-field">
                       <input id="desktop-runtime-exe" type="text" value={config.executablePath} className="desktop-field-input tabular-nums"
-                        placeholder={installation?.executablePath || "输入浏览器可执行文件路径"}
+                        placeholder={installation?.executablePath || t("输入浏览器可执行文件路径")}
                         onChange={(e) => updateDraft({ executablePath: e.target.value })} />
                       {desktopBridge?.chooseBrowserExecutable && (
                         <StudioButton
@@ -1261,19 +1281,19 @@ export function RuntimeEnvView({
                           {pickingField === "executable"
                             ? <Loader2 size={14} className="animate-spin" aria-hidden="true" />
                             : <FolderOpen size={14} aria-hidden="true" />}
-                          <span>选择文件</span>
+                          <span>{t("选择文件")}</span>
                         </StudioButton>
                       )}
                     </div>
                     {installation?.configuredPathMissing && draft.executablePath === undefined && (
-                      <span className="block text-[var(--warning)]">已保存的路径失效，请修改或清空后使用自动检测。</span>
+                      <span className="block text-[var(--warning)]">{t("已保存的路径失效，请修改或清空后使用自动检测。")}</span>
                     )}
                     {!installation?.installed && installation?.packageInstalled && (
-                      <span className="block text-[var(--muted)]">检测到 CloakBrowser 的 Python 包，请配置浏览器可执行文件。</span>
+                      <span className="block text-[var(--muted)]">{t("检测到 CloakBrowser 的 Python 包，请配置浏览器可执行文件。")}</span>
                     )}
                   </div>
                   <div className="space-y-1.5 md:col-span-2">
-                    <label className="block font-semibold text-[var(--fg)]" htmlFor="desktop-runtime-profile-dir">浏览器数据目录</label>
+                    <label className="block font-semibold text-[var(--fg)]" htmlFor="desktop-runtime-profile-dir">{t("浏览器数据目录")}</label>
                     <div className="desktop-path-field">
                       <input id="desktop-runtime-profile-dir" type="text" value={config.userDataDir} className="desktop-field-input tabular-nums"
                         onChange={(e) => updateDraft({ userDataDir: e.target.value })} />
@@ -1287,16 +1307,16 @@ export function RuntimeEnvView({
                           {pickingField === "profile"
                             ? <Loader2 size={14} className="animate-spin" aria-hidden="true" />
                             : <FolderOpen size={14} aria-hidden="true" />}
-                          <span>选择文件夹</span>
+                          <span>{t("选择文件夹")}</span>
                         </StudioButton>
                       )}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Switch aria-label="无头运行" checked={config.headless} onChange={(headless) => updateDraft({ headless })} />
-                    <span>无头运行</span>
-                    <span className="desktop-runtime-help" role="img" tabIndex={0} aria-label="无头运行说明"
-                      data-tooltip="开启后，浏览器在后台运行，不显示窗口。Chrome 和 Edge 在无头模式下通常会返回 navigator.webdriver = true。保存配置后可重新检测。">
+                    <Switch aria-label={t("无头运行")} checked={config.headless} onChange={(headless) => updateDraft({ headless })} />
+                    <span>{t("无头运行")}</span>
+                    <span className="desktop-runtime-help" role="img" tabIndex={0} aria-label={t("无头运行说明")}
+                      data-tooltip={t("开启后，浏览器在后台运行，不显示窗口。Chrome 和 Edge 在无头模式下通常会返回 navigator.webdriver = true。保存配置后可重新检测。")}>
                       <CircleAlert size={14} aria-hidden="true" />
                     </span>
                   </div>
@@ -1307,8 +1327,8 @@ export function RuntimeEnvView({
 
           <div className="p-3 rounded-lg flex items-center justify-between gap-3 text-xs bg-[var(--surface-inset)] border border-[var(--line)]">
             <div>
-              <strong className="text-[var(--fg)]">标签页隔离　</strong>
-              <span className="text-[var(--muted)]">{current.tabIsolation}</span>
+              <strong className="text-[var(--fg)]">{t("标签页隔离")}</strong>{" "}
+              <span className="text-[var(--muted)]">{translateRuntimeMessage(current.tabIsolation)}</span>
             </div>
           </div>
         </div>
@@ -1325,23 +1345,23 @@ export function RuntimeEnvView({
                       : "bg-[var(--warning)]"
                 }`}
               />
-              <strong className="text-xs">环境体检</strong>
+              <strong className="text-xs">{t("环境体检")}</strong>
             </div>
             <StudioButton className="studio-button !min-h-7 !px-2.5" disabled={probing} onClick={() => void handleProbe(current.id)}>
               {probing ? <Loader2 size={12} className="animate-spin" /> : null}
-              <span>{probing ? "检测中..." : "重新检测"}</span>
+              <span>{probing ? t("检测中...") : t("重新检测")}</span>
             </StudioButton>
           </div>
-          <p className="text-xs text-[var(--muted)]">检测使用已保存的配置。</p>
-          {report?.status === "error" && <p className="text-xs text-[var(--danger)] break-words">检测结果：{report.error || "检测失败"}</p>}
+          <p className="text-xs text-[var(--muted)]">{t("检测使用已保存的配置。")}</p>
+          {report?.status === "error" && <p className="text-xs text-[var(--danger)] break-words">{t("检测结果：{error}", { error: report.error ? translateRuntimeMessage(report.error) : t("检测失败") })}</p>}
           {reportRows.length > 0 && <dl className="space-y-2.5 text-xs">
             {reportRows.map(([label, value]) => (
               <div key={label} className="p-2.5 rounded-lg bg-[var(--surface)] border border-[var(--line)]">
                 <dt className="flex items-center gap-1.5 text-[var(--muted-quiet)]">
                   {label}
                   {label === "navigator.webdriver" && (
-                    <span className="desktop-runtime-help" role="img" tabIndex={0} aria-label="navigator.webdriver 说明"
-                      data-tooltip="这是浏览器实际返回的值，受无头模式和启动方式影响。有窗口时也可能返回 true，请以当前配置的检测结果为准。">
+                    <span className="desktop-runtime-help" role="img" tabIndex={0} aria-label={t("navigator.webdriver 说明")}
+                      data-tooltip={t("这是浏览器实际返回的值，受无头模式和启动方式影响。有窗口时也可能返回 true，请以当前配置的检测结果为准。")}>
                       <CircleAlert size={14} aria-hidden="true" />
                     </span>
                   )}
@@ -1350,7 +1370,7 @@ export function RuntimeEnvView({
               </div>
             ))}
           </dl>}
-          {(!report || report.status === "not-tested") && <p className="text-xs text-[var(--muted)]">尚未实测</p>}
+          {(!report || report.status === "not-tested") && <p className="text-xs text-[var(--muted)]">{t("尚未实测")}</p>}
         </div>
       </div>
     </section>

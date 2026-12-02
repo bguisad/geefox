@@ -29,6 +29,7 @@ const bootStatusPath = path.join(app.getPath("userData"), `boot-stage-${process.
 const agentStatusPath = bootStatusPath + ".agent";
 const closeBehaviorPath = path.join(app.getPath("userData"), "window-close-behavior.txt");
 const themePreferencePath = path.join(app.getPath("userData"), "window-theme.txt");
+const languagePreferencePath = path.join(app.getPath("userData"), "window-language.txt");
 const gpuAccelerationPath = path.join(app.getPath("userData"), "gpu-acceleration.txt");
 const launchOnStartupPath = path.join(app.getPath("userData"), "launch-on-startup.txt");
 const launchedHidden = process.argv.includes("--autostart-hidden");
@@ -137,6 +138,159 @@ function readSavedThemePreference() {
   return "system";
 }
 
+function readSavedLanguagePreference() {
+  try {
+    const value = fs.readFileSync(languagePreferencePath, "utf8").trim();
+    if (value === "zh-CN" || value === "en-US" || value === "system") return value;
+  } catch {
+    /* Unset preference falls back to system. */
+  }
+  return "system";
+}
+
+function getSystemLanguageTag() {
+  try {
+    const preferred = app.getPreferredSystemLanguages?.();
+    if (Array.isArray(preferred) && preferred[0]) return String(preferred[0]).trim();
+  } catch {
+    /* Fallback to app.getLocale(). */
+  }
+  try {
+    return String(app.getLocale?.() || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+function resolveMainLocale(savedLang = readSavedLanguagePreference()) {
+  if (savedLang === "zh-CN" || savedLang === "en-US") return savedLang;
+  const tag = getSystemLanguageTag().toLowerCase();
+  if (!tag || tag.startsWith("zh")) return "zh-CN";
+  return "en-US";
+}
+
+const MAIN_I18N = {
+  "zh-CN": {
+    showMainWindow: "显示主界面",
+    quit: "退出",
+    dataDirUnavailable: "已配置的数据目录不可用。",
+    backendUnavailable: "桌面服务暂不可用，请稍后重试。",
+    otherDataDir: "运行中的桌面服务使用了其他数据目录。",
+    stopBackendFailed: "无法安全关闭当前桌面服务。",
+    stopAgentFailed: "无法安全关闭 GeeFox Agent。",
+    sidecarsTimeout: "后台服务未能及时关闭，数据目录保持原样。",
+    invalidInstallerPath: "无效的安装包路径。",
+    installerMustBeAbsolute: "安装包路径必须为绝对路径。",
+    installerOutsideUpdates: "仅允许启动更新缓存目录中的安装包。",
+    unsupportedInstallerFormat: "不支持的安装包文件格式。",
+    installerMissing: "安装包文件不存在或已被移除。",
+    preparingUpdate: "正在准备更新",
+    preparingExit: "正在准备退出",
+    updStopAgent: "正在准备更新 · 关闭 Agent 服务",
+    stopAgent: "正在关闭 Agent 服务",
+    updStopBackend: "正在准备更新 · 关闭桌面服务与浏览器进程",
+    stopBackend: "正在关闭桌面服务与浏览器进程",
+    updWaitBoth: "正在准备更新 · 等待桌面服务与 Agent 退出",
+    waitBoth: "正在等待桌面服务与 Agent 退出",
+    updWaitAgent: "正在准备更新 · 等待 Agent 服务退出",
+    waitAgent: "正在等待 Agent 服务退出",
+    updWaitChildren: "正在准备更新 · 等待子进程退出",
+    waitChildren: "正在等待子进程退出",
+    updCleanupChildren: "正在准备更新 · 清理后台子进程",
+    cleanupChildren: "正在清理后台子进程",
+    updLaunching: "正在准备更新 · 即将启动安装包",
+    cleanupDone: "正在完成退出清理",
+    exitingApp: "正在退出 GeeFox Desktop",
+    migratingWait: "正在迁移数据，请稍候。",
+    bootingWait: "GeeFox 后台服务正在启动中，请稍候重试。",
+    invalidStartupParam: "无效的开机自启动参数。",
+    startupUpdateFailed: "无法修改开机自启动设置。",
+    cannotPickBrowserExe: "当前无法选择浏览器可执行文件。",
+    pickBrowserExeTitle: "选择浏览器可执行文件",
+    exeFilterName: "可执行文件",
+    allFilesFilterName: "所有文件",
+    cannotPickBrowserDir: "当前无法选择浏览器数据目录。",
+    pickBrowserDirTitle: "选择浏览器数据目录",
+    cannotOpenExternal: "无权打开外部链接。",
+    invalidExternalUrl: "无效的下载链接。",
+    httpsOnlyUrl: "仅允许打开 HTTPS 官方链接。",
+    cannotPickDataDir: "当前无法选择数据目录。",
+    pickDataDirTitle: "选择新的数据目录",
+    reselectMigrationDir: "请重新选择迁移目录。",
+    migrationDirChanged: "迁移目录已变化，请重新选择。",
+    reconfirmMigrationDir: "请重新选择并确认迁移目录。",
+    cannotLaunchUpdater: "当前无法启动更新安装包。",
+    cannotRevealFile: "无权打开本地目录。",
+  },
+  "en-US": {
+    showMainWindow: "Show Main Window",
+    quit: "Quit",
+    dataDirUnavailable: "The configured data directory is unavailable.",
+    backendUnavailable: "Desktop service is temporarily unavailable. Please try again later.",
+    otherDataDir: "The running desktop service is using another data directory.",
+    stopBackendFailed: "Unable to safely stop the active desktop service.",
+    stopAgentFailed: "Unable to safely stop GeeFox Agent.",
+    sidecarsTimeout: "Background services did not stop in time; the data directory remains unchanged.",
+    invalidInstallerPath: "Invalid installer path.",
+    installerMustBeAbsolute: "Installer path must be absolute.",
+    installerOutsideUpdates: "Only installers inside the updates cache directory may be launched.",
+    unsupportedInstallerFormat: "Unsupported installer file format.",
+    installerMissing: "Installer file does not exist or has been removed.",
+    preparingUpdate: "Preparing update",
+    preparingExit: "Preparing to exit",
+    updStopAgent: "Preparing update · Stopping Agent service",
+    stopAgent: "Stopping Agent service",
+    updStopBackend: "Preparing update · Stopping desktop service and browser processes",
+    stopBackend: "Stopping desktop service and browser processes",
+    updWaitBoth: "Preparing update · Waiting for desktop service and Agent to exit",
+    waitBoth: "Waiting for desktop service and Agent to exit",
+    updWaitAgent: "Preparing update · Waiting for Agent service to exit",
+    waitAgent: "Waiting for Agent service to exit",
+    updWaitChildren: "Preparing update · Waiting for child processes to exit",
+    waitChildren: "Waiting for child processes to exit",
+    updCleanupChildren: "Preparing update · Cleaning up background workers",
+    cleanupChildren: "Cleaning up background workers",
+    updLaunching: "Preparing update · Launching installer",
+    cleanupDone: "Finalizing exit cleanup",
+    exitingApp: "Exiting GeeFox Desktop",
+    migratingWait: "Migrating data, please wait.",
+    bootingWait: "GeeFox backend service is starting up, please try again shortly.",
+    invalidStartupParam: "Invalid launch-on-startup parameter.",
+    startupUpdateFailed: "Unable to update launch-on-startup setting.",
+    cannotPickBrowserExe: "Cannot select a browser executable right now.",
+    pickBrowserExeTitle: "Select Browser Executable",
+    exeFilterName: "Executable Files",
+    allFilesFilterName: "All Files",
+    cannotPickBrowserDir: "Cannot select a browser profile directory right now.",
+    pickBrowserDirTitle: "Select Browser Profile Directory",
+    cannotOpenExternal: "Not permitted to open external links.",
+    invalidExternalUrl: "Invalid download URL.",
+    httpsOnlyUrl: "Only official HTTPS URLs are allowed.",
+    cannotPickDataDir: "Cannot select a data directory right now.",
+    pickDataDirTitle: "Select New Data Directory",
+    reselectMigrationDir: "Please select the migration directory again.",
+    migrationDirChanged: "Selected migration directory changed; please choose again.",
+    reconfirmMigrationDir: "Please select and confirm the migration directory again.",
+    cannotLaunchUpdater: "Cannot launch the update installer right now.",
+    cannotRevealFile: "Not permitted to open local directories.",
+  },
+};
+
+function mt(key) {
+  const loc = resolveMainLocale();
+  return MAIN_I18N[loc]?.[key] ?? MAIN_I18N["zh-CN"][key] ?? key;
+}
+
+let cachedTrayMenu = null;
+
+function rebuildSystemTrayMenu() {
+  if (!tray || tray.isDestroyed?.()) return;
+  cachedTrayMenu = Menu.buildFromTemplate([
+    { label: mt("showMainWindow"), click: showMainWindow },
+    { label: mt("quit"), click: () => void requestQuit() },
+  ]);
+}
+
 function resolveInitialDarkTheme(savedTheme = readSavedThemePreference()) {
   if (savedTheme === "dark") return true;
   if (savedTheme === "light") return false;
@@ -155,11 +309,11 @@ function setupSystemTray() {
   try {
     tray = new Tray(windowIconPath);
     tray.setToolTip("GeeFox Desktop");
-    const menu = Menu.buildFromTemplate([
-      { label: "显示主界面", click: showMainWindow },
-      { label: "退出", click: () => void requestQuit() },
-    ]);
+    rebuildSystemTrayMenu();
     tray.on("right-click", () => {
+      rebuildSystemTrayMenu();
+      const menu = cachedTrayMenu;
+      if (!menu) return;
       const cursor = screen.getCursorScreenPoint();
       const { workArea } = screen.getDisplayNearestPoint(cursor);
       // Leave room above the click for the two native menu rows.
@@ -307,7 +461,7 @@ function resolveDesktopDataDirectory() {
     return path.join(userData, "data");
   }
   if (!path.isAbsolute(location) || !fs.existsSync(path.join(location, "desktop.db"))) {
-    throw new Error("已配置的数据目录不可用。");
+    throw new Error(mt("dataDirUnavailable"));
   }
   return location;
 }
@@ -331,23 +485,23 @@ async function dataMigrationCommand(operation, target, source) {
 }
 
 async function stopSidecarsForDataMigration(expectedSource) {
-  if (!(await isDesktopBackendAlive())) throw new Error("桌面服务暂不可用，请稍后重试。");
+  if (!(await isDesktopBackendAlive())) throw new Error(mt("backendUnavailable"));
   const port = backendPort;
   const agentPort = readAgentPort();
   const bootstrap = await fetch(`${localOrigin(port)}/desktop/bootstrap`, { signal: AbortSignal.timeout(4000) });
-  if (!bootstrap.ok) throw new Error("桌面服务暂不可用，请稍后重试。");
+  if (!bootstrap.ok) throw new Error(mt("backendUnavailable"));
   const { dataDir } = await bootstrap.json();
   if (typeof dataDir !== "string" || fs.realpathSync(dataDir) !== fs.realpathSync(expectedSource)) {
-    throw new Error("运行中的桌面服务使用了其他数据目录。");
+    throw new Error(mt("otherDataDir"));
   }
   const backendPid = readBackendBootStage()?.pid;
   const response = await fetch(`${localOrigin(port)}/desktop/shutdown`, {
     method: "POST", headers: { "X-Geefox-Desktop-Shutdown": desktopShutdownToken }, signal: AbortSignal.timeout(3000),
   });
-  if (!response.ok) throw new Error("无法安全关闭当前桌面服务。");
+  if (!response.ok) throw new Error(mt("stopBackendFailed"));
 
   const agent = await shutdownOwnedAgent(800).catch(() => null);
-  if (agent && !agent.ok) throw new Error("无法安全关闭 GeeFox Agent。");
+  if (agent && !agent.ok) throw new Error(mt("stopAgentFailed"));
   // An Agent still starting has not exposed a shutdown route yet.
   if (!agent && agentProcess) agentProcess.kill();
   const deadline = Date.now() + 18000;
@@ -358,7 +512,7 @@ async function stopSidecarsForDataMigration(expectedSource) {
     }
     await new Promise((resolve) => setTimeout(resolve, 180));
   }
-  throw new Error("后台服务未能及时关闭，数据目录保持原样。");
+  throw new Error(mt("sidecarsTimeout"));
 }
 
 function isTcpPortOpen(port, host = "127.0.0.1", timeoutMs = 180) {
@@ -547,22 +701,22 @@ function getDesktopUpdateRuntime() {
 
 function validateUpdateInstallerPath(rawPath) {
   if (typeof rawPath !== "string" || !rawPath.trim()) {
-    throw new Error("无效的安装包路径。");
+    throw new Error(mt("invalidInstallerPath"));
   }
   const resolved = path.resolve(rawPath);
   if (!path.isAbsolute(resolved)) {
-    throw new Error("安装包路径必须为绝对路径。");
+    throw new Error(mt("installerMustBeAbsolute"));
   }
   const updatesDirName = path.basename(path.dirname(path.dirname(resolved))).toLowerCase();
   if (updatesDirName !== "updates") {
-    throw new Error("仅允许启动更新缓存目录中的安装包。");
+    throw new Error(mt("installerOutsideUpdates"));
   }
   const ext = path.extname(resolved).toLowerCase();
   if (![".exe", ".dmg", ".appimage", ".deb"].includes(ext)) {
-    throw new Error("不支持的安装包文件格式。");
+    throw new Error(mt("unsupportedInstallerFormat"));
   }
   if (!fs.statSync(resolved).isFile()) {
-    throw new Error("安装包文件不存在或已被移除。");
+    throw new Error(mt("installerMissing"));
   }
   return resolved;
 }
@@ -622,7 +776,7 @@ async function requestQuit(options = {}) {
     mainWindow?.hide();
   } else {
     const { visible, wasHidden } = revealWindowForShutdown();
-    emitShutdownProgress(16, isUpdateMode ? "正在准备更新" : "正在准备退出");
+    emitShutdownProgress(16, mt(isUpdateMode ? "preparingUpdate" : "preparingExit"));
     if (visible) {
       await waitForShutdownOverlayPainted(300);
       if (wasHidden) await sleep(100);
@@ -635,8 +789,8 @@ async function requestQuit(options = {}) {
 
   try {
     const hasAgent = Boolean((agentProcess && workerIsRunning(agentProcess)) || readAgentPort() > 0);
-    if (hasAgent) emitStage(28, isUpdateMode ? "正在准备更新 · 关闭 Agent 服务" : "正在关闭 Agent 服务");
-    emitStage(hasAgent ? 44 : 32, isUpdateMode ? "正在准备更新 · 关闭桌面服务与浏览器进程" : "正在关闭桌面服务与浏览器进程");
+    if (hasAgent) emitStage(28, mt(isUpdateMode ? "updStopAgent" : "stopAgent"));
+    emitStage(hasAgent ? 44 : 32, mt(isUpdateMode ? "updStopBackend" : "stopBackend"));
 
     await Promise.allSettled([
       isDesktopBackendAlive().then((alive) => alive
@@ -661,19 +815,19 @@ async function requestQuit(options = {}) {
             : "other";
       if (stage !== lastStage) {
         lastStage = stage;
-        if (stage === "both") emitStage(58, isUpdateMode ? "正在准备更新 · 等待桌面服务与 Agent 退出" : "正在等待桌面服务与 Agent 退出");
-        else if (stage === "backend") emitStage(65, isUpdateMode ? "正在准备更新 · 关闭桌面服务与浏览器进程" : "正在关闭桌面服务与浏览器进程");
-        else if (stage === "agent") emitStage(65, isUpdateMode ? "正在准备更新 · 等待 Agent 服务退出" : "正在等待 Agent 服务退出");
-        else emitStage(70, isUpdateMode ? "正在准备更新 · 等待子进程退出" : "正在等待子进程退出");
+        if (stage === "both") emitStage(58, mt(isUpdateMode ? "updWaitBoth" : "waitBoth"));
+        else if (stage === "backend") emitStage(65, mt(isUpdateMode ? "updStopBackend" : "stopBackend"));
+        else if (stage === "agent") emitStage(65, mt(isUpdateMode ? "updWaitAgent" : "waitAgent"));
+        else emitStage(70, mt(isUpdateMode ? "updWaitChildren" : "waitChildren"));
       }
       await sleep(120);
     }
     if (sidecars.length || lastPythonEnv) {
-      emitStage(82, isUpdateMode ? "正在准备更新 · 清理后台子进程" : "正在清理后台子进程");
+      emitStage(82, mt(isUpdateMode ? "updCleanupChildren" : "cleanupChildren"));
       await stopRemainingWorkers();
     }
   } finally {
-    emitStage(96, isUpdateMode ? "正在准备更新 · 即将启动安装包" : "正在完成退出清理");
+    emitStage(96, mt(isUpdateMode ? "updLaunching" : "cleanupDone"));
     tray?.destroy();
     tray = null;
     if (isUpdateMode && installerPath) {
@@ -683,7 +837,7 @@ async function requestQuit(options = {}) {
         console.error("[updater] Failed to launch installer:", err);
       }
     }
-    emitStage(100, isUpdateMode ? "正在准备更新" : "正在退出 GeeFox Desktop");
+    emitStage(100, mt(isUpdateMode ? "preparingUpdate" : "exitingApp"));
     if (showShutdownUi && mainWindow && !mainWindow.isDestroyed()) await sleep(90);
     flushShutdownPaintedWaiters();
     quitReady = true;
@@ -1007,6 +1161,18 @@ function registerGeefoxProtocol() {
       }
     }
 
+    if (reqPath === "/__win__/language" && request.method === "POST") {
+      const lang = u.searchParams.get("value");
+      if (lang !== "zh-CN" && lang !== "en-US" && lang !== "system") return new Response(null, { status: 400 });
+      try {
+        fs.writeFileSync(languagePreferencePath, lang, "utf8");
+        rebuildSystemTrayMenu();
+        return new Response(null, { status: 204 });
+      } catch {
+        return new Response(null, { status: 503 });
+      }
+    }
+
     if (reqPath === "/__boot__/start-backend") {
       void startBackendSidecars();
       return new Response(JSON.stringify({ ok: true }), {
@@ -1051,7 +1217,7 @@ function registerGeefoxProtocol() {
 
     if (reqPath.startsWith("/api/") || reqPath.startsWith("/desktop/") || reqPath.startsWith("/artifacts/")) {
       if (dataMigrationRunning) {
-        return Response.json({ detail: "正在迁移数据，请稍候。" }, { status: 503 });
+        return Response.json({ detail: mt("migratingWait") }, { status: 503 });
       }
       const isBootstrapGet = reqPath.endsWith("/desktop/bootstrap") && request.method === "GET";
       const isHealthGet = (reqPath === "/api/actuator/health" || reqPath === "/api/agent/health") && request.method === "GET";
@@ -1076,7 +1242,7 @@ function registerGeefoxProtocol() {
         // For interactive user actions, double-check once in case backend just finished starting
         const aliveNow = await isDesktopBackendAlive();
         if (!aliveNow) {
-          return new Response(JSON.stringify({ status: "booting", detail: "GeeFox 后台服务正在启动中，请稍候重试。" }), {
+          return new Response(JSON.stringify({ status: "booting", detail: mt("bootingWait") }), {
             status: 503,
             headers: { "Content-Type": "application/json; charset=utf-8" },
           });
@@ -1212,6 +1378,18 @@ function setupWindowIpc() {
   ipcMain.on("geefox:backend-port", (event) => {
     event.returnValue = isDesktopMainFrame(event) && backendReady ? backendPort : 0;
   });
+  ipcMain.on("geefox:system-locale", (event) => {
+    event.returnValue = isDesktopMainFrame(event) ? getSystemLanguageTag() : "";
+  });
+  ipcMain.on("geefox:language", (event, lang) => {
+    if (!isDesktopMainFrame(event) || (lang !== "zh-CN" && lang !== "en-US" && lang !== "system")) return;
+    try {
+      fs.writeFileSync(languagePreferencePath, lang, "utf8");
+    } catch (error) {
+      console.error("Could not persist the UI language:", error.message);
+    }
+    rebuildSystemTrayMenu();
+  });
   ipcMain.on("geefox:splash-painted", (event) => {
     if (!isDesktopMainFrame(event)) return;
     onSplashPainted();
@@ -1243,7 +1421,7 @@ function setupWindowIpc() {
   });
   ipcMain.handle("geefox:set-launch-on-startup", (event, enabled) => {
     if (!isDesktopMainFrame(event) || typeof enabled !== "boolean") {
-      return { error: "无效的开机自启动参数。" };
+      return { error: mt("invalidStartupParam") };
     }
     try {
       if (app.isPackaged) {
@@ -1257,7 +1435,7 @@ function setupWindowIpc() {
       fs.writeFileSync(launchOnStartupPath, enabled ? "true" : "false", "utf8");
       return { ok: true, enabled };
     } catch (error) {
-      return { error: error.message || "无法修改开机自启动设置。" };
+      return { error: error.message || mt("startupUpdateFailed") };
     }
   });
   const resolveExistingDialogPath = (rawPath) => {
@@ -1269,15 +1447,15 @@ function setupWindowIpc() {
   };
   ipcMain.handle("geefox:choose-browser-executable", async (event, defaultPath) => {
     if (!isDesktopMainFrame(event) || !mainWindow || mainWindow.isDestroyed()) {
-      return { error: "当前无法选择浏览器可执行文件。" };
+      return { error: mt("cannotPickBrowserExe") };
     }
     try {
       const choice = await dialog.showOpenDialog(mainWindow, {
-        title: "选择浏览器可执行文件",
+        title: mt("pickBrowserExeTitle"),
         defaultPath: resolveExistingDialogPath(defaultPath),
         properties: ["openFile"],
         filters: process.platform === "win32"
-          ? [{ name: "可执行文件", extensions: ["exe"] }, { name: "所有文件", extensions: ["*"] }]
+          ? [{ name: mt("exeFilterName"), extensions: ["exe"] }, { name: mt("allFilesFilterName"), extensions: ["*"] }]
           : undefined,
       });
       if (choice.canceled || !choice.filePaths[0]) return null;
@@ -1288,11 +1466,11 @@ function setupWindowIpc() {
   });
   ipcMain.handle("geefox:choose-browser-profile-dir", async (event, defaultPath) => {
     if (!isDesktopMainFrame(event) || !mainWindow || mainWindow.isDestroyed()) {
-      return { error: "当前无法选择浏览器数据目录。" };
+      return { error: mt("cannotPickBrowserDir") };
     }
     try {
       const choice = await dialog.showOpenDialog(mainWindow, {
-        title: "选择浏览器数据目录",
+        title: mt("pickBrowserDirTitle"),
         defaultPath: resolveExistingDialogPath(defaultPath),
         properties: ["openDirectory", "createDirectory"],
       });
@@ -1303,11 +1481,11 @@ function setupWindowIpc() {
     }
   });
   ipcMain.handle("geefox:open-external-url", async (event, rawUrl) => {
-    if (!isDesktopMainFrame(event)) return { error: "无权打开外部链接。" };
+    if (!isDesktopMainFrame(event)) return { error: mt("cannotOpenExternal") };
     try {
-      if (typeof rawUrl !== "string") throw new Error("无效的下载链接。");
+      if (typeof rawUrl !== "string") throw new Error(mt("invalidExternalUrl"));
       const url = new URL(rawUrl);
-      if (url.protocol !== "https:") throw new Error("仅允许打开 HTTPS 官方链接。");
+      if (url.protocol !== "https:") throw new Error(mt("httpsOnlyUrl"));
       await shell.openExternal(url.href);
       return { ok: true };
     } catch (error) {
@@ -1315,11 +1493,11 @@ function setupWindowIpc() {
     }
   });
   ipcMain.handle("geefox:choose-data-directory", async (event) => {
-    if (!isDesktopMainFrame(event) || dataMigrationRunning) return { error: "当前无法选择数据目录。" };
+    if (!isDesktopMainFrame(event) || dataMigrationRunning) return { error: mt("cannotPickDataDir") };
     selectedDataDirectory = null;
     try {
       const choice = await dialog.showOpenDialog(mainWindow, {
-        title: "选择新的数据目录", properties: ["openDirectory", "createDirectory"],
+        title: mt("pickDataDirTitle"), properties: ["openDirectory", "createDirectory"],
       });
       if (choice.canceled || !choice.filePaths[0]) return null;
       selectedDataDirectory = { target: choice.filePaths[0], id: randomUUID() };
@@ -1331,11 +1509,11 @@ function setupWindowIpc() {
   ipcMain.handle("geefox:check-data-directory", async (event, id) => {
     const selection = selectedDataDirectory;
     if (!isDesktopMainFrame(event) || dataMigrationRunning || !selection || selection.id !== id) {
-      return { error: "请重新选择迁移目录。" };
+      return { error: mt("reselectMigrationDir") };
     }
     try {
       const checked = await dataMigrationCommand("check", selection.target);
-      if (selection !== selectedDataDirectory) return { error: "迁移目录已变化，请重新选择。" };
+      if (selection !== selectedDataDirectory) return { error: mt("migrationDirChanged") };
       selectedDataDirectory = { id, ...checked };
       return selectedDataDirectory;
     } catch (error) {
@@ -1344,7 +1522,7 @@ function setupWindowIpc() {
   });
   ipcMain.handle("geefox:migrate-data-directory", async (event, id) => {
     if (!isDesktopMainFrame(event) || dataMigrationRunning || !selectedDataDirectory?.source || selectedDataDirectory.id !== id) {
-      return { error: "请重新选择并确认迁移目录。" };
+      return { error: mt("reconfirmMigrationDir") };
     }
     const selection = selectedDataDirectory;
     dataMigrationRunning = true;
@@ -1381,7 +1559,7 @@ function setupWindowIpc() {
   });
   ipcMain.handle("geefox:install-update", (event, payload) => {
     if (!isDesktopMainFrame(event) || dataMigrationRunning) {
-      return { error: "当前无法启动更新安装包。" };
+      return { error: mt("cannotLaunchUpdater") };
     }
     try {
       const validPath = validateUpdateInstallerPath(payload?.installerPath);
@@ -1399,7 +1577,7 @@ function setupWindowIpc() {
     }
   });
   ipcMain.handle("geefox:reveal-file", (event, filePath) => {
-    if (!isDesktopMainFrame(event)) return { error: "无权打开本地目录。" };
+    if (!isDesktopMainFrame(event)) return { error: mt("cannotRevealFile") };
     try {
       const validPath = validateUpdateInstallerPath(filePath);
       shell.showItemInFolder(validPath);
@@ -1564,6 +1742,10 @@ function createMainWindow() {
 
   const params = new URLSearchParams();
   if (savedTheme !== "system") params.set("theme", savedTheme);
+  const sysLocaleTag = getSystemLanguageTag();
+  if (sysLocaleTag) params.set("sysLocale", sysLocaleTag);
+  const savedLang = readSavedLanguagePreference();
+  if (savedLang !== "system") params.set("lang", savedLang);
   const query = params.size ? `?${params}` : "";
   const targetUrl = isDev ? `${UI_DEV_URL}${query}` : `geefox://app/index.html${query}`;
   void mainWindow.loadURL(targetUrl);

@@ -2,6 +2,8 @@
  * Drive the Electron startup splash screen with real backend stages and smooth fade-out.
  */
 
+import "./i18n/en-US";
+import { t } from "@/i18n";
 import type { DesktopRuntimeProfile, DesktopTaskStats, DesktopTaskSummary, PendingTaskCheckpoint } from "./DesktopViews";
 import type {
   DesktopScheduleRecord,
@@ -38,16 +40,21 @@ export interface InitialBootstrapPayload {
 
 const isDesktopProtocol = window.location.protocol === "geefox:";
 
-const BACKEND_STAGES: Readonly<Record<string, { pct: number; label: string }>> = {
-  waiting: { pct: 22, label: "正在连接桌面服务" },
-  starting: { pct: 28, label: "正在启动桌面服务" },
-  database: { pct: 40, label: "正在连接数据库" },
-  browsers: { pct: 50, label: "正在检查浏览器环境" },
-  actuator: { pct: 60, label: "正在初始化 Actuator" },
-  listening: { pct: 68, label: "正在等待 Actuator 就绪" },
-  ready: { pct: 74, label: "正在读取工作台数据" },
-  failed: { pct: 68, label: "桌面服务启动失败" },
+const BACKEND_STAGE_KEYS: Readonly<Record<string, { pct: number; key: string }>> = {
+  waiting: { pct: 22, key: "正在连接桌面服务" },
+  starting: { pct: 28, key: "正在启动桌面服务" },
+  database: { pct: 40, key: "正在连接数据库" },
+  browsers: { pct: 50, key: "正在检查浏览器环境" },
+  actuator: { pct: 60, key: "正在初始化 Actuator" },
+  listening: { pct: 68, key: "正在等待 Actuator 就绪" },
+  ready: { pct: 74, key: "正在读取工作台数据" },
+  failed: { pct: 68, key: "桌面服务启动失败" },
 };
+
+function getBackendStage(stage?: string): { pct: number; label: string } {
+  const entry = BACKEND_STAGE_KEYS[stage ?? "waiting"] ?? BACKEND_STAGE_KEYS.waiting;
+  return { pct: entry.pct, label: t(entry.key) };
+}
 
 let lastProgress = 14;
 let lastText = "";
@@ -101,7 +108,7 @@ function applyShutdownProgress(rawPct: number, label: string) {
     fill.style.width = `${progress}%`;
   }
   if (track) {
-    track.setAttribute("aria-label", "退出进度");
+    track.setAttribute("aria-label", t("退出进度"));
     track.setAttribute("aria-valuenow", String(progress));
   }
   if (statusText) statusText.textContent = label;
@@ -173,11 +180,12 @@ async function waitForLiveBootstrap(
         });
         if (response.ok) {
           const { stage } = (await response.json()) as { stage?: string };
-          const mapped = BACKEND_STAGES[stage ?? "waiting"] ?? BACKEND_STAGES.waiting;
+          const mapped = getBackendStage(stage);
           onBackendStage(mapped.pct, mapped.label);
         }
       } catch {
-        onBackendStage(BACKEND_STAGES.waiting.pct, BACKEND_STAGES.waiting.label);
+        const mapped = getBackendStage("waiting");
+        onBackendStage(mapped.pct, mapped.label);
       }
     }
     try {
@@ -219,14 +227,14 @@ async function waitForAgentReady(
         const { agentStage } = (await response.json()) as { agentStage?: string };
         if (agentStage === "failed") return false;
         if (agentStage === "listening") {
-          onStage(90, "正在等待 Agent 就绪");
+          onStage(90, t("正在等待 Agent 就绪"));
           if (await probeServiceHealth("agent", 2000)) return true;
         } else {
-          onStage(82, "正在启动 Agent 服务");
+          onStage(82, t("正在启动 Agent 服务"));
         }
       }
     } catch {
-      onStage(82, "正在启动 Agent 服务");
+      onStage(82, t("正在启动 Agent 服务"));
     }
     await sleep(150);
   }
@@ -254,7 +262,7 @@ async function runBootSequence() {
     }).catch(() => {});
     void fetch("/__boot__/start-backend", { method: "POST" }).catch(() => {});
   } else {
-    setBootProgress(28, BACKEND_STAGES.waiting.label);
+    setBootProgress(28, getBackendStage("waiting").label);
   }
 
   // Load the workbench bundle and wait for all desktop services concurrently.
@@ -274,7 +282,7 @@ async function runBootSequence() {
     await Promise.race([appModule.warmNodeCatalog(), sleep(1500)]);
   }
 
-  setBootProgress(95, "正在渲染工作台");
+  setBootProgress(95, t("正在渲染工作台"));
 
   const finalBootstrap: InitialBootstrapPayload | null = bootstrapResult.payload
     ? {
@@ -288,7 +296,7 @@ async function runBootSequence() {
   if (rootEl) appModule.mountDesktopApp(rootEl, finalBootstrap);
 
   await nextFrame();
-  setBootProgress(100, "加载完成 即将启动");
+  setBootProgress(100, t("加载完成 即将启动"));
 
   await sleep(160);
   if (shutdownActive) return;
@@ -307,5 +315,5 @@ async function runBootSequence() {
 
 void runBootSequence().catch((error: unknown) => {
   console.error("Workbench startup failed", error);
-  setBootProgress(100, "工作台加载失败");
+  setBootProgress(100, t("工作台加载失败"));
 });

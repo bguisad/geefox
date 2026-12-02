@@ -1,4 +1,6 @@
 import rawNodeSpecs from "@protocol/node-specs.json";
+import { getLocale } from "@/i18n";
+import { localizeNodeSpec, localizeScalarPresetLabel } from "@/i18n/nodeSpecsI18n";
 
 export type PrimitiveType = "string" | "number" | "boolean" | "object" | "array" | "url" | "any";
 
@@ -570,9 +572,52 @@ export function loadExtensionSpecs(catalog: NodeCatalog) {
 }
 
 export function nodeDisplayName(node: GFlowNode): string {
-  if (node.type !== "extract.scalar" || node.label !== NODE_SPEC_MAP[node.type]?.label) return node.label;
-  const target = node.config.target ?? "text";
-  return typeof target === "string" && Object.hasOwn(scalarLabels, target) ? scalarLabels[target] : node.label;
+  const locale = getLocale();
+  const rawSpec = NODE_SPEC_MAP[node.type];
+
+  if (node.type === "extract.scalar") {
+    const target = node.config?.target ?? "text";
+    const targetKey = typeof target === "string" && Object.hasOwn(scalarLabels, target) ? target : null;
+    if (locale === "zh-CN") {
+      if (node.label === rawSpec?.label) {
+        return targetKey ? scalarLabels[targetKey] : node.label;
+      }
+      if (targetKey && node.label === localizeScalarPresetLabel(targetKey, scalarLabels[targetKey], "en-US")) {
+        return scalarLabels[targetKey];
+      }
+      if (rawSpec && node.label === localizeNodeSpec(rawSpec, "en-US").label) {
+        return targetKey ? scalarLabels[targetKey] : rawSpec.label;
+      }
+      return node.label;
+    }
+
+    if (node.label === rawSpec?.label || (rawSpec && node.label === localizeNodeSpec(rawSpec, locale).label)) {
+      if (targetKey) {
+        return localizeScalarPresetLabel(targetKey, scalarLabels[targetKey], locale);
+      }
+      return rawSpec ? localizeNodeSpec(rawSpec, locale).label : node.label;
+    }
+    if (targetKey && node.label === scalarLabels[targetKey]) {
+      return localizeScalarPresetLabel(targetKey, scalarLabels[targetKey], locale);
+    }
+    const matchedScalar = Object.entries(scalarLabels).find(([, zh]) => zh === node.label);
+    if (matchedScalar) {
+      return localizeScalarPresetLabel(matchedScalar[0], matchedScalar[1], locale);
+    }
+    return node.label;
+  }
+
+  if (locale === "zh-CN") {
+    if (rawSpec && node.label === localizeNodeSpec(rawSpec, "en-US").label) {
+      return rawSpec.label;
+    }
+    return node.label;
+  }
+
+  if (rawSpec && node.label === rawSpec.label) {
+    return localizeNodeSpec(rawSpec, locale).label;
+  }
+  return node.label;
 }
 
 export interface StepTrace {

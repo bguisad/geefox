@@ -3,8 +3,9 @@ import { DatePicker, Input, InputNumber, Modal, Switch, TimePicker } from "@arco
 import { CalendarClock, Clock, Plus, Sparkles, Trash2 } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
+import { useI18n } from "@/i18n";
 import type { DesktopRuleRecord, DesktopRuntimeProfile } from "./DesktopViews";
-import type { DesktopProxyProfile, ProxyDispatchMode } from "./proxyTypes";
+import { PROXY_DISPATCH_MODE_OPTIONS, type DesktopProxyProfile, type ProxyDispatchMode } from "./proxyTypes";
 import type { FieldSchema } from "@/protocol/types";
 import {
   formatGraceMinutesLabel,
@@ -26,13 +27,13 @@ const MODE_TABS: ReadonlyArray<{ value: ScheduleMode; label: string; hint: strin
 ];
 
 const WEEKDAY_ITEMS: ReadonlyArray<{ value: number; short: string; label: string }> = [
-  { value: 1, short: "一", label: "周一" },
-  { value: 2, short: "二", label: "周二" },
-  { value: 3, short: "三", label: "周三" },
-  { value: 4, short: "四", label: "周四" },
-  { value: 5, short: "五", label: "周五" },
-  { value: 6, short: "六", label: "周六" },
-  { value: 7, short: "日", label: "周日" },
+  { value: 1, short: "周一", label: "星期一" },
+  { value: 2, short: "周二", label: "星期二" },
+  { value: 3, short: "周三", label: "星期三" },
+  { value: 4, short: "周四", label: "星期四" },
+  { value: 5, short: "周五", label: "星期五" },
+  { value: 6, short: "周六", label: "星期六" },
+  { value: 7, short: "周日", label: "星期日" },
 ];
 
 const CRON_PRESETS: ReadonlyArray<{ label: string; expression: string }> = [
@@ -73,12 +74,18 @@ function parseScheduleInputsFromRecord(fields: FieldSchema[], stored: Record<str
   return result;
 }
 
-function parseTaskInputsStrict(fields: FieldSchema[], values: Record<string, string>): Record<string, unknown> {
+function parseTaskInputsStrict(
+  fields: FieldSchema[],
+  values: Record<string, string>,
+  t: (key: string) => string,
+): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   for (const field of fields) {
     const raw = values[field.name] ?? "";
     if (!raw.trim()) {
-      if (field.required && field.default == null) throw new Error(`请填写流程输入「${field.name}」。`);
+      if (field.required && field.default == null) {
+        throw new Error(t("请填写流程输入「{name}」。").replace("{name}", () => field.name));
+      }
       continue;
     }
     switch (field.type) {
@@ -87,7 +94,9 @@ function parseTaskInputsStrict(fields: FieldSchema[], values: Record<string, str
         break;
       case "number": {
         const value = Number(raw);
-        if (!Number.isFinite(value)) throw new Error(`「${field.name}」需要有效的数值。`);
+        if (!Number.isFinite(value)) {
+          throw new Error(t("「{name}」需要有效的数值。").replace("{name}", () => field.name));
+        }
         result[field.name] = value;
         break;
       }
@@ -100,7 +109,7 @@ function parseTaskInputsStrict(fields: FieldSchema[], values: Record<string, str
           if (field.type === "object" && (!parsed || typeof parsed !== "object" || Array.isArray(parsed))) throw new Error();
           result[field.name] = parsed;
         } catch {
-          throw new Error(`「${field.name}」需要有效的 JSON 格式。`);
+          throw new Error(t("「{name}」需要有效的 JSON 格式。").replace("{name}", () => field.name));
         }
         break;
       }
@@ -136,6 +145,7 @@ export function ScheduleEditorModal({
   onCancel: () => void;
   onSaved: (record: DesktopScheduleRecord, created: boolean) => void;
 }) {
+  const { t, locale, translateRuntimeMessage } = useI18n();
   const isEditing = Boolean(editingSchedule);
   const [name, setName] = useState("");
   const [ruleId, setRuleId] = useState("");
@@ -178,6 +188,8 @@ export function ScheduleEditorModal({
 
   const rulesRef = useRef(rules);
   rulesRef.current = rules;
+  const i18nRef = useRef({ t, translateRuntimeMessage });
+  i18nRef.current = { t, translateRuntimeMessage };
 
   const selectedRule = useMemo(
     () => rules.find((r) => r.id === ruleId) ?? null,
@@ -328,7 +340,11 @@ export function ScheduleEditorModal({
         if (!controller.signal.aborted) {
           if (!resp.ok) {
             setPreview(null);
-            setPreviewError(typeof data?.detail === "string" ? data.detail : "定时规则格式有误");
+            setPreviewError(
+              typeof data?.detail === "string" && data.detail
+                ? i18nRef.current.translateRuntimeMessage(data.detail)
+                : i18nRef.current.t("定时规则格式有误"),
+            );
           } else {
             setPreview(data);
             setPreviewError("");
@@ -337,7 +353,7 @@ export function ScheduleEditorModal({
       } catch (err) {
         if (!controller.signal.aborted && !(err instanceof DOMException && err.name === "AbortError")) {
           setPreview(null);
-          setPreviewError("暂无法校验触发时间，请检查服务连接。");
+          setPreviewError(i18nRef.current.t("暂无法校验触发时间，请检查服务连接。"));
         }
       } finally {
         if (!controller.signal.aborted) setPreviewLoading(false);
@@ -347,7 +363,7 @@ export function ScheduleEditorModal({
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [visible, mode, currentConfig]);
+  }, [visible, mode, currentConfig, locale]);
 
   const handleRuleChange = (nextRuleId: string) => {
     setRuleId(nextRuleId);
@@ -394,14 +410,14 @@ export function ScheduleEditorModal({
     setSubmitError("");
     let parsedInputs: Record<string, unknown> = {};
     try {
-      parsedInputs = parseTaskInputsStrict(selectedRule.workflow.inputs ?? [], taskInputs);
+      parsedInputs = parseTaskInputsStrict(selectedRule.workflow.inputs ?? [], taskInputs, t);
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : "请检查流程输入参数。");
+      setSubmitError(err instanceof Error ? translateRuntimeMessage(err.message) : t("请检查流程输入参数。"));
       return;
     }
 
     if (proxyMode === "profile" && !proxyId) {
-      setSubmitError("请选择要使用的代理网络配置。");
+      setSubmitError(t("请选择要使用的代理网络配置。"));
       return;
     }
     setSaving(true);
@@ -432,11 +448,15 @@ export function ScheduleEditorModal({
       });
       const data = await resp.json();
       if (!resp.ok) {
-        throw new Error(typeof data?.detail === "string" ? data.detail : "保存计划任务失败");
+        throw new Error(
+          typeof data?.detail === "string" && data.detail
+            ? translateRuntimeMessage(data.detail)
+            : t("保存计划任务失败"),
+        );
       }
       onSaved(data as DesktopScheduleRecord, !editingSchedule);
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : "保存计划任务失败，请重试。");
+      setSubmitError(err instanceof Error ? translateRuntimeMessage(err.message) : t("保存计划任务失败，请重试。"));
     } finally {
       setSaving(false);
     }
@@ -450,7 +470,7 @@ export function ScheduleEditorModal({
       title={(
         <span className="inline-flex items-center gap-2">
           <CalendarClock size={16} className="text-[var(--accent)]" />
-          <span>{isEditing ? "编辑计划任务" : "新建计划任务"}</span>
+          <span>{isEditing ? t("编辑计划任务") : t("新建计划任务")}</span>
         </span>
       )}
       getChildrenPopupContainer={() => document.body}
@@ -459,13 +479,13 @@ export function ScheduleEditorModal({
       autoFocus
       footer={(
         <div className="workflow-delete-actions">
-          <StudioButton className="studio-button" disabled={saving} onClick={onCancel}>取消</StudioButton>
+          <StudioButton className="studio-button" disabled={saving} onClick={onCancel}>{t("取消")}</StudioButton>
           <StudioButton
             className="studio-button primary-button"
             disabled={saving || !selectedRule || Boolean(previewError) || previewLoading}
             onClick={() => void handleSubmit()}
           >
-            {saving ? "保存中…" : isEditing ? "保存修改" : "保存并启用"}
+            {saving ? t("保存中…") : isEditing ? t("保存修改") : t("保存并启用")}
           </StudioButton>
         </div>
       )}
@@ -473,10 +493,10 @@ export function ScheduleEditorModal({
       <div className="desktop-schedule-form">
         <div className="desktop-schedule-top-grid">
           <div className="desktop-schedule-field">
-            <label htmlFor="schedule-rule-select">目标流程 *</label>
+            <label htmlFor="schedule-rule-select">{t("目标流程 *")}</label>
             <StudioSelect
               id="schedule-rule-select"
-              aria-label="目标流程"
+              aria-label={t("目标流程")}
               value={ruleId}
               disabled={saving || (isEditing && rules.length > 0)}
               style={{ width: "100%" }}
@@ -488,19 +508,19 @@ export function ScheduleEditorModal({
             </StudioSelect>
           </div>
           <div className="desktop-schedule-field">
-            <label htmlFor="schedule-name-input">计划名称（可选）</label>
+            <label htmlFor="schedule-name-input">{t("计划名称（可选）")}</label>
             <Input
               id="schedule-name-input"
               value={name}
               disabled={saving}
               maxLength={120}
-              placeholder={selectedRule && preview?.summary ? `${selectedRule.name} · ${preview.summary}` : "留空则按触发规则自动生成"}
+              placeholder={selectedRule && preview?.summary ? `${selectedRule.name} · ${translateRuntimeMessage(preview.summary)}` : t("留空则按触发规则自动生成")}
               onChange={setName}
             />
           </div>
         </div>
 
-        <div className="desktop-schedule-mode-tabs" role="tablist" aria-label="定时触发方式">
+        <div className="desktop-schedule-mode-tabs" role="tablist" aria-label={t("定时触发方式")}>
           {MODE_TABS.map((item) => (
             <button
               key={item.value}
@@ -512,8 +532,8 @@ export function ScheduleEditorModal({
               className="desktop-schedule-mode-tab"
               onClick={() => setMode(item.value)}
             >
-              <strong>{item.label}</strong>
-              <span>{item.hint}</span>
+              <strong>{t(item.label)}</strong>
+              <span>{t(item.hint)}</span>
             </button>
           ))}
         </div>
@@ -522,7 +542,7 @@ export function ScheduleEditorModal({
           {mode === "once" && (
             <div className="desktop-schedule-section">
               <div className="desktop-schedule-field">
-                <label>执行日期与时间 *</label>
+                <label>{t("执行日期与时间 *")}</label>
                 <DatePicker
                   style={{ width: "100%" }}
                   format="YYYY-MM-DD HH:mm"
@@ -531,14 +551,14 @@ export function ScheduleEditorModal({
                   disabled={saving}
                   allowClear={false}
                   getPopupContainer={() => document.body}
-                  placeholder="选择单次执行的日期与时间"
+                  placeholder={t("选择单次执行的日期与时间")}
                   onChange={(val) => setOnceRunAt(val || "")}
                 />
               </div>
               <div className="desktop-schedule-chips">
-                <StudioButton type="button" className="studio-button" onClick={() => applyQuickOnce(10)}>10 分钟后</StudioButton>
-                <StudioButton type="button" className="studio-button" onClick={() => applyQuickOnce(60)}>1 小时后</StudioButton>
-                <StudioButton type="button" className="studio-button" onClick={() => applyQuickOnce("tomorrow9")}>明天 09:00</StudioButton>
+                <StudioButton type="button" className="studio-button" onClick={() => applyQuickOnce(10)}>{t("10 分钟后")}</StudioButton>
+                <StudioButton type="button" className="studio-button" onClick={() => applyQuickOnce(60)}>{t("1 小时后")}</StudioButton>
+                <StudioButton type="button" className="studio-button" onClick={() => applyQuickOnce("tomorrow9")}>{t("明天 09:00")}</StudioButton>
               </div>
             </div>
           )}
@@ -546,7 +566,7 @@ export function ScheduleEditorModal({
           {mode === "interval" && (
             <div className="desktop-schedule-section">
               <div className="desktop-schedule-inline-row">
-                <span>每隔</span>
+                <span>{t("每隔")}</span>
                 <InputNumber
                   style={{ width: 110 }}
                   min={1}
@@ -555,25 +575,25 @@ export function ScheduleEditorModal({
                   step={1}
                   disabled={saving}
                   value={intervalEvery}
-                  aria-label="间隔数值"
+                  aria-label={t("间隔数值")}
                   onChange={(val) => setIntervalEvery(typeof val === "number" ? val : 1)}
                 />
                 <StudioSelect
                   style={{ width: 110 }}
-                  aria-label="间隔单位"
+                  aria-label={t("间隔单位")}
                   disabled={saving}
                   value={intervalUnit}
                   onChange={(u: "minutes" | "hours" | "days") => setIntervalUnit(u)}
                 >
-                  <StudioSelect.Option value="minutes">分钟</StudioSelect.Option>
-                  <StudioSelect.Option value="hours">小时</StudioSelect.Option>
-                  <StudioSelect.Option value="days">天</StudioSelect.Option>
+                  <StudioSelect.Option value="minutes">{t("分钟")}</StudioSelect.Option>
+                  <StudioSelect.Option value="hours">{t("小时")}</StudioSelect.Option>
+                  <StudioSelect.Option value="days">{t("天")}</StudioSelect.Option>
                 </StudioSelect>
-                <span>下发运行一次</span>
+                <span>{t("下发运行一次")}</span>
               </div>
               <div className="desktop-schedule-top-grid">
                 <div className="desktop-schedule-field">
-                  <label>开始时间（可选）</label>
+                  <label>{t("开始时间（可选）")}</label>
                   <DatePicker
                     style={{ width: "100%" }}
                     format="YYYY-MM-DD HH:mm"
@@ -582,12 +602,12 @@ export function ScheduleEditorModal({
                     disabled={saving}
                     allowClear
                     getPopupContainer={() => document.body}
-                    placeholder="不限（保存后立即计时）"
+                    placeholder={t("不限（保存后立即计时）")}
                     onChange={(val) => setIntervalStartAt(val || "")}
                   />
                 </div>
                 <div className="desktop-schedule-field">
-                  <label>结束时间（可选）</label>
+                  <label>{t("结束时间（可选）")}</label>
                   <DatePicker
                     style={{ width: "100%" }}
                     format="YYYY-MM-DD HH:mm"
@@ -596,7 +616,7 @@ export function ScheduleEditorModal({
                     disabled={saving}
                     allowClear
                     getPopupContainer={() => document.body}
-                    placeholder="长期有效"
+                    placeholder={t("长期有效")}
                     onChange={(val) => setIntervalEndAt(val || "")}
                   />
                 </div>
@@ -608,7 +628,7 @@ export function ScheduleEditorModal({
             <div className="desktop-schedule-section">
               <div className="desktop-schedule-top-grid">
                 <div className="desktop-schedule-field">
-                  <label>生效开始日期（可选）</label>
+                  <label>{t("生效开始日期（可选）")}</label>
                   <DatePicker
                     style={{ width: "100%" }}
                     format="YYYY-MM-DD"
@@ -616,12 +636,12 @@ export function ScheduleEditorModal({
                     disabled={saving}
                     allowClear
                     getPopupContainer={() => document.body}
-                    placeholder="即日起"
+                    placeholder={t("即日起")}
                     onChange={(val) => setWinStartDate(val || "")}
                   />
                 </div>
                 <div className="desktop-schedule-field">
-                  <label>生效结束日期（可选）</label>
+                  <label>{t("生效结束日期（可选）")}</label>
                   <DatePicker
                     style={{ width: "100%" }}
                     format="YYYY-MM-DD"
@@ -629,7 +649,7 @@ export function ScheduleEditorModal({
                     disabled={saving}
                     allowClear
                     getPopupContainer={() => document.body}
-                    placeholder="长期有效"
+                    placeholder={t("长期有效")}
                     onChange={(val) => setWinEndDate(val || "")}
                   />
                 </div>
@@ -637,11 +657,11 @@ export function ScheduleEditorModal({
 
               <div className="desktop-schedule-field">
                 <div className="flex items-center justify-between gap-2">
-                  <label>执行星期</label>
+                  <label>{t("执行星期")}</label>
                   <div className="desktop-schedule-chips">
-                    <button type="button" className="desktop-schedule-mini-btn" onClick={() => setWinWeekdays([1, 2, 3, 4, 5, 6, 7])}>每天</button>
-                    <button type="button" className="desktop-schedule-mini-btn" onClick={() => setWinWeekdays([1, 2, 3, 4, 5])}>工作日</button>
-                    <button type="button" className="desktop-schedule-mini-btn" onClick={() => setWinWeekdays([6, 7])}>周末</button>
+                    <button type="button" className="desktop-schedule-mini-btn" onClick={() => setWinWeekdays([1, 2, 3, 4, 5, 6, 7])}>{t("每天")}</button>
+                    <button type="button" className="desktop-schedule-mini-btn" onClick={() => setWinWeekdays([1, 2, 3, 4, 5])}>{t("工作日")}</button>
+                    <button type="button" className="desktop-schedule-mini-btn" onClick={() => setWinWeekdays([6, 7])}>{t("周末")}</button>
                   </div>
                 </div>
                 <div className="desktop-schedule-weekdays">
@@ -655,10 +675,10 @@ export function ScheduleEditorModal({
                         aria-pressed={active}
                         data-active={active ? "true" : undefined}
                         className="desktop-schedule-weekday"
-                        title={item.label}
+                        title={t(item.label)}
                         onClick={() => toggleWeekday(item.value)}
                       >
-                        周{item.short}
+                        {t(item.short)}
                       </button>
                     );
                   })}
@@ -667,9 +687,9 @@ export function ScheduleEditorModal({
 
               <div className="desktop-schedule-field">
                 <div className="flex items-center justify-between gap-2">
-                  <label>每日运行时间窗 *</label>
+                  <label>{t("每日运行时间窗 *")}</label>
                   <StudioButton type="button" className="studio-button" disabled={saving || winWindows.length >= 6} onClick={addWindowRow}>
-                    <Plus size={12} /><span>添加时段</span>
+                    <Plus size={12} /><span>{t("添加时段")}</span>
                   </StudioButton>
                 </div>
                 <div className="desktop-schedule-windows">
@@ -682,10 +702,10 @@ export function ScheduleEditorModal({
                         disabled={saving}
                         value={win.start}
                         getPopupContainer={() => document.body}
-                        placeholder="开始 HH:mm"
+                        placeholder={t("开始 HH:mm")}
                         onChange={(val) => updateWindowRow(idx, { start: val || "09:00" })}
                       />
-                      <span className="text-xs text-[var(--muted)]">至</span>
+                      <span className="text-xs text-[var(--muted)]">{t("至")}</span>
                       <TimePicker
                         style={{ flex: 1 }}
                         format="HH:mm"
@@ -693,14 +713,14 @@ export function ScheduleEditorModal({
                         disabled={saving}
                         value={win.end}
                         getPopupContainer={() => document.body}
-                        placeholder="结束 HH:mm"
+                        placeholder={t("结束 HH:mm")}
                         onChange={(val) => updateWindowRow(idx, { end: val || "18:00" })}
                       />
                       {winWindows.length > 1 && (
                         <StudioButton
                           type="button"
                           className="studio-icon-button"
-                          aria-label={`删除第 ${idx + 1} 个时间段`}
+                          aria-label={t("删除第 {index} 个时间段").replace("{index}", () => String(idx + 1))}
                           onClick={() => setWinWindows((prev) => prev.filter((_, i) => i !== idx))}
                         >
                           <Trash2 size={13} />
@@ -712,7 +732,7 @@ export function ScheduleEditorModal({
               </div>
 
               <div className="desktop-schedule-inline-row">
-                <span>在以上时间窗内，每</span>
+                <span>{t("在以上时间窗内，每")}</span>
                 <InputNumber
                   style={{ width: 100 }}
                   min={1}
@@ -721,20 +741,20 @@ export function ScheduleEditorModal({
                   step={5}
                   disabled={saving}
                   value={winEvery}
-                  aria-label="窗口内间隔数值"
+                  aria-label={t("窗口内间隔数值")}
                   onChange={(val) => setWinEvery(typeof val === "number" ? val : 15)}
                 />
                 <StudioSelect
                   style={{ width: 100 }}
-                  aria-label="窗口内间隔单位"
+                  aria-label={t("窗口内间隔单位")}
                   disabled={saving}
                   value={winUnit}
                   onChange={(u: "minutes" | "hours") => setWinUnit(u)}
                 >
-                  <StudioSelect.Option value="minutes">分钟</StudioSelect.Option>
-                  <StudioSelect.Option value="hours">小时</StudioSelect.Option>
+                  <StudioSelect.Option value="minutes">{t("分钟")}</StudioSelect.Option>
+                  <StudioSelect.Option value="hours">{t("小时")}</StudioSelect.Option>
                 </StudioSelect>
-                <span>运行一次</span>
+                <span>{t("运行一次")}</span>
               </div>
             </div>
           )}
@@ -742,7 +762,7 @@ export function ScheduleEditorModal({
           {mode === "cron" && (
             <div className="desktop-schedule-section">
               <div className="desktop-schedule-field">
-                <label htmlFor="schedule-cron-input">Cron 表达式（5 段：分 时 日 月 周）*</label>
+                <label htmlFor="schedule-cron-input">{t("Cron 表达式（5 段：分 时 日 月 周）*")}</label>
                 <Input
                   id="schedule-cron-input"
                   className="tabular-nums"
@@ -760,14 +780,14 @@ export function ScheduleEditorModal({
                       data-active={cronExpression.trim() === preset.expression ? "true" : undefined}
                       onClick={() => setCronExpression(preset.expression)}
                     >
-                      {preset.label}
+                      {t(preset.label)}
                     </button>
                   ))}
                 </div>
               </div>
               <div className="desktop-schedule-top-grid">
                 <div className="desktop-schedule-field">
-                  <label>生效开始日期（可选）</label>
+                  <label>{t("生效开始日期（可选）")}</label>
                   <DatePicker
                     style={{ width: "100%" }}
                     format="YYYY-MM-DD"
@@ -775,12 +795,12 @@ export function ScheduleEditorModal({
                     disabled={saving}
                     allowClear
                     getPopupContainer={() => document.body}
-                    placeholder="即日起"
+                    placeholder={t("即日起")}
                     onChange={(val) => setCronStartDate(val || "")}
                   />
                 </div>
                 <div className="desktop-schedule-field">
-                  <label>生效结束日期（可选）</label>
+                  <label>{t("生效结束日期（可选）")}</label>
                   <DatePicker
                     style={{ width: "100%" }}
                     format="YYYY-MM-DD"
@@ -788,7 +808,7 @@ export function ScheduleEditorModal({
                     disabled={saving}
                     allowClear
                     getPopupContainer={() => document.body}
-                    placeholder="长期有效"
+                    placeholder={t("长期有效")}
                     onChange={(val) => setCronEndDate(val || "")}
                   />
                 </div>
@@ -802,10 +822,10 @@ export function ScheduleEditorModal({
           <div className="desktop-schedule-preview-head">
             <span className="inline-flex items-center gap-1.5 font-semibold">
               <Sparkles size={13} className="text-[var(--accent)]" />
-              <span>规则解析与触发预览</span>
+              <span>{t("规则解析与触发预览")}</span>
             </span>
             {preview?.summary && !previewError && (
-              <span className="desktop-badge desktop-badge-accent">{preview.summary}</span>
+              <span className="desktop-badge desktop-badge-accent">{translateRuntimeMessage(preview.summary)}</span>
             )}
           </div>
           {previewError ? (
@@ -814,14 +834,14 @@ export function ScheduleEditorModal({
             <ol className="desktop-schedule-preview-list">
               {preview.nextRuns.map((iso, idx) => (
                 <li key={`${iso}-${idx}`}>
-                  <span>第 {idx + 1} 次</span>
+                  <span>{t("第 {index} 次").replace("{index}", () => String(idx + 1))}</span>
                   <time className="desktop-schedule-preview-time" dateTime={iso}>{formatScheduleDateTime(iso, true)}</time>
                 </li>
               ))}
             </ol>
           ) : (
             <p className="text-xs text-[var(--muted)] m-0">
-              {previewLoading ? "正在计算未来触发时间…" : "当前时间范围内无未来触发时间，请调整时间范围。"}
+              {previewLoading ? t("正在计算未来触发时间…") : t("当前时间范围内无未来触发时间，请调整时间范围。")}
             </p>
           )}
         </div>
@@ -829,17 +849,17 @@ export function ScheduleEditorModal({
         {/* Execution & boundary policy settings */}
         <div className="desktop-schedule-top-grid">
           <div className="desktop-schedule-field">
-            <label htmlFor="schedule-runtime-select">执行浏览器环境</label>
+            <label htmlFor="schedule-runtime-select">{t("执行浏览器环境")}</label>
             <StudioSelect
               id="schedule-runtime-select"
-              aria-label="执行浏览器环境"
+              aria-label={t("执行浏览器环境")}
               value={runtimeId}
               disabled={saving}
               style={{ width: "100%" }}
               onChange={setRuntimeId}
             >
               <StudioSelect.Option value="">
-                跟随默认{activeRuntime ? ` · ${activeRuntime.name}` : ""}
+                {t("跟随默认")}{activeRuntime ? ` · ${activeRuntime.name}` : ""}
               </StudioSelect.Option>
               {runtimes.map((rt) => (
                 <StudioSelect.Option key={rt.id} value={rt.id}>{rt.name}</StudioSelect.Option>
@@ -847,28 +867,28 @@ export function ScheduleEditorModal({
             </StudioSelect>
           </div>
           <div className="desktop-schedule-field">
-            <label htmlFor="schedule-headless-select">无头模式覆盖</label>
+            <label htmlFor="schedule-headless-select">{t("无头模式覆盖")}</label>
             <StudioSelect
               id="schedule-headless-select"
-              aria-label="无头模式覆盖"
+              aria-label={t("无头模式覆盖")}
               value={headlessMode}
               disabled={saving}
               style={{ width: "100%" }}
               onChange={(v: "default" | "true" | "false") => setHeadlessMode(v)}
             >
-              <StudioSelect.Option value="default">跟随运行环境设置</StudioSelect.Option>
-              <StudioSelect.Option value="true">静默后台无头运行</StudioSelect.Option>
-              <StudioSelect.Option value="false">显示实时浏览器窗口</StudioSelect.Option>
+              <StudioSelect.Option value="default">{t("跟随运行环境设置")}</StudioSelect.Option>
+              <StudioSelect.Option value="true">{t("静默后台无头运行")}</StudioSelect.Option>
+              <StudioSelect.Option value="false">{t("显示实时浏览器窗口")}</StudioSelect.Option>
             </StudioSelect>
           </div>
         </div>
 
         <div className="desktop-schedule-top-grid">
           <div className="desktop-schedule-field">
-            <label htmlFor="schedule-proxy-mode">代理网络策略</label>
+            <label htmlFor="schedule-proxy-mode">{t("代理网络策略")}</label>
             <StudioSelect
               id="schedule-proxy-mode"
-              aria-label="代理网络策略"
+              aria-label={t("代理网络策略")}
               value={proxyMode}
               disabled={saving}
               style={{ width: "100%" }}
@@ -877,20 +897,19 @@ export function ScheduleEditorModal({
                 if (v !== "profile") setProxyId("");
               }}
             >
-              <StudioSelect.Option value="inherit">跟随流程配置</StudioSelect.Option>
-              <StudioSelect.Option value="default">使用默认代理</StudioSelect.Option>
-              <StudioSelect.Option value="profile">指定代理网络</StudioSelect.Option>
-              <StudioSelect.Option value="direct">强制直连（跳过代理）</StudioSelect.Option>
+              {PROXY_DISPATCH_MODE_OPTIONS.map((opt) => (
+                <StudioSelect.Option key={opt.value} value={opt.value}>{t(opt.label)}</StudioSelect.Option>
+              ))}
             </StudioSelect>
           </div>
           {proxyMode === "profile" && (
             <div className="desktop-schedule-field">
-              <label htmlFor="schedule-proxy-profile">选择代理配置 *</label>
+              <label htmlFor="schedule-proxy-profile">{t("选择代理配置 *")}</label>
               <StudioSelect
                 id="schedule-proxy-profile"
-                aria-label="选择代理配置"
+                aria-label={t("选择代理配置")}
                 value={proxyId || undefined}
-                placeholder="请选择已启用的代理网络"
+                placeholder={t("请选择已启用的代理网络")}
                 disabled={saving}
                 style={{ width: "100%" }}
                 showSearch
@@ -898,7 +917,7 @@ export function ScheduleEditorModal({
               >
                 {proxies.filter((p) => p.enabled).map((p) => (
                   <StudioSelect.Option key={p.id} value={p.id}>
-                    {p.name} ({p.protocol.toUpperCase()} {p.host}:{p.port}){p.isDefault ? " · 默认" : ""}
+                    {p.name} ({p.protocol.toUpperCase()} {p.host}:{p.port}){p.isDefault ? ` · ${t("默认")}` : ""}
                   </StudioSelect.Option>
                 ))}
               </StudioSelect>
@@ -908,48 +927,48 @@ export function ScheduleEditorModal({
 
         <div className="desktop-schedule-top-grid">
           <div className="desktop-schedule-field">
-            <label htmlFor="schedule-overlap-select">上一次任务未结束时</label>
+            <label htmlFor="schedule-overlap-select">{t("上一次任务未结束时")}</label>
             <StudioSelect
               id="schedule-overlap-select"
-              aria-label="上一次任务未结束时"
+              aria-label={t("上一次任务未结束时")}
               value={overlapPolicy}
               disabled={saving}
               style={{ width: "100%" }}
               onChange={(v: ScheduleOverlapPolicy) => setOverlapPolicy(v)}
             >
-              <StudioSelect.Option value="skip">跳过本次，等待下次（推荐）</StudioSelect.Option>
-              <StudioSelect.Option value="queue">进入队列排队执行</StudioSelect.Option>
+              <StudioSelect.Option value="skip">{t("跳过本次，等待下次（推荐）")}</StudioSelect.Option>
+              <StudioSelect.Option value="queue">{t("进入队列排队执行")}</StudioSelect.Option>
             </StudioSelect>
           </div>
           {mode === "once" ? (
             <div className="desktop-schedule-field">
-              <label htmlFor="schedule-misfire-select">错过触发时间（离线期间）</label>
+              <label htmlFor="schedule-misfire-select">{t("错过触发时间（离线期间）")}</label>
               <StudioSelect
                 id="schedule-misfire-select"
-                aria-label="错过触发时间"
+                aria-label={t("错过触发时间")}
                 value={misfirePolicy}
                 disabled={saving}
                 style={{ width: "100%" }}
                 onChange={(v: ScheduleMisfirePolicy) => setMisfirePolicy(v)}
               >
-                <StudioSelect.Option value="skip">跳过并标记已错过</StudioSelect.Option>
+                <StudioSelect.Option value="skip">{t("跳过并标记已错过")}</StudioSelect.Option>
                 <StudioSelect.Option value="run_once_if_within">
                   {misfireGraceMinutes <= 0
-                    ? "启动时自动补跑 1 次（不限时长）"
-                    : `${formatGraceMinutesLabel(misfireGraceMinutes)}内启动自动补跑 1 次`}
+                    ? t("启动时自动补跑 1 次（不限时长）")
+                    : t("{grace}内启动自动补跑 1 次").replace("{grace}", () => formatGraceMinutesLabel(misfireGraceMinutes))}
                 </StudioSelect.Option>
-                <StudioSelect.Option value="ask">启动后提醒，由我确认是否补跑</StudioSelect.Option>
+                <StudioSelect.Option value="ask">{t("启动后提醒，由我确认是否补跑")}</StudioSelect.Option>
               </StudioSelect>
             </div>
           ) : (
             <div className="desktop-schedule-field">
               <label htmlFor="schedule-jitter-input" className="inline-flex items-center gap-1">
                 <Clock size={12} />
-                <span>防风控随机延迟（秒）</span>
+                <span>{t("防风控随机延迟（秒）")}</span>
               </label>
               <InputNumber
                 id="schedule-jitter-input"
-                aria-label="防风控随机延迟（秒）"
+                aria-label={t("防风控随机延迟（秒）")}
                 min={0}
                 max={3600}
                 precision={0}
@@ -965,14 +984,14 @@ export function ScheduleEditorModal({
 
         {isEditing && (
           <div className="desktop-schedule-toggle-row">
-            <span>保存后保持启用状态</span>
+            <span>{t("保存后保持启用状态")}</span>
             <Switch checked={enabled} disabled={saving} onChange={setEnabled} />
           </div>
         )}
 
         {selectedRule && (selectedRule.workflow.inputs?.length ?? 0) > 0 && (
           <div className="desktop-task-inputs">
-            <h3>流程输入参数</h3>
+            <h3>{t("流程输入参数")}</h3>
             {selectedRule.workflow.inputs.map((field, index) => {
               const id = `desktop-schedule-input-${index}`;
               const value = taskInputs[field.name] ?? "";
@@ -983,9 +1002,9 @@ export function ScheduleEditorModal({
                   {field.description && <p>{field.description}</p>}
                   {field.type === "boolean" ? (
                     <StudioSelect id={id} value={value} onChange={update} disabled={saving} style={{ width: "100%" }}>
-                      <StudioSelect.Option value="">{field.required ? "请选择" : "使用流程默认值"}</StudioSelect.Option>
-                      <StudioSelect.Option value="true">是</StudioSelect.Option>
-                      <StudioSelect.Option value="false">否</StudioSelect.Option>
+                      <StudioSelect.Option value="">{field.required ? t("请选择") : t("使用流程默认值")}</StudioSelect.Option>
+                      <StudioSelect.Option value="true">{t("是")}</StudioSelect.Option>
+                      <StudioSelect.Option value="false">{t("否")}</StudioSelect.Option>
                     </StudioSelect>
                   ) : ["object", "array", "any"].includes(field.type) ? (
                     <textarea

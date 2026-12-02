@@ -10,6 +10,7 @@ import { DesktopSystemStatus } from "./DesktopSystemStatus";
 import { DesktopWorkflowList } from "./DesktopWorkflowList";
 import { clearDataMigrationNotice, readDataMigrationNotice, readDesktopGeneralSettings, readLastDesktopPage, saveDesktopGeneralSettings,
   type DesktopGeneralSettings, type DesktopPage, type DesktopTheme } from "./desktopPreferences";
+import { setActiveLanguagePreference, syncLocaleFromEnvironment, t, translateRuntimeMessage, useI18n, type LanguagePreference } from "@/i18n";
 import { UpdateActiveTasksModal, UpdateModal, UpdateReadyToast, VersionJumpModal } from "./UpdateDialog";
 import {
   compareVersions,
@@ -95,14 +96,14 @@ function parseTaskInputs(fields: FieldSchema[], values: Record<string, string>):
   for (const field of fields) {
     const raw = values[field.name] ?? "";
     if (!raw.trim()) {
-      if (field.required && field.default == null) throw new Error(`请填写「${field.name}」。`);
+      if (field.required && field.default == null) throw new Error(t("请填写「{name}」。", { name: field.name }));
       continue;
     }
     switch (field.type) {
       case "boolean": result[field.name] = raw === "true"; break;
       case "number": {
         const value = Number(raw);
-        if (!Number.isFinite(value)) throw new Error(`「${field.name}」需要有效的数值。`);
+        if (!Number.isFinite(value)) throw new Error(t("「{name}」需要有效的数值。", { name: field.name }));
         result[field.name] = value;
         break;
       }
@@ -113,7 +114,13 @@ function parseTaskInputs(fields: FieldSchema[], values: Record<string, string>):
           if (field.type === "object" && (!value || typeof value !== "object" || Array.isArray(value))) throw new Error();
           result[field.name] = value;
         } catch {
-          throw new Error(`「${field.name}」需要有效的${field.type === "array" ? " JSON 数组" : field.type === "object" ? " JSON 对象" : " JSON 值"}。`);
+          throw new Error(
+            field.type === "array"
+              ? t("「{name}」需要有效的 JSON 数组。", { name: field.name })
+              : field.type === "object"
+                ? t("「{name}」需要有效的 JSON 对象。", { name: field.name })
+                : t("「{name}」需要有效的 JSON 值。", { name: field.name }),
+          );
         }
         break;
       }
@@ -183,7 +190,11 @@ async function requireSuccess(response: Response, fallback: string) {
   if (response.ok) return;
   const payload = await response.json().catch(() => null);
   const detail = typeof payload?.detail === "string" ? payload.detail : "";
-  throw new Error(detail || `${fallback}（HTTP ${response.status}）`);
+  throw new Error(
+    detail
+      ? translateRuntimeMessage(detail)
+      : t("{message}（HTTP {status}）", { message: t(fallback), status: response.status }),
+  );
 }
 
 async function serviceOnline(service: "actuator" | "agent", signal: AbortSignal) {
@@ -196,6 +207,7 @@ async function serviceOnline(service: "actuator" | "agent", signal: AbortSignal)
 }
 
 export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBootstrapPayload | null }) {
+  const { t, locale, formatDateTime, translateRuntimeMessage } = useI18n();
   const actuatorOnline = useWorkflowStore((s) => s.actuatorOnline);
   const agentOnline = useWorkflowStore((s) => s.agentOnline);
   const activeWorkflowId = useWorkflowStore((s) => s.workflow.id);
@@ -216,7 +228,11 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   const [operationNotice, setOperationNotice] = useState<OperationNotice | null>(() => {
     if (!migrationNotice) return null;
     return migrationNotice.warning
-      ? { state: "error", title: "数据已迁移，旧目录未完全清理", detail: migrationNotice.warning }
+      ? {
+          state: "error",
+          title: t("数据已迁移，旧目录未完全清理"),
+          detail: translateRuntimeMessage(migrationNotice.warning),
+        }
       : { state: "success", title: SETTINGS_SAVED_TITLE };
   });
   const [lastRunFeedback, setRunFeedback] = useState<RunFeedback | null>(null);
@@ -391,6 +407,14 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   }, [generalSettings.gpuAcceleration]);
 
   useEffect(() => {
+    syncLocaleFromEnvironment();
+    window.geefoxDesktop?.setLanguage?.(generalSettings.language);
+    if (window.location.protocol === "geefox:") {
+      void fetch(`/__win__/language?value=${encodeURIComponent(generalSettings.language)}`, { method: "POST" }).catch(() => {});
+    }
+  }, [generalSettings.language]);
+
+  useEffect(() => {
     if (navTab !== "studio-edit" && navTab !== "studio-readonly") savePreference("desktop.last-page", navTab);
   }, [navTab]);
 
@@ -417,10 +441,22 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
 
   const handleSaveGeneral = (settings: DesktopGeneralSettings) => {
     if (!saveDesktopGeneralSettings(settings)) {
-      throw new Error("无法写入通用设置，请重试。");
+      throw new Error(t("无法写入通用设置，请重试。"));
     }
     setGeneralSettings(settings);
+    setActiveLanguagePreference(settings.language);
   };
+
+  const handleChangeLanguage = useCallback((language: LanguagePreference) => {
+    const next: DesktopGeneralSettings = { ...generalSettings, language };
+    saveDesktopGeneralSettings(next);
+    setGeneralSettings(next);
+    setActiveLanguagePreference(language);
+    window.geefoxDesktop?.setLanguage?.(language);
+    if (window.location.protocol === "geefox:") {
+      void fetch(`/__win__/language?value=${encodeURIComponent(language)}`, { method: "POST" }).catch(() => {});
+    }
+  }, [generalSettings]);
 
   const fetchBootstrap = useCallback(async () => {
     const epoch = ruleWriteEpoch.current;
@@ -516,7 +552,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         const response = await fetch(`/api/actuator/desktop/tasks?${params}`, {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4500)]), cache: "no-store",
         });
-        await requireSuccess(response, "任务列表读取失败");
+        await requireSuccess(response, t("任务列表读取失败"));
         const result: DesktopTaskPage = await response.json();
         if (!controller.signal.aborted) {
           setTaskResult((current) => ({
@@ -587,16 +623,16 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   };
 
   const handleCreateRule = async () => {
-    const wf = createWorkflow("新建流程", true);
+    const wf = createWorkflow(t("新建流程"), true);
     if (!await writeRule(wf)) {
-      setOperationNotice({ state: "error", title: "流程创建失败，请检查后台服务后重试。" });
+      setOperationNotice({ state: "error", title: t("流程创建失败，请检查后台服务后重试。") });
       return;
     }
     const state = useWorkflowStore.getState();
     state.loadWorkflow(wf, false);
     state.setCenterView("flow");
     setNavTab("studio-edit");
-    setOperationNotice({ state: "success", title: `已创建「${wf.name}」。` });
+    setOperationNotice({ state: "success", title: t("已创建「{name}」。", { name: wf.name }) });
   };
 
   const writeRule = useCallback((workflow: GFlowWorkflow) => {
@@ -669,23 +705,29 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ workflow: wf }),
       });
-      await requireSuccess(response, "导入流程失败");
+      await requireSuccess(response, t("导入流程失败"));
       const saved: DesktopRuleRecord = await response.json();
       ruleWriteEpoch.current += 1;
       setRules((current) => [saved, ...current.filter(({ id }) => id !== saved.id)]);
-      setOperationNotice({ state: "success", title: `已导入「${wf.name}」。` });
+      setOperationNotice({ state: "success", title: t("已导入「{name}」。", { name: wf.name }) });
     } catch (error) {
-      setOperationNotice({ state: "error", title: error instanceof SyntaxError ? "文件不是有效的 JSON。"
-        : error instanceof Error ? error.message : "导入流程失败。" });
+      setOperationNotice({
+        state: "error",
+        title: error instanceof SyntaxError
+          ? t("文件不是有效的 JSON。")
+          : error instanceof Error
+            ? translateRuntimeMessage(error.message)
+            : t("导入流程失败。"),
+      });
     }
   };
 
   const handleDuplicateRule = async (rule: DesktopRuleRecord) => {
     const copy = copyWorkflow(rule.workflow);
-    copy.name = `${rule.name} (副本)`;
+    copy.name = t("{name} (副本)", { name: rule.name });
     const saved = await writeRule(copy);
-    setOperationNotice(saved ? { state: "success", title: `已复制「${rule.name}」。` }
-      : { state: "error", title: "流程复制失败，请重试。" });
+    setOperationNotice(saved ? { state: "success", title: t("已复制「{name}」。", { name: rule.name }) }
+      : { state: "error", title: t("流程复制失败，请重试。") });
   };
 
   const fetchSchedules = useCallback(async () => {
@@ -776,22 +818,25 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     const pending = ruleWrites.current.then(async () => {
       try {
         const response = await fetch(`/api/actuator/desktop/rules/${encodeURIComponent(rule.id)}`, { method: "DELETE" });
-        await requireSuccess(response, "流程删除失败");
+        await requireSuccess(response, t("流程删除失败"));
         ruleWriteEpoch.current += 1;
         void useAgentChatStore.getState().deleteWorkflowHistory(rule.id);
         useWorkflowStore.getState().clearWorkflowRunState(rule.id);
         setRules((current) => current.filter(({ id }) => id !== rule.id));
         void fetchSchedules();
-        setOperationNotice({ state: "success", title: `已删除「${rule.name}」。` });
+        setOperationNotice({ state: "success", title: t("已删除「{name}」。", { name: rule.name }) });
         return true;
       } catch (error) {
-        setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "流程删除失败，请重试。" });
+        setOperationNotice({
+          state: "error",
+          title: error instanceof Error ? translateRuntimeMessage(error.message) : t("流程删除失败，请重试。"),
+        });
         return false;
       }
     });
     ruleWrites.current = pending;
     return pending;
-  }, [fetchSchedules]);
+  }, [fetchSchedules, t, translateRuntimeMessage]);
 
   const handleOpenScheduleForRule = useCallback((rule: DesktopRuleRecord) => {
     const linked = schedules.filter((s) => s.ruleId === rule.id);
@@ -808,7 +853,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     void (async () => {
       const ok = await writeRule(workflow);
       if (!ok) {
-        setOperationNotice({ state: "error", title: "保存当前流程失败，无法打开计划任务配置。" });
+        setOperationNotice({ state: "error", title: t("保存当前流程失败，无法打开计划任务配置。") });
         return;
       }
       const linked = schedules.filter((s) => s.ruleId === workflow.id);
@@ -818,7 +863,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         setScheduleModal({ editing: null, ruleId: workflow.id });
       }
     })();
-  }, [schedules, writeRule]);
+  }, [schedules, writeRule, t]);
 
   const handleToggleSchedule = async (schedule: DesktopScheduleRecord, enabled: boolean) => {
     if (pendingScheduleActionId) return;
@@ -829,11 +874,17 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled }),
       });
-      await requireSuccess(resp, enabled ? "启用计划任务失败" : "暂停计划任务失败");
+      await requireSuccess(resp, enabled ? t("启用计划任务失败") : t("暂停计划任务失败"));
       await Promise.all([fetchSchedules(), fetchBootstrap()]);
-      setOperationNotice({ state: "success", title: enabled ? `已启用「${schedule.name}」。` : `已暂停「${schedule.name}」。` });
+      setOperationNotice({
+        state: "success",
+        title: enabled ? t("已启用「{name}」。", { name: schedule.name }) : t("已暂停「{name}」。", { name: schedule.name }),
+      });
     } catch (error) {
-      setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "更新计划状态失败" });
+      setOperationNotice({
+        state: "error",
+        title: error instanceof Error ? translateRuntimeMessage(error.message) : t("更新计划状态失败"),
+      });
     } finally {
       setPendingScheduleActionId(null);
     }
@@ -846,12 +897,18 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       const resp = await fetch(`/api/actuator/desktop/schedules/${encodeURIComponent(schedule.id)}/run-now`, {
         method: "POST",
       });
-      await requireSuccess(resp, "立即触发失败");
+      await requireSuccess(resp, t("立即触发失败"));
       reloadTasks((revision) => revision + 1);
       await Promise.all([fetchSchedules(), fetchBootstrap()]);
-      setOperationNotice({ state: "success", title: `已立即下发「${schedule.name}」，可在任务中心查看进度。` });
+      setOperationNotice({
+        state: "success",
+        title: t("已立即下发「{name}」，可在任务中心查看进度。", { name: schedule.name }),
+      });
     } catch (error) {
-      setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "立即触发失败" });
+      setOperationNotice({
+        state: "error",
+        title: error instanceof Error ? translateRuntimeMessage(error.message) : t("立即触发失败"),
+      });
     } finally {
       setPendingScheduleActionId(null);
     }
@@ -864,14 +921,17 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       const resp = await fetch(`/api/actuator/desktop/schedules/${encodeURIComponent(schedule.id)}`, {
         method: "DELETE",
       });
-      await requireSuccess(resp, "删除计划任务失败");
+      await requireSuccess(resp, t("删除计划任务失败"));
       setPendingScheduleDelete(null);
       setSchedules((current) => current.filter((item) => item.id !== schedule.id));
       setMissedSchedules((current) => current.filter((item) => item.scheduleId !== schedule.id));
       await Promise.all([fetchSchedules(), fetchBootstrap()]);
-      setOperationNotice({ state: "success", title: `已删除计划「${schedule.name}」。` });
+      setOperationNotice({ state: "success", title: t("已删除计划「{name}」。", { name: schedule.name }) });
     } catch (error) {
-      setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "删除计划任务失败" });
+      setOperationNotice({
+        state: "error",
+        title: error instanceof Error ? translateRuntimeMessage(error.message) : t("删除计划任务失败"),
+      });
     } finally {
       setDeletingSchedule(false);
     }
@@ -886,7 +946,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(scheduleIds ? { scheduleIds } : {}),
       });
-      await requireSuccess(resp, "补跑计划任务失败");
+      await requireSuccess(resp, t("补跑计划任务失败"));
       const data = await resp.json();
       if (Array.isArray(data.missedSchedules)) setMissedSchedules(data.missedSchedules);
       reloadTasks((revision) => revision + 1);
@@ -896,17 +956,24 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       if (errCount > 0 && count === 0) {
         setOperationNotice({
           state: "error",
-          title: "补跑计划任务失败",
-          detail: data.errors[0]?.error,
+          title: t("补跑计划任务失败"),
+          detail: data.errors[0]?.error ? translateRuntimeMessage(String(data.errors[0].error)) : undefined,
         });
       } else {
         setOperationNotice({
           state: "success",
-          title: errCount > 0 ? `已补跑 ${count} 个计划（${errCount} 个失败）` : `已入队补跑 ${count} 个错过计划`,
+          title: errCount > 0
+            ? t("已补跑 {count} 个计划（{errCount} 个失败）", { count, errCount })
+            : count === 1
+              ? t("已入队补跑 1 个错过计划")
+              : t("已入队补跑 {count} 个错过计划", { count }),
         });
       }
     } catch (error) {
-      setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "补跑计划任务失败" });
+      setOperationNotice({
+        state: "error",
+        title: error instanceof Error ? translateRuntimeMessage(error.message) : t("补跑计划任务失败"),
+      });
     } finally {
       setMissedActionBusy(false);
     }
@@ -921,11 +988,14 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(scheduleIds ? { scheduleIds } : {}),
       });
-      await requireSuccess(resp, "忽略错过提醒失败");
+      await requireSuccess(resp, t("忽略错过提醒失败"));
       const data = await resp.json();
       if (Array.isArray(data.missedSchedules)) setMissedSchedules(data.missedSchedules);
     } catch (error) {
-      setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "忽略错过提醒失败" });
+      setOperationNotice({
+        state: "error",
+        title: error instanceof Error ? translateRuntimeMessage(error.message) : t("忽略错过提醒失败"),
+      });
     } finally {
       setMissedActionBusy(false);
     }
@@ -935,7 +1005,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     async (operation: WorkflowOperation, originWorkflowId: string): Promise<WorkflowOperationResult> => {
       const state = useWorkflowStore.getState();
       if (state.manualRunWorkflowId === originWorkflowId || (state.isRunning && state.workflow.id === originWorkflowId)) {
-        return { ok: false, error: "请等待当前流程运行结束。" };
+        return { ok: false, error: t("请等待当前流程运行结束。") };
       }
       const liveMap = useAgentChatStore.getState().liveWorkflowsById;
       const resolveLatest = (rule: DesktopRuleRecord): GFlowWorkflow => {
@@ -957,7 +1027,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       if (operation.action === "create") {
         const workflow = createWorkflow(operation.name?.trim() || undefined, true);
         if (!await writeRule(workflow)) {
-          return { ok: false, error: "新流程保存失败，请重试。" };
+          return { ok: false, error: t("新流程保存失败，请重试。") };
         }
         const latestState = useWorkflowStore.getState();
         if (navTabRef.current === "studio-edit" && latestState.workflow.id === originWorkflowId) {
@@ -968,12 +1038,12 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       }
 
       const rule = currentRules.find(({ id }) => id === operation.workflowId);
-      if (!rule) return { ok: false, error: "没有找到指定流程，请重新查看流程列表。" };
+      if (!rule) return { ok: false, error: t("没有找到指定流程，请重新查看流程列表。") };
       const target = resolveLatest(rule);
 
       if (operation.action === "open") {
         if ((state.activeAgentWorkflowIds[target.id] && target.id !== originWorkflowId) || target.id === state.manualRunWorkflowId) {
-          return { ok: false, error: "目标流程当前正在编排或运行中，请稍后再试。" };
+          return { ok: false, error: t("目标流程当前正在编排或运行中，请稍后再试。") };
         }
         const latestState = useWorkflowStore.getState();
         if (navTabRef.current === "studio-edit" && latestState.workflow.id === originWorkflowId) {
@@ -987,9 +1057,9 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
 
       if (operation.action === "rename") {
         const name = operation.name.trim();
-        if (!name) return { ok: false, error: "请填写新的流程名称。" };
+        if (!name) return { ok: false, error: t("请填写新的流程名称。") };
         const renamed = { ...target, name };
-        if (!await writeRule(renamed)) return { ok: false, error: "流程重命名失败，请重试。" };
+        if (!await writeRule(renamed)) return { ok: false, error: t("流程重命名失败，请重试。") };
         const latestState = useWorkflowStore.getState();
         if (renamed.id === latestState.workflow.id) {
           latestState.updateWorkflowMeta({ name });
@@ -1003,11 +1073,11 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       }
 
       if (rule.id === state.manualRunWorkflowId || (state.activeAgentWorkflowIds[rule.id] && rule.id !== originWorkflowId)) {
-        return { ok: false, error: "请等待目标流程编排或运行结束。" };
+        return { ok: false, error: t("请等待目标流程编排或运行结束。") };
       }
       const deletingActive = rule.id === useWorkflowStore.getState().workflow.id && navTabRef.current === "studio-edit";
       if (!await handleDeleteRule(rule)) {
-        return { ok: false, error: "流程删除失败，请重试。" };
+        return { ok: false, error: t("流程删除失败，请重试。") };
       }
       if (deletingActive) {
         const latestState = useWorkflowStore.getState();
@@ -1024,7 +1094,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       const replacement = useWorkflowStore.getState().workflow;
       return { ok: true, activeWorkflowId: replacement.id, target: summaryOf(target), workflow: replacement };
     },
-    [writeRule, handleDeleteRule],
+    [writeRule, handleDeleteRule, t],
   );
 
   const chooseTaskRuntime = (rule: DesktopRuleRecord) => {
@@ -1046,7 +1116,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     try {
       const inputs = parseTaskInputs(taskRule.workflow.inputs ?? [], taskInputs);
       if (taskProxyMode === "profile" && !taskProxyId) {
-        throw new Error("请选择要使用的代理网络配置。");
+        throw new Error(t("请选择要使用的代理网络配置。"));
       }
       const response = await fetch("/api/actuator/desktop/tasks/run", {
         method: "POST",
@@ -1059,16 +1129,19 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
           proxyId: taskProxyMode === "profile" ? taskProxyId : undefined,
         }),
       });
-      await requireSuccess(response, "任务发起失败");
+      await requireSuccess(response, t("任务发起失败"));
       setTaskRule(null);
-      setOperationNotice({ state: "success", title: "任务已提交。" });
+      setOperationNotice({ state: "success", title: t("任务已提交。") });
       setTaskQuery("");
       setTaskStatus("all");
       setTaskPage(1);
       reloadTasks((revision) => revision + 1);
       setNavTab("tasks");
     } catch (error) {
-      setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "任务发起失败，请重试。" });
+      setOperationNotice({
+        state: "error",
+        title: error instanceof Error ? translateRuntimeMessage(error.message) : t("任务发起失败，请重试。"),
+      });
     } finally {
       taskSubmission.current = false;
       setSubmittingTask(false);
@@ -1082,7 +1155,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       const resp = await fetch(`/api/actuator/desktop/tasks/${encodeURIComponent(runId)}`, {
         signal: AbortSignal.timeout(4500), cache: "no-store",
       });
-      await requireSuccess(resp, "任务详情读取失败");
+      await requireSuccess(resp, t("任务详情读取失败"));
       const detail: DesktopTaskDetail = await resp.json();
       if (request !== replayRequest.current) return;
       setActiveTaskDetail(detail);
@@ -1110,7 +1183,10 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       setNavTab("studio-readonly");
     } catch (error) {
       if (request === replayRequest.current) {
-        setOperationNotice({ state: "error", title: error instanceof Error ? error.message : "任务详情读取失败。" });
+        setOperationNotice({
+          state: "error",
+          title: error instanceof Error ? translateRuntimeMessage(error.message) : t("任务详情读取失败。"),
+        });
       }
     }
   };
@@ -1134,7 +1210,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         const response = await fetch(`/api/actuator/desktop/tasks/${encodeURIComponent(pendingReplay)}`, {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4500)]), cache: "no-store",
         });
-        await requireSuccess(response, "任务详情刷新失败");
+        await requireSuccess(response, t("任务详情刷新失败"));
         const detail: DesktopTaskDetail = await response.json();
         if (controller.signal.aborted) return;
         setActiveTaskDetail(detail);
@@ -1166,7 +1242,12 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   const handleTaskAction = async (task: DesktopTaskSummary, action: DesktopTaskAction) => {
     if (pendingTaskAction !== null) return;
     setPendingTaskAction({ runId: task.runId, action });
-    const failure = { stop: "任务中断失败", pause: "任务暂停失败", resume: "任务恢复失败", delete: "任务删除失败" }[action];
+    const failure = {
+      stop: t("任务中断失败"),
+      pause: t("任务暂停失败"),
+      resume: t("任务恢复失败"),
+      delete: t("任务删除失败"),
+    }[action];
     try {
       const url = `/api/actuator/desktop/tasks/${encodeURIComponent(task.runId)}`;
       const response = await fetch(action === "delete" ? url : `${url}/${action}`, {
@@ -1176,18 +1257,18 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       if (action === "stop") {
         const { stopping } = await response.json();
         setOperationNotice({ state: "stopped", title: stopping
-          ? task.status === "queued" ? "已取消排队" : "已请求中断运行"
-          : "任务已结束或当前无法中断。" });
+          ? task.status === "queued" ? t("已取消排队") : t("已请求中断运行")
+          : t("任务已结束或当前无法中断。") });
       } else if (action === "delete") {
         setPendingTaskDelete(null);
         if (taskResult.tasks.length === 1 && taskResult.page > 1) setTaskPage(taskResult.page - 1);
         void fetchBootstrap();
-        setOperationNotice({ state: "success", title: "已删除任务记录" });
+        setOperationNotice({ state: "success", title: t("已删除任务记录") });
       } else {
-        setOperationNotice({ state: "success", title: action === "pause" ? "当前节点结束后暂停" : "任务已继续运行" });
+        setOperationNotice({ state: "success", title: action === "pause" ? t("当前节点结束后暂停") : t("任务已继续运行") });
       }
     } catch (error) {
-      setOperationNotice({ state: "error", title: error instanceof Error ? error.message : failure });
+      setOperationNotice({ state: "error", title: error instanceof Error ? translateRuntimeMessage(error.message) : failure });
     } finally {
       setPendingTaskAction(null);
       reloadTasks((revision) => revision + 1);
@@ -1204,7 +1285,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(settings),
     });
-    await requireSuccess(response, "保存任务设置失败");
+    await requireSuccess(response, t("保存任务设置失败"));
     const saved = await response.json();
     taskLimitEpoch.current += 1;
     setTaskResult((current) => ({
@@ -1314,7 +1395,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       }
       if (data.status === "up_to_date") {
         if (source === "manual") {
-          setOperationNotice({ state: "success", title: "当前已是最新版本", detail: `v${updateRuntime.version}` });
+          setOperationNotice({ state: "success", title: t("当前已是最新版本"), detail: `v${updateRuntime.version}` });
         }
         return;
       }
@@ -1344,7 +1425,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         retryAttempt: 0,
         retryTotal: 0,
         installerPath: null,
-        error: "检查更新失败，您的网络环境似乎无法连接到Github",
+        error: t("检查更新失败，您的网络环境似乎无法连接到Github"),
         errorDetail: "Unable to reach desktop update endpoint.",
         checkedAt: new Date().toISOString(),
         activeTaskCount: 0,
@@ -1352,7 +1433,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       setUpdateState(errState);
       if (source === "manual") setUpdateModalOpen(true);
     }
-  }, [updatePrefs.networkMode, updateRuntime.targetKey, updateRuntime.version]);
+  }, [updatePrefs.networkMode, updateRuntime.targetKey, updateRuntime.version, t]);
 
   const handleCheckForUpdatesRef = useRef(handleCheckForUpdates);
   handleCheckForUpdatesRef.current = handleCheckForUpdates;
@@ -1408,11 +1489,15 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     });
     const data = await resp.json().catch(() => null);
     if (!resp.ok) {
-      setOperationNotice({ state: "error", title: "启动更新下载失败", detail: data?.detail || undefined });
+      setOperationNotice({
+        state: "error",
+        title: t("启动更新下载失败"),
+        detail: data?.detail ? translateRuntimeMessage(String(data.detail)) : undefined,
+      });
       return;
     }
     setUpdateState(data as DesktopUpdaterState);
-  }, [updatePrefs.networkMode]);
+  }, [updatePrefs.networkMode, t, translateRuntimeMessage]);
 
   const handleCancelUpdateDownload = useCallback(async () => {
     const resp = await fetch("/api/actuator/desktop/updater/cancel", { method: "POST" });
@@ -1426,13 +1511,21 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     try {
       const bridge = window.geefoxDesktop;
       if (!bridge?.installUpdate) {
-        setOperationNotice({ state: "warning", title: "当前运行在浏览器开发模式", detail: `安装包已就绪：${installerPath}` });
+        setOperationNotice({
+          state: "warning",
+          title: t("当前运行在浏览器开发模式"),
+          detail: t("安装包已就绪：{path}", { path: installerPath }),
+        });
         setInstallingUpdate(false);
         return;
       }
       const res = await bridge.installUpdate({ installerPath, installKind: updateRuntime.installKind });
       if (res?.error) {
-        setOperationNotice({ state: "error", title: "启动更新安装失败", detail: res.error });
+        setOperationNotice({
+          state: "error",
+          title: t("启动更新安装失败"),
+          detail: translateRuntimeMessage(res.error),
+        });
         setInstallingUpdate(false);
         return;
       }
@@ -1440,20 +1533,20 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         setUpdateModalOpen(false);
         setOperationNotice({
           state: "success",
-          title: "已打开安装包所在目录",
-          detail: "请使用包管理器（例如 sudo apt install）完成覆盖安装。",
+          title: t("已打开安装包所在目录"),
+          detail: t("请使用包管理器（例如 sudo apt install）完成覆盖安装。"),
         });
         setInstallingUpdate(false);
       }
     } catch (err) {
       setOperationNotice({
         state: "error",
-        title: "启动更新安装失败",
-        detail: err instanceof Error ? err.message : String(err),
+        title: t("启动更新安装失败"),
+        detail: err instanceof Error ? translateRuntimeMessage(err.message) : String(err),
       });
       setInstallingUpdate(false);
     }
-  }, [updateRuntime.installKind]);
+  }, [updateRuntime.installKind, t, translateRuntimeMessage]);
 
   const handleRequestInstallUpdate = useCallback(async () => {
     let latestState = updateState;
@@ -1489,17 +1582,17 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       setActiveTasksConfirm((prev) => ({ ...prev, stopping: false }));
       setOperationNotice({
         state: "error",
-        title: "停止任务失败",
-        detail: err instanceof Error ? err.message : String(err),
+        title: t("停止任务失败"),
+        detail: err instanceof Error ? translateRuntimeMessage(err.message) : String(err),
       });
     }
-  }, [performInstallUpdate, reloadTasks, updateState?.installerPath]);
+  }, [performInstallUpdate, reloadTasks, updateState?.installerPath, t, translateRuntimeMessage]);
 
   const handleSetDefaultRuntime = async (runtimeId: string) => {
     const resp = await fetch(`/api/actuator/desktop/runtimes/${encodeURIComponent(runtimeId)}/default`, {
       method: "POST",
     });
-    await requireSuccess(resp, "设置默认环境失败");
+    await requireSuccess(resp, t("设置默认环境失败"));
     const data = await resp.json();
     setRuntimes(data.runtimes ?? []);
     setActiveRuntime(data.activeRuntime ?? null);
@@ -1512,7 +1605,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
     });
-    await requireSuccess(resp, "保存浏览器配置失败");
+    await requireSuccess(resp, t("保存浏览器配置失败"));
     const updated: DesktopRuntimeProfile = await resp.json();
     setRuntimes((current) => current.map((runtime) => runtime.id === updated.id ? updated : runtime));
     setActiveRuntime((current) => current?.id === updated.id ? updated : current);
@@ -1524,35 +1617,61 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ liveLaunch: true }),
     });
-    await requireSuccess(resp, "检测浏览器失败");
+    await requireSuccess(resp, t("检测浏览器失败"));
     const updated: DesktopRuntimeProfile = await resp.json();
     setRuntimes((current) => current.map((runtime) => runtime.id === updated.id ? updated : runtime));
     setActiveRuntime((current) => current?.id === updated.id ? updated : current);
     setOperationNotice(updated.probe.status === "error"
-      ? { state: "error", title: `${updated.name}检测失败`, detail: updated.probe.error }
-      : { state: "success", title: `${updated.name}检测完成。` });
+      ? {
+          state: "error",
+          title: t("{name}检测失败", { name: updated.name }),
+          detail: updated.probe.error ? translateRuntimeMessage(updated.probe.error) : undefined,
+        }
+      : { state: "success", title: t("{name}检测完成。", { name: updated.name }) });
     return updated;
   };
 
   const inStudio = navTab === "studio-edit" || navTab === "studio-readonly";
   const runFeedback = navTab === "studio-edit" && lastRunFeedback?.workflowId === activeWorkflowId ? lastRunFeedback : null;
-  const retryMessage = navTab === "tasks" && taskListUnavailable ? "任务列表读取失败，正在重试。"
-    : navTab === "studio-readonly" && taskDetailUnavailable ? "任务详情暂时无法刷新，正在重试。" : "";
+  const retryMessage = navTab === "tasks" && taskListUnavailable ? t("任务列表读取失败，正在重试。")
+    : navTab === "studio-readonly" && taskDetailUnavailable ? t("任务详情暂时无法刷新，正在重试。") : "";
   const waitingHumanCount = Math.max(taskResult.stats.waitingHuman ?? 0, taskResult.pendingCheckpoints?.length ?? 0);
   const activeTaskCount = taskResult.stats.running + (taskResult.stats.queued ?? 0) + (taskResult.stats.paused ?? 0);
-  const taskCountHint = `${taskResult.stats.running} 个运行中${waitingHumanCount > 0 ? `（${waitingHumanCount} 待人工介入）` : ""}，${taskResult.stats.queued ?? 0} 个排队，${taskResult.stats.paused ?? 0} 个已暂停`;
+  const queuedCount = taskResult.stats.queued ?? 0;
+  const pausedCount = taskResult.stats.paused ?? 0;
+  const taskCountHint = waitingHumanCount > 0
+    ? t("{running} 个运行中（{waiting} 待人工介入），{queued} 个排队，{paused} 个已暂停", {
+        running: taskResult.stats.running,
+        waiting: waitingHumanCount,
+        queued: queuedCount,
+        paused: pausedCount,
+      })
+    : t("{running} 个运行中，{queued} 个排队，{paused} 个已暂停", {
+        running: taskResult.stats.running,
+        queued: queuedCount,
+        paused: pausedCount,
+      });
   const visibleHumanAlerts = (taskResult.pendingCheckpoints ?? []).filter((item: PendingTaskCheckpoint) => {
     if (navTab === "tasks") return false;
     if (navTab === "studio-readonly" && activeTaskDetail?.runId === item.runId) return false;
     return true;
   });
-  const menuToggleLabel = menuExpanded ? "收起菜单" : "展开菜单";
-  const runtimeAvailability = !actuatorOnline || !bootstrapLive || !activeRuntime ? "等待检测"
-    : activeRuntime.probe?.status === "error" && activeRuntime.probe.mode === activeRuntime.connectionMode ? "环境检测未通过"
-    : activeRuntime.connectionMode === "connect" ? (activeRuntime.probe?.status === "online" ? "已连接" : "等待连接")
-    : activeRuntime.installation?.configuredPathMissing ? "浏览器路径失效"
-    : activeRuntime.installation?.installed ? "浏览器已安装" : "未检测到浏览器";
-  const runtimeReady = runtimeAvailability === "已连接" || runtimeAvailability === "浏览器已安装";
+  const menuToggleLabel = menuExpanded ? t("收起菜单") : t("展开菜单");
+  const runtimeStatus = !actuatorOnline || !bootstrapLive || !activeRuntime ? "pending"
+    : activeRuntime.probe?.status === "error" && activeRuntime.probe.mode === activeRuntime.connectionMode ? "probe_error"
+    : activeRuntime.connectionMode === "connect" ? (activeRuntime.probe?.status === "online" ? "connected" : "connecting")
+    : activeRuntime.installation?.configuredPathMissing ? "path_missing"
+    : activeRuntime.installation?.installed ? "installed" : "not_installed";
+  const runtimeReady = runtimeStatus === "connected" || runtimeStatus === "installed";
+  const runtimeAvailability = {
+    pending: t("等待检测"),
+    probe_error: t("环境检测未通过"),
+    connected: t("已连接"),
+    connecting: t("等待连接"),
+    path_missing: t("浏览器路径失效"),
+    installed: t("浏览器已安装"),
+    not_installed: t("未检测到浏览器"),
+  }[runtimeStatus];
 
   const displayRules = useMemo(
     () =>
@@ -1571,15 +1690,15 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   );
 
   const pageSubtitle = {
-    rules: "流程管理",
-    tasks: "任务中心",
-    schedules: "计划任务",
-    data: "数据中心",
-    runtime: "运行环境",
-    proxies: "代理网络",
-    settings: "设置",
-    "studio-edit": "流程编排",
-    "studio-readonly": "任务执行详情",
+    rules: t("流程管理"),
+    tasks: t("任务中心"),
+    schedules: t("计划任务"),
+    data: t("数据中心"),
+    runtime: t("运行环境"),
+    proxies: t("代理网络"),
+    settings: t("设置"),
+    "studio-edit": t("流程编排"),
+    "studio-readonly": t("任务执行详情"),
   }[navTab];
 
   return (
@@ -1604,15 +1723,15 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                   <StudioButton
                     className="studio-button"
                     onClick={() => setNavTab(navTab === "studio-readonly" ? "tasks" : "rules")}
-                    title={navTab === "studio-readonly" ? "返回任务中心" : "返回流程管理"}
+                    title={navTab === "studio-readonly" ? t("返回任务中心") : t("返回流程管理")}
                   >
                     <ArrowLeft size={14} />
-                    <span>{navTab === "studio-readonly" ? "返回任务中心" : "返回流程管理"}</span>
+                    <span>{navTab === "studio-readonly" ? t("返回任务中心") : t("返回流程管理")}</span>
                   </StudioButton>
                   <StudioButton
                     className="studio-icon-button theme-switch"
-                    aria-label={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"}
-                    title={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"}
+                    aria-label={theme === "dark" ? t("切换到亮色模式") : t("切换到深色模式")}
+                    title={theme === "dark" ? t("切换到亮色模式") : t("切换到深色模式")}
                     onClick={toggleTheme}
                   >
                     {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
@@ -1626,9 +1745,9 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                     <LoaderCircle size={24} className="desktop-studio-spin" />
                   </div>
                   <strong className="desktop-studio-loading-title">
-                    {navTab === "studio-readonly" ? "正在加载任务执行详情" : "正在加载流程编排画布"}
+                    {navTab === "studio-readonly" ? t("正在加载任务执行详情") : t("正在加载流程编排画布")}
                   </strong>
-                  <p className="desktop-studio-loading-desc">正在初始化画布引擎与节点组件…</p>
+                  <p className="desktop-studio-loading-desc">{t("正在初始化画布引擎与节点组件…")}</p>
                   <div className="desktop-studio-loading-track" aria-hidden="true">
                     <div className="desktop-studio-loading-bar" />
                   </div>
@@ -1705,40 +1824,40 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                 <StudioButton
                   className="studio-button desktop-update-pill"
                   data-status={updateState.status}
-                  aria-label="软件更新状态"
+                  aria-label={t("软件更新状态")}
                   onClick={() => setUpdateModalOpen(true)}
                 >
                   {updateState.status === "downloading" || updateState.status === "verifying" ? (
                     <>
                       <Download size={14} aria-hidden="true" />
-                      <span className="tabular-nums">更新 {updateState.percent}%</span>
+                      <span className="tabular-nums">{t("更新 {percent}%", { percent: updateState.percent })}</span>
                     </>
                   ) : updateState.status === "ready" ? (
                     <>
                       <Download size={14} aria-hidden="true" />
-                      <span>更新就绪 · v{updateState.latest.version}</span>
+                      <span>{t("更新就绪 · v{version}", { version: updateState.latest.version })}</span>
                     </>
                   ) : (
                     <>
                       <Sparkles size={14} aria-hidden="true" />
-                      <span>新版本 v{updateState.latest.version}</span>
+                      <span>{t("新版本 v{version}", { version: updateState.latest.version })}</span>
                     </>
                   )}
                 </StudioButton>
               )}
               <a className="studio-button desktop-github-link"
                 href="https://github.com/gee-fox/geefox" target="_blank" rel="noopener noreferrer"
-                aria-label="在浏览器中打开 GeeFox 的 GitHub 仓库" data-tooltip="打开 GitHub 仓库">
+                aria-label={t("在浏览器中打开 GeeFox 的 GitHub 仓库")} data-tooltip={t("打开 GitHub 仓库")}>
                 <Github size={16} aria-hidden="true" />
                 <span>GitHub</span>
                 <ArrowUpRight className="desktop-github-arrow" size={13} aria-hidden="true" />
               </a>
               <DesktopSystemStatus actuatorOnline={actuatorOnline} agentOnline={agentOnline} runtimeReady={runtimeReady}
-                runtimeName={activeRuntime?.name || "未选择"} runtimeAvailability={runtimeAvailability} onSwitchRuntime={() => setNavTab("runtime")} />
+                runtimeName={activeRuntime?.name || t("未选择")} runtimeAvailability={runtimeAvailability} onSwitchRuntime={() => setNavTab("runtime")} />
               <StudioButton
                 className="studio-icon-button theme-switch"
-                aria-label={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"}
-                title={theme === "dark" ? "切换到亮色模式" : "切换到深色模式"}
+                aria-label={theme === "dark" ? t("切换到亮色模式") : t("切换到深色模式")}
+                title={theme === "dark" ? t("切换到亮色模式") : t("切换到深色模式")}
                 onClick={toggleTheme}
               >
                 {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
@@ -1747,14 +1866,15 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             </div>
           </header>
 
-          <nav className="desktop-floating-island" aria-label="桌面导航" onKeyDown={(event) => {
+          <nav className="desktop-floating-island" aria-label={t("桌面导航")} onKeyDown={(event) => {
             if (event.key !== "Escape" || !menuExpanded) return;
             event.preventDefault();
             setMenuExpanded(false);
             menuToggle.current?.focus();
           }}>
             <div id="desktop-nav-destinations" className="desktop-island-items">
-              {DESKTOP_NAV_ITEMS.map(({ id, label, Icon }) => {
+              {DESKTOP_NAV_ITEMS.map(({ id, label: rawLabel, Icon }) => {
+                const label = t(rawLabel);
                 const hasTasks = id === "tasks" && activeTaskCount > 0;
                 const hasMissedSchedules = id === "schedules" && missedSchedules.length > 0;
                 const hasSchedules = id === "schedules" && (scheduleStats.active > 0 || hasMissedSchedules);
@@ -1764,8 +1884,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                   aria-current={navTab === id ? "page" : undefined}
                   data-tooltip={
                     hasTasks ? `${label} · ${taskCountHint}`
-                      : hasMissedSchedules ? `${label} · ${missedSchedules.length} 个待确认补跑`
-                        : hasSchedules ? `${label} · ${scheduleStats.active} 个生效中`
+                      : hasMissedSchedules ? t("{label} · {count} 个待确认补跑", { label, count: missedSchedules.length })
+                        : hasSchedules ? t("{label} · {count} 个生效中", { label, count: scheduleStats.active })
                           : menuExpanded ? undefined : label
                   }
                   onClick={() => {
@@ -1820,7 +1940,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                 missedActionBusy={missedActionBusy}
                 onCreateSchedule={() => {
                   if (!rules.length) {
-                    setOperationNotice({ state: "error", title: "请先在流程管理中创建至少一个流程，再设置计划任务。" });
+                    setOperationNotice({ state: "error", title: t("请先在流程管理中创建至少一个流程，再设置计划任务。") });
                     return;
                   }
                   setScheduleModal({ editing: null, ruleId: rules[0]?.id ?? null });
@@ -1889,11 +2009,11 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                 fallback={
                   <div className="desktop-view-loading" role="status" aria-live="polite">
                     <LoaderCircle size={18} className="desktop-studio-spin" aria-hidden="true" />
-                    <span>正在加载设置…</span>
+                    <span>{t("正在加载设置…")}</span>
                   </div>
                 }
               >
-                <DesktopSettingsView general={generalSettings} startupMenus={DESKTOP_NAV_ITEMS} dataDir={dataDir}
+                <DesktopSettingsView general={generalSettings} startupMenus={DESKTOP_NAV_ITEMS.map((item) => ({ ...item, label: t(item.label) }))} dataDir={dataDir}
                   maxParallel={taskResult.maxParallel}
                   captureStepScreenshots={taskResult.captureStepScreenshots ?? true}
                   schedulerSettings={schedulerSettings}
@@ -1907,6 +2027,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                   onCheckUpdateManual={() => void handleCheckForUpdates("manual")}
                   onOpenUpdateModal={() => setUpdateModalOpen(true)}
                   onOpenExternalUrl={(url) => void openExternalSafe(url)}
+                  onChangeLanguage={handleChangeLanguage}
                   onSaveGeneral={handleSaveGeneral} onSaveTaskSettings={handleSaveTaskSettings} onPreviewTheme={setThemePreview}
                   onStorageUpdated={(nextStatus) => {
                     setStorageStatus(nextStatus);
@@ -1924,40 +2045,40 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         visible
         alignCenter
         className={`workbench-modal ${taskRule ? "desktop-task-run-modal" : "desktop-task-picker-modal"}`}
-        title={taskRule ? "运行流程" : "创建新任务"}
+        title={taskRule ? t("运行流程") : t("创建新任务")}
         getChildrenPopupContainer={() => document.body}
         onCancel={() => { if (!submittingTask) { setTaskRule(null); setTaskPickerOpen(false); } }}
         focusLock
         autoFocus
         footer={taskRule ? <div className="workflow-delete-actions">
-          <StudioButton className="studio-button" disabled={submittingTask} onClick={() => setTaskRule(null)}>取消</StudioButton>
+          <StudioButton className="studio-button" disabled={submittingTask} onClick={() => setTaskRule(null)}>{t("取消")}</StudioButton>
           <StudioButton className="studio-button primary-button" disabled={submittingTask} onClick={() => void submitTask()}>
-            {submittingTask ? "正在发起…" : "运行"}
+            {submittingTask ? t("正在发起…") : t("运行")}
           </StudioButton>
         </div> : null}
       >
         {!taskRule ? <DesktopWorkflowList rules={rules} theme={theme} onSelect={chooseTaskRuntime}
           renderAction={(rule) => (
-            <StudioButton className="studio-button" aria-label={"运行 " + rule.name} onClick={() => chooseTaskRuntime(rule)}>
-              <Play size={13} aria-hidden="true" /><span>运行</span>
+            <StudioButton className="studio-button" aria-label={t("运行 {name}", { name: rule.name })} onClick={() => chooseTaskRuntime(rule)}>
+              <Play size={13} aria-hidden="true" /><span>{t("运行")}</span>
             </StudioButton>
           )} /> : <>
         <dl className="desktop-task-selected-workflow">
-          <dt>所选流程</dt><dd>{taskRule.name}</dd>
+          <dt>{t("所选流程")}</dt><dd>{taskRule.name}</dd>
         </dl>
         <div className="space-y-1.5">
-          <label className="block" htmlFor="desktop-task-runtime">本次浏览器运行环境</label>
-          <StudioSelect id="desktop-task-runtime" aria-label="本次浏览器运行环境" value={taskRuntimeId} onChange={setTaskRuntimeId}
+          <label className="block" htmlFor="desktop-task-runtime">{t("本次浏览器运行环境")}</label>
+          <StudioSelect id="desktop-task-runtime" aria-label={t("本次浏览器运行环境")} value={taskRuntimeId} onChange={setTaskRuntimeId}
             disabled={submittingTask} style={{ width: "100%" }}>
-            <StudioSelect.Option value="">跟随默认{activeRuntime ? ` · ${activeRuntime.name}` : ""}</StudioSelect.Option>
+            <StudioSelect.Option value="">{activeRuntime ? t("跟随默认 · {name}", { name: activeRuntime.name }) : t("跟随默认")}</StudioSelect.Option>
             {runtimes.map((runtime) => <StudioSelect.Option value={runtime.id} key={runtime.id}>{runtime.name}</StudioSelect.Option>)}
           </StudioSelect>
         </div>
         <div className="space-y-1.5 mt-3">
-          <label className="block" htmlFor="desktop-task-proxy-mode">本次代理网络策略</label>
+          <label className="block" htmlFor="desktop-task-proxy-mode">{t("本次代理网络策略")}</label>
           <StudioSelect
             id="desktop-task-proxy-mode"
-            aria-label="本次代理网络策略"
+            aria-label={t("本次代理网络策略")}
             value={taskProxyMode}
             onChange={(val: ProxyDispatchMode) => {
               setTaskProxyMode(val);
@@ -1967,18 +2088,18 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             style={{ width: "100%" }}
           >
             {PROXY_DISPATCH_MODE_OPTIONS.map((opt) => (
-              <StudioSelect.Option key={opt.value} value={opt.value}>{opt.label}</StudioSelect.Option>
+              <StudioSelect.Option key={opt.value} value={opt.value}>{t(opt.label)}</StudioSelect.Option>
             ))}
           </StudioSelect>
         </div>
         {taskProxyMode === "profile" && (
           <div className="space-y-1.5 mt-2">
-            <label className="block" htmlFor="desktop-task-proxy-profile">选择代理配置 *</label>
+            <label className="block" htmlFor="desktop-task-proxy-profile">{t("选择代理配置 *")}</label>
             <StudioSelect
               id="desktop-task-proxy-profile"
-              aria-label="选择代理配置"
+              aria-label={t("选择代理配置")}
               value={taskProxyId || undefined}
-              placeholder="请选择已启用的代理网络"
+              placeholder={t("请选择已启用的代理网络")}
               onChange={setTaskProxyId}
               disabled={submittingTask}
               showSearch
@@ -1986,14 +2107,14 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             >
               {proxies.filter((p) => p.enabled).map((p) => (
                 <StudioSelect.Option key={p.id} value={p.id}>
-                  {p.name} ({p.protocol.toUpperCase()} {p.host}:{p.port}){p.isDefault ? " · 默认" : ""}
+                  {p.name} ({p.protocol.toUpperCase()} {p.host}:{p.port}){p.isDefault ? t(" · 默认") : ""}
                 </StudioSelect.Option>
               ))}
             </StudioSelect>
           </div>
         )}
         {(taskRule.workflow.inputs?.length ?? 0) > 0 && <div className="desktop-task-inputs">
-          <h3>流程输入</h3>
+          <h3>{t("流程输入")}</h3>
           {taskRule.workflow.inputs.map((field, index) => {
             const id = `desktop-task-input-${index}`;
             const value = taskInputs[field.name] ?? "";
@@ -2003,9 +2124,9 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
               {field.description && <p id={`${id}-description`}>{field.description}</p>}
               {field.type === "boolean" ? <StudioSelect id={id} aria-label={field.name} value={value} onChange={update}
                 disabled={submittingTask} style={{ width: "100%" }}>
-                <StudioSelect.Option value="">{field.required ? "请选择" : "使用流程默认值"}</StudioSelect.Option>
-                <StudioSelect.Option value="true">是</StudioSelect.Option>
-                <StudioSelect.Option value="false">否</StudioSelect.Option>
+                <StudioSelect.Option value="">{field.required ? t("请选择") : t("使用流程默认值")}</StudioSelect.Option>
+                <StudioSelect.Option value="true">{t("是")}</StudioSelect.Option>
+                <StudioSelect.Option value="false">{t("否")}</StudioSelect.Option>
               </StudioSelect> : ["object", "array", "any"].includes(field.type) ? <textarea id={id} value={value} rows={2}
                 aria-required={field.required} onChange={(event) => update(event.target.value)}
                 aria-describedby={field.description ? `${id}-description` : undefined} disabled={submittingTask}
@@ -2018,47 +2139,50 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         </div>}
         </>}
       </Modal>}
-      {pendingTaskDelete && <Modal visible title="删除任务记录" className="workbench-modal workflow-delete-dialog"
+      {pendingTaskDelete && <Modal visible title={t("删除任务记录")} className="workbench-modal workflow-delete-dialog"
         onCancel={() => { if (!pendingTaskAction) setPendingTaskDelete(null); }} focusLock autoFocus
         footer={<div className="workflow-delete-actions">
-          <StudioButton className="studio-button" disabled={pendingTaskAction !== null} onClick={() => setPendingTaskDelete(null)}>取消</StudioButton>
+          <StudioButton className="studio-button" disabled={pendingTaskAction !== null} onClick={() => setPendingTaskDelete(null)}>{t("取消")}</StudioButton>
           <StudioButton className="studio-button workflow-delete-confirm" disabled={pendingTaskAction !== null}
             onClick={() => void handleTaskAction(pendingTaskDelete, "delete")}>
-            {pendingTaskAction ? "删除中…" : "删除"}
+            {pendingTaskAction ? t("删除中…") : t("删除")}
           </StudioButton>
         </div>}>
-        <p className="break-words">删除「{pendingTaskDelete.ruleName}」的本次执行记录？对应的执行轨迹和采集数据集也会移除。</p>
+        <p className="break-words">{t("删除「{name}」的本次执行记录？对应的执行轨迹和采集数据集也会移除。", { name: pendingTaskDelete.ruleName })}</p>
       </Modal>}
-      {pendingRuleDelete && <Modal visible title="删除流程" className="workbench-modal workflow-delete-dialog"
+      {pendingRuleDelete && <Modal visible title={t("删除流程")} className="workbench-modal workflow-delete-dialog"
         onCancel={() => { if (!deletingRule) setPendingRuleDelete(null); }} focusLock autoFocus
         footer={<div className="workflow-delete-actions">
-          <StudioButton className="studio-button" disabled={deletingRule} onClick={() => setPendingRuleDelete(null)}>取消</StudioButton>
+          <StudioButton className="studio-button" disabled={deletingRule} onClick={() => setPendingRuleDelete(null)}>{t("取消")}</StudioButton>
           <StudioButton className="studio-button workflow-delete-confirm" disabled={deletingRule || Boolean(activeAgentWorkflowIds[pendingRuleDelete.id])} onClick={async () => {
             if (activeAgentWorkflowIds[pendingRuleDelete.id]) return;
             setDeletingRule(true);
             await handleDeleteRule(pendingRuleDelete);
             setDeletingRule(false);
             setPendingRuleDelete(null);
-          }}>{deletingRule ? "删除中…" : "删除流程"}</StudioButton>
+          }}>{deletingRule ? t("删除中…") : t("删除流程")}</StudioButton>
         </div>}>
         <p className="break-words">
-          确认删除「{pendingRuleDelete.name}」？
           {(pendingRuleDelete.totalScheduleCount ?? 0) > 0
-            ? `关联的 ${pendingRuleDelete.totalScheduleCount} 个计划任务也将一并删除；`
-            : ""}
-          已提交的任务和历史记录会保留。
+            ? t("确认删除「{name}」？关联的 {count} 个计划任务也将一并删除；已提交的任务和历史记录会保留。", {
+                name: pendingRuleDelete.name,
+                count: pendingRuleDelete.totalScheduleCount ?? 0,
+              })
+            : t("确认删除「{name}」？已提交的任务和历史记录会保留。", {
+                name: pendingRuleDelete.name,
+              })}
         </p>
       </Modal>}
-      {pendingScheduleDelete && <Modal visible title="删除计划任务" className="workbench-modal workflow-delete-dialog"
+      {pendingScheduleDelete && <Modal visible title={t("删除计划任务")} className="workbench-modal workflow-delete-dialog"
         onCancel={() => { if (!deletingSchedule) setPendingScheduleDelete(null); }} focusLock autoFocus
         footer={<div className="workflow-delete-actions">
-          <StudioButton className="studio-button" disabled={deletingSchedule} onClick={() => setPendingScheduleDelete(null)}>取消</StudioButton>
+          <StudioButton className="studio-button" disabled={deletingSchedule} onClick={() => setPendingScheduleDelete(null)}>{t("取消")}</StudioButton>
           <StudioButton className="studio-button workflow-delete-confirm" disabled={deletingSchedule}
             onClick={() => void handleDeleteSchedule(pendingScheduleDelete)}>
-            {deletingSchedule ? "删除中…" : "删除计划"}
+            {deletingSchedule ? t("删除中…") : t("删除计划")}
           </StudioButton>
         </div>}>
-        <p className="break-words">确认删除计划任务「{pendingScheduleDelete.name}」？后续将不再按此计划自动下发，已产生的历史执行记录会保留。</p>
+        <p className="break-words">{t("确认删除计划任务「{name}」？后续将不再按此计划自动下发，已产生的历史执行记录会保留。", { name: pendingScheduleDelete.name })}</p>
       </Modal>}
       <ScheduleEditorModal
         visible={Boolean(scheduleModal)}
@@ -2077,7 +2201,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
           void fetchBootstrap();
           setOperationNotice({
             state: "success",
-            title: created ? `已创建计划「${record.name}」。` : `已更新计划「${record.name}」。`,
+            title: created ? t("已创建计划「{name}」。", { name: record.name }) : t("已更新计划「{name}」。", { name: record.name }),
           });
         }}
       />
@@ -2088,15 +2212,15 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         {retryMessage && <DesktopNotice feedback={{ state: "error", title: retryMessage }} />}
       </div>}
       {(visibleHumanAlerts.length > 0 || (missedSchedules.length > 0 && navTab !== "schedules")) && (
-        <div className="desktop-human-alert-stack" data-in-studio={inStudio ? "true" : undefined} role="region" aria-label="桌面运行提醒">
+        <div className="desktop-human-alert-stack" data-in-studio={inStudio ? "true" : undefined} role="region" aria-label={t("桌面运行提醒")}>
           {visibleHumanAlerts.map((item) => (
             <div key={`${item.runId}:${item.checkpoint.checkpointId}`} className="desktop-human-alert-card" role="alert">
               <div className="desktop-human-alert-copy">
                 <ShieldAlert size={16} className="shrink-0 text-[var(--warning)] mt-0.5" />
                 <div className="min-w-0">
-                  <strong title={item.ruleName}>{item.ruleName} · 等待人工介入</strong>
+                  <strong title={item.ruleName}>{t("{name} · 等待人工介入", { name: item.ruleName })}</strong>
                   <span title={item.checkpoint.instructions || item.checkpoint.title}>
-                    {item.checkpoint.title || item.checkpoint.nodeLabel || "请在实时浏览器中操作后继续"}
+                    {item.checkpoint.title || item.checkpoint.nodeLabel || t("请在实时浏览器中操作后继续")}
                   </span>
                 </div>
               </div>
@@ -2104,7 +2228,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                 className="studio-button primary-button"
                 onClick={() => void openTaskReplayDetail(item.runId, { focusCheckpoint: true })}
               >
-                <span>立即处理</span>
+                <span>{t("立即处理")}</span>
               </StudioButton>
             </div>
           ))}
@@ -2113,23 +2237,31 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
               <div className="desktop-human-alert-copy">
                 <CalendarClock size={16} className="shrink-0 text-[var(--warning)] mt-0.5" />
                 <div className="min-w-0">
-                  <strong>离线期间有 {missedSchedules.length} 个计划错过触发</strong>
+                  <strong>
+                    {missedSchedules.length === 1
+                      ? t("离线期间有 1 个计划错过触发")
+                      : t("离线期间有 {count} 个计划错过触发", { count: missedSchedules.length })}
+                  </strong>
                   <span title={missedSchedules[0]?.scheduleName}>
-                    {missedSchedules[0]?.scheduleName}
-                    {missedSchedules.length > 1 ? ` 等 ${missedSchedules.length} 项` : ""}
+                    {missedSchedules.length > 1
+                      ? t("{name} 等 {count} 项", {
+                          name: missedSchedules[0]?.scheduleName ?? "",
+                          count: missedSchedules.length,
+                        })
+                      : missedSchedules[0]?.scheduleName}
                   </span>
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <StudioButton className="studio-button" disabled={missedActionBusy} onClick={() => setNavTab("schedules")}>
-                  <span>查看</span>
+                  <span>{t("查看")}</span>
                 </StudioButton>
                 <StudioButton
                   className="studio-button primary-button"
                   disabled={missedActionBusy}
                   onClick={() => void handleRunMissedSchedules()}
                 >
-                  <span>{missedActionBusy ? "处理中" : "补跑"}</span>
+                  <span>{missedActionBusy ? t("处理中") : t("补跑")}</span>
                 </StudioButton>
               </div>
             </div>

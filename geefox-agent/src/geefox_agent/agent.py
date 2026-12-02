@@ -76,6 +76,7 @@ def build_agent_system_prompt(
     auto_schedule_prompt: bool = True,
     available_proxies: list[dict[str, Any]] | None = None,
     catalog: dict[str, Any] | None = None,
+    locale: str | None = None,
 ) -> str:
     specs = catalog if catalog and catalog.get("nodes") else load_node_specs()
     node_catalog_lines: list[str] = []
@@ -196,8 +197,16 @@ def build_agent_system_prompt(
    - 当前「Agent 偏好 · 质量测试」已关闭：搭建或修改完流程节点后，无需主动调用 `actuator_dry_run_workflow` 或 `actuator_review_output`，可直接向用户说明已完成编排的节点方案并结束（仅当用户在消息中明确要求「试跑/测试/验证」时才运行试跑）。"""
     )
 
+    locale_hint = (
+        "\n## UI Language Preference\n"
+        "The user's desktop interface language is **English (`en-US`)**. "
+        "Unless the user explicitly writes in another language, reply in clear natural English and generate English workflow names, node labels, field names, and schedule names.\n"
+        if (locale or "").strip().lower().startswith("en")
+        else ""
+    )
+
     return f"""你是 **GeeFox Agent** —— 专为 `geefox-orchestrator` 与 `geefox-actuator` 设计的浏览器爬虫规则架构师。
-{workspace_rules}{proxy_rules}{schedule_rules}
+{locale_hint}{workspace_rules}{proxy_rules}{schedule_rules}
 
 ## 节点可用性、多方案提问与非浏览器能力规则（必须遵守）
 - **节点状态感知与配置引导**：上方目录中标为 `[AVAILABLE]` 的节点可直接编排使用；标为 `[UNAVAILABLE | ...]` 的节点当前尚未配置或被停用，**严禁将其传入 `canvas_upsert_node`**。
@@ -269,6 +278,7 @@ class GeeFoxRuleAgent:
         workflow_operations: WorkflowOperations | None = None,
         workspace_session_id: str | None = None,
         schedules_enabled: bool | None = None,
+        locale: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         cfg_dict = self.settings.model_dump()
         if llm_override:
@@ -343,6 +353,7 @@ class GeeFoxRuleAgent:
                 auto_schedule_prompt=auto_schedule_prompt,
                 available_proxies=available_proxies,
                 catalog=catalog or None,
+                locale=locale,
             )},
             *messages,
         ]
@@ -434,6 +445,7 @@ class GeeFoxRuleAgent:
                                 auto_schedule_prompt=auto_schedule_prompt,
                                 available_proxies=available_proxies,
                                 catalog=catalog or None,
+                                locale=locale,
                             )
                             conv[0] = {"role": "system", "content": updated_prompt}
                         elif action == "rename" and operation["workflowId"] == active.id:

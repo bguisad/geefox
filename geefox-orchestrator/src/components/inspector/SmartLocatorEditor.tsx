@@ -4,6 +4,7 @@ import { Input } from "@arco-design/web-react";
 import { StudioSelect as Select } from "@/components/ui/StudioSelect";
 import React, { useState } from "react";
 import { Crosshair, Loader2, Plus, SlidersHorizontal, Sparkles, Trash2 } from "lucide-react";
+import { useI18n } from "@/i18n";
 import { SmartLocator } from "@/protocol/types";
 import { ScopeGroup } from "@/engine/scopeAnalyzer";
 import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
@@ -18,6 +19,7 @@ interface Props {
 }
 
 export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick }: Props) {
+  const { t, translateRuntimeMessage } = useI18n();
   const loc: SmartLocator = {
     strategy: "css",
     selector: "",
@@ -53,7 +55,7 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ locator: loc, captureScreenshot: true }),
       });
-      if (!resp.ok) throw new Error(`定位测试失败（HTTP ${resp.status}）`);
+      if (!resp.ok) throw new Error(t("定位测试失败（HTTP {status}）", { status: resp.status }));
       const data = await resp.json();
       setTestResult(data);
       if (data.screenshotBase64) {
@@ -61,7 +63,11 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
         state.setCenterView("browser");
       }
     } catch (err: any) {
-      setTestResult({ matchedCount: 0, samples: [], error: err?.message || "未连接 Actuator 服务" });
+      setTestResult({
+        matchedCount: 0,
+        samples: [],
+        error: err?.message ? translateRuntimeMessage(err.message) : t("未连接 Actuator 服务"),
+      });
     } finally {
       setTesting(false);
       state.setIsRunning(false);
@@ -79,7 +85,7 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
             onClick={onPick ?? (() =>
               startElementPicker((picked, _choice, strategy) => {
                 const selector = strategy === "xpath" ? picked.xpathSelector : picked.cssSelector;
-                if (!selector) return "此元素没有可用的选择器。";
+                if (!selector) return t("此元素没有可用的选择器。");
                 onChange({
                   ...loc, strategy, selector,
                   frameChain: picked.frameChain ?? [], withinScope: "page",
@@ -87,9 +93,9 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
               }, { strategy: loc.strategy === "xpath" ? "xpath" : "css" })
             )}
             className="studio-button inspector-field-action"
-            title="从浏览器预览点选网页元素"
+            title={t("从浏览器预览点选网页元素")}
           >
-            <Crosshair className="h-3 w-3" /> 画面点选
+            <Crosshair className="h-3 w-3" /> {t("画面点选")}
           </StudioButton>
           <StudioButton
             type="button"
@@ -98,7 +104,7 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
             className="studio-button inspector-field-action"
           >
             {testing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
-            真机测试
+            {t("真机测试")}
           </StudioButton>
         </div>
       </div>
@@ -108,7 +114,7 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
         <Select
           value={loc.strategy}
           onChange={(strategy) => onChange({ ...loc, strategy: strategy as SmartLocator["strategy"] })}
-          aria-label={`${label}策略`}
+          aria-label={t("{label}策略", { label })}
           options={[
             { value: "css", label: "CSS" }, { value: "xpath", label: "XPath" }, { value: "role", label: "Role" },
             { value: "text", label: "Text" }, { value: "label", label: "Label" },
@@ -128,13 +134,13 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
                 : "article.card, a.next..."
             }
             className="w-full font-mono"
-            aria-label={`${label}选择器`}
+            aria-label={t("{label}选择器", { label })}
           />
           <StudioButton
             type="button"
             onClick={() => setShowVarPicker(!showVarPicker)}
             className="studio-button inspector-field-action font-mono"
-            title="插入动态变量" aria-label="选择器插入变量" aria-expanded={showVarPicker}
+            title={t("插入动态变量")} aria-label={t("选择器插入变量")} aria-expanded={showVarPicker}
           >
             {"{x}"}
           </StudioButton>
@@ -145,7 +151,7 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
         <input
           value={loc.roleName || ""}
           onChange={(e) => onChange({ ...loc, roleName: e.target.value })}
-          placeholder="无障碍名称 (name)，如：下一页 / 登录"
+          placeholder={t("无障碍名称 (name)，如：下一页 / 登录")}
           className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200"
         />
       )}
@@ -163,40 +169,41 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
 
       <Disclosure label={<>
         <SlidersHorizontal size={13} aria-hidden="true" />
-        高级定位选项{loc.fallbacks?.length ? ` · ${loc.fallbacks.length} 个备选` : ""}
+        {t("高级定位选项")}
+        {loc.fallbacks?.length ? t(" · {count} 个备选", { count: loc.fallbacks.length }) : ""}
       </>}>
         <div className="space-y-2 rounded-lg border border-slate-800/90 bg-slate-900/60 p-2.5 text-xs">
           <div className="inspector-form-grid">
             <div>
-              <label className="block text-[10px] text-slate-400 mb-1">查找基准作用域</label>
+              <label className="block text-[10px] text-slate-400 mb-1">{t("查找基准作用域")}</label>
               <Select
                 value={loc.withinScope || "page"}
                 onChange={(nextValue) => onChange({ ...loc, withinScope: nextValue as any })}
                 className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
               >
-                <Select.Option value="page">整页文档 (Page)</Select.Option>
-                <Select.Option value="loopElement">元素遍历当前项 ($loopEl)</Select.Option>
+                <Select.Option value="page">{t("整页文档 (Page)")}</Select.Option>
+                <Select.Option value="loopElement">{t("元素遍历当前项 ($loopEl)")}</Select.Option>
               </Select>
             </div>
 
             <div>
-              <label className="block text-[10px] text-slate-400 mb-1">多匹配选取策略 (nth)</label>
+              <label className="block text-[10px] text-slate-400 mb-1">{t("多匹配选取策略 (nth)")}</label>
               <Select
                 value={loc.nth || "first"}
                 onChange={(nextValue) => onChange({ ...loc, nth: nextValue as any })}
                 className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
               >
-                <Select.Option value="first">第 1 个 (first)</Select.Option>
-                <Select.Option value="last">最后一个 (last)</Select.Option>
-                <Select.Option value="index">指定下标 (index)</Select.Option>
-                <Select.Option value="all">全部元素集合 (all)</Select.Option>
+                <Select.Option value="first">{t("第 1 个 (first)")}</Select.Option>
+                <Select.Option value="last">{t("最后一个 (last)")}</Select.Option>
+                <Select.Option value="index">{t("指定下标 (index)")}</Select.Option>
+                <Select.Option value="all">{t("全部元素集合 (all)")}</Select.Option>
               </Select>
             </div>
           </div>
 
           {loc.nth === "index" && (
             <div>
-              <label className="block text-[10px] text-slate-400 mb-1">元素下标 (从 0 开始)</label>
+              <label className="block text-[10px] text-slate-400 mb-1">{t("元素下标 (从 0 开始)")}</label>
               <input
                 type="number"
                 value={loc.index ?? 0}
@@ -208,16 +215,16 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
 
           <div className="inspector-form-grid">
             <div>
-              <label className="block text-[10px] text-slate-400 mb-1">包含文本过滤 (hasText)</label>
+              <label className="block text-[10px] text-slate-400 mb-1">{t("包含文本过滤 (hasText)")}</label>
               <input
                 value={loc.hasText || ""}
                 onChange={(e) => onChange({ ...loc, hasText: e.target.value })}
-                placeholder="仅保留含此文字的元素"
+                placeholder={t("仅保留含此文字的元素")}
                 className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-200"
               />
             </div>
             <div>
-              <label className="block text-[10px] text-slate-400 mb-1">穿透 iframe 选择器链 (逗号分隔)</label>
+              <label className="block text-[10px] text-slate-400 mb-1">{t("穿透 iframe 选择器链 (逗号分隔)")}</label>
               <input
                 value={(loc.frameChain || []).join(", ")}
                 onChange={(e) =>
@@ -241,13 +248,13 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
               checked={Boolean(loc.visibleOnly)}
               onChange={(e) => onChange({ ...loc, visibleOnly: e.target.checked })}
             />
-            仅匹配当前可见元素 (visible=true)
+            {t("仅匹配当前可见元素 (visible=true)")}
           </label>
 
           {/* Fallback Selectors */}
           <div className="border-t border-slate-800 pt-2 space-y-1.5">
             <div className="inspector-subform-heading">
-              <span className="text-[10px] text-slate-400">候选降级选择器 (主选择器匹配为 0 时依次尝试)</span>
+              <span className="text-[10px] text-slate-400">{t("候选降级选择器 (主选择器匹配为 0 时依次尝试)")}</span>
               <StudioButton
                 type="button"
                 onClick={() =>
@@ -258,7 +265,7 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
                 }
                 className="flex items-center gap-0.5 text-[10px] text-blue-400 hover:text-blue-300"
               >
-                <Plus className="h-3 w-3" /> 添加备选
+                <Plus className="h-3 w-3" /> {t("添加备选")}
               </StudioButton>
             </div>
             {(loc.fallbacks || []).map((fb, idx) => (
@@ -283,7 +290,7 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
                     next[idx] = { ...fb, selector: e.target.value };
                     onChange({ ...loc, fallbacks: next });
                   }}
-                  placeholder="备选选择器..."
+                  placeholder={t("备选选择器...")}
                   className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px]"
                 />
                 <StudioButton
@@ -294,7 +301,7 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
                       fallbacks: (loc.fallbacks || []).filter((_, i) => i !== idx),
                     })
                   }
-                  className="studio-icon-button inspector-delete" aria-label="删除备选选择器"
+                  className="studio-icon-button inspector-delete" aria-label={t("删除备选选择器")}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </StudioButton>
@@ -311,15 +318,15 @@ export function SmartLocatorEditor({ label, value, onChange, scopeGroups, onPick
           data-status={testResult.error ? "error" : testResult.matchedCount > 0 ? "success" : "empty"}
         >
           {testResult.error ? (
-            <div>定位测试异常: {testResult.error}</div>
+            <div>{t("定位测试异常: {error}", { error: translateRuntimeMessage(testResult.error) })}</div>
           ) : (
             <>
               <div className="font-semibold">
-                真机命中元素数: {testResult.matchedCount}
+                {t("真机命中元素数: {count}", { count: testResult.matchedCount })}
               </div>
               {testResult.samples?.slice(0, 3).map((s, i) => (
                 <div key={i} className="truncate font-mono text-[10px] text-slate-300">
-                  [{i}] &lt;{s.tag}&gt; {s.text || s.href || "(空文本)"}
+                  [{i}] &lt;{s.tag}&gt; {s.text || s.href || t("(空文本)")}
                 </div>
               ))}
             </>

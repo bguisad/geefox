@@ -19,6 +19,7 @@ import {
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
 import { StudioPagination } from "@/components/ui/StudioPagination";
+import { useI18n } from "@/i18n";
 import { DesktopPageHeading } from "./DesktopPageHeading";
 import type { DesktopCloseBehavior } from "./desktopPreferences";
 import {
@@ -44,15 +45,16 @@ const STATUS_OPTIONS: ReadonlyArray<{ value: ScheduleStatusFilter; label: string
 ];
 
 function ScheduleStatusTag({ status }: { status: ScheduleStatus }) {
+  const { t } = useI18n();
   switch (status) {
     case "active":
-      return <span className="desktop-badge desktop-badge-success"><Clock size={11} />生效中</span>;
+      return <span className="desktop-badge desktop-badge-success"><Clock size={11} />{t("生效中")}</span>;
     case "paused":
-      return <span className="desktop-badge desktop-badge-neutral">已暂停</span>;
+      return <span className="desktop-badge desktop-badge-neutral">{t("已暂停")}</span>;
     case "completed":
-      return <span className="desktop-badge desktop-badge-accent"><CheckCircle2 size={11} />已完成</span>;
+      return <span className="desktop-badge desktop-badge-accent"><CheckCircle2 size={11} />{t("已完成")}</span>;
     case "missed":
-      return <span className="desktop-badge desktop-badge-warning"><AlertTriangle size={11} />已错过</span>;
+      return <span className="desktop-badge desktop-badge-warning"><AlertTriangle size={11} />{t("已错过")}</span>;
   }
 }
 
@@ -93,6 +95,7 @@ export function ScheduleManagerView({
   onOpenGeneralSettings: () => void;
   onOpenScheduleSettings: () => void;
 }) {
+  const { t, locale, translateRuntimeMessage } = useI18n();
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<ScheduleStatusFilter>("all");
   const [page, setPage] = useState(1);
@@ -126,16 +129,16 @@ export function ScheduleManagerView({
   const nextSchedule = schedules.find((s) => s.enabled && s.status === "active" && s.nextRunAt) ?? null;
 
   return (
-    <section className="desktop-page-view desktop-schedule-view" aria-label="计划任务">
+    <section className="desktop-page-view desktop-schedule-view" aria-label={t("计划任务")}>
       <DesktopPageHeading
-        title="计划任务"
-        description="将采集流程按单次定时、固定间隔、日期时段窗口或 Cron 表达式自动周期下发。"
+        title={t("计划任务")}
+        description={t("将采集流程按单次定时、固定间隔、日期时段窗口或 Cron 表达式自动周期下发。")}
       />
 
       <div className="desktop-kpi-grid desktop-schedule-kpi-grid">
         <div className="desktop-surface-card desktop-kpi-card">
           <div className="desktop-kpi-body">
-            <div className="desktop-kpi-label">生效中计划</div>
+            <div className="desktop-kpi-label">{t("生效中计划")}</div>
             <div className="desktop-kpi-value text-[var(--accent-ink)]">{stats.active}</div>
           </div>
           <span className="desktop-kpi-icon" data-tone="accent" aria-hidden="true">
@@ -144,7 +147,7 @@ export function ScheduleManagerView({
         </div>
         <div className="desktop-surface-card desktop-kpi-card">
           <div className="desktop-kpi-body">
-            <div className="desktop-kpi-label">已暂停 / 已结束</div>
+            <div className="desktop-kpi-label">{t("已暂停 / 已结束")}</div>
             <div className="desktop-kpi-value">{stats.paused + stats.completed + stats.missed}</div>
           </div>
           <span className="desktop-kpi-icon" data-tone="neutral" aria-hidden="true">
@@ -153,8 +156,12 @@ export function ScheduleManagerView({
         </div>
         <div className="desktop-surface-card desktop-kpi-card">
           <div className="desktop-kpi-body">
-            <div className="desktop-kpi-label">累计自动下发</div>
-            <div className="desktop-kpi-value text-[var(--success)]">{stats.totalRuns} 次</div>
+            <div className="desktop-kpi-label">{t("累计自动下发")}</div>
+            <div className="desktop-kpi-value text-[var(--success)]">
+              {stats.totalRuns === 1 && locale === "en-US"
+                ? t("1 次")
+                : t("{count} 次").replace("{count}", () => String(stats.totalRuns))}
+            </div>
           </div>
           <span className="desktop-kpi-icon" data-tone="success" aria-hidden="true">
             <Repeat size={18} />
@@ -162,9 +169,9 @@ export function ScheduleManagerView({
         </div>
         <div className="desktop-surface-card desktop-kpi-card">
           <div className="desktop-kpi-body">
-            <div className="desktop-kpi-label">最近一次触发</div>
+            <div className="desktop-kpi-label">{t("最近一次触发")}</div>
             <div className="desktop-kpi-value text-base truncate" title={nextSchedule ? nextSchedule.name : undefined}>
-              {nextSchedule?.nextRunAt ? formatCountdown(nextSchedule.nextRunAt, nowMs) : "暂无待触发计划"}
+              {nextSchedule?.nextRunAt ? formatCountdown(nextSchedule.nextRunAt, nowMs) : t("暂无待触发计划")}
             </div>
             {nextSchedule?.nextRunAt && (
               <div className="text-[11px] text-[var(--muted)] truncate mt-0.5">
@@ -179,27 +186,27 @@ export function ScheduleManagerView({
       </div>
 
       {missedSchedules.length > 0 && (
-        <div className="desktop-schedule-missed-alert" role="region" aria-label="离线错过计划提醒">
+        <div className="desktop-schedule-missed-alert" role="region" aria-label={t("离线错过计划提醒")}>
           <div className="desktop-schedule-missed-head">
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle size={15} className="shrink-0 text-[var(--warning)]" />
               <span className="text-xs font-semibold">
-                离线或休眠期间有 {missedSchedules.length} 个计划任务错过触发，是否立即补跑 1 次？
+                {t("离线或休眠期间有 {count} 个计划任务错过触发，是否立即补跑 1 次？").replace("{count}", () => String(missedSchedules.length))}
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <StudioButton className="studio-button" disabled={missedActionBusy} onClick={onOpenScheduleSettings}>
-                调度设置
+                {t("调度设置")}
               </StudioButton>
               <StudioButton className="studio-button" disabled={missedActionBusy} onClick={() => onDismissMissedSchedules()}>
-                全部忽略
+                {t("全部忽略")}
               </StudioButton>
               <StudioButton
                 className="studio-button primary-button"
                 disabled={missedActionBusy}
                 onClick={() => onRunMissedSchedules()}
               >
-                {missedActionBusy ? "处理中…" : "全部补跑"}
+                {missedActionBusy ? t("处理中…") : t("全部补跑")}
               </StudioButton>
             </div>
           </div>
@@ -209,13 +216,15 @@ export function ScheduleManagerView({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <strong className="text-xs truncate">{item.scheduleName}</strong>
-                    {item.reason === "sleep_wake" && <span className="desktop-badge desktop-badge-neutral">休眠唤醒</span>}
+                    {item.reason === "sleep_wake" && <span className="desktop-badge desktop-badge-neutral">{t("休眠唤醒")}</span>}
                     {item.missedCount > 1 && (
-                      <span className="desktop-badge desktop-badge-warning">错过 {item.missedCount} 次</span>
+                      <span className="desktop-badge desktop-badge-warning">
+                        {t("错过 {count} 次").replace("{count}", () => String(item.missedCount))}
+                      </span>
                     )}
                   </div>
                   <div className="text-[11px] text-[var(--muted)] truncate">
-                    {item.ruleName} · 应触发：{formatScheduleDateTime(item.scheduledAt)}
+                    {item.ruleName} · {t("应触发：{time}").replace("{time}", () => formatScheduleDateTime(item.scheduledAt))}
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -224,14 +233,14 @@ export function ScheduleManagerView({
                     disabled={missedActionBusy}
                     onClick={() => onDismissMissedSchedules([item.scheduleId])}
                   >
-                    忽略
+                    {t("忽略")}
                   </StudioButton>
                   <StudioButton
                     className="studio-button"
                     disabled={missedActionBusy}
                     onClick={() => onRunMissedSchedules([item.scheduleId])}
                   >
-                    补跑 1 次
+                    {t("补跑 1 次")}
                   </StudioButton>
                 </div>
               </div>
@@ -245,11 +254,11 @@ export function ScheduleManagerView({
           <div className="flex items-center gap-2 min-w-0">
             <AlertTriangle size={15} className="shrink-0 text-[var(--warning)]" />
             <span className="text-xs">
-              当前退出默认行为为「退出程序」，关闭主窗口后计划任务将停止计时；建议改为「最小化程序」保持后台托盘运行。
+              {t("当前退出默认行为为「退出程序」，关闭主窗口后计划任务将停止计时；建议改为「最小化程序」保持后台托盘运行。")}
             </span>
           </div>
           <StudioButton className="studio-button shrink-0" onClick={onOpenGeneralSettings}>
-            前往设置
+            {t("前往设置")}
           </StudioButton>
         </div>
       )}
@@ -261,39 +270,39 @@ export function ScheduleManagerView({
               <Search size={14} />
               <input
                 type="text"
-                placeholder="搜索计划名称、关联流程或触发规则..."
-                aria-label="搜索计划任务"
+                placeholder={t("搜索计划名称、关联流程或触发规则...")}
+                aria-label={t("搜索计划任务")}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
             </div>
             <StudioSelect
-              aria-label="计划状态"
+              aria-label={t("计划状态")}
               className="desktop-task-status-filter"
               value={statusFilter}
               onChange={(val: ScheduleStatusFilter) => setStatusFilter(val)}
             >
               {STATUS_OPTIONS.map((opt) => (
-                <StudioSelect.Option key={opt.value} value={opt.value}>{opt.label}</StudioSelect.Option>
+                <StudioSelect.Option key={opt.value} value={opt.value}>{t(opt.label)}</StudioSelect.Option>
               ))}
             </StudioSelect>
           </div>
           <StudioButton className="studio-button primary-button" aria-haspopup="dialog" onClick={onCreateSchedule}>
-            <Plus size={14} aria-hidden="true" /><span>新建计划任务</span>
+            <Plus size={14} aria-hidden="true" /><span>{t("新建计划任务")}</span>
           </StudioButton>
         </div>
 
-        <div className="desktop-task-table-scroll" tabIndex={0} role="region" aria-label="计划任务列表" data-empty={filtered.length === 0}>
+        <div className="desktop-task-table-scroll" tabIndex={0} role="region" aria-label={t("计划任务列表")} data-empty={filtered.length === 0}>
           <table className="desktop-task-table desktop-schedule-table">
             <thead>
               <tr>
-                <th>启用</th>
-                <th>计划名称 / 关联流程</th>
-                <th>触发规则</th>
-                <th>下次触发</th>
-                <th>最近执行结果</th>
-                <th>统计</th>
-                <th className="text-right">操作</th>
+                <th>{t("启用")}</th>
+                <th>{t("计划名称 / 关联流程")}</th>
+                <th>{t("触发规则")}</th>
+                <th>{t("下次触发")}</th>
+                <th>{t("最近执行结果")}</th>
+                <th>{t("统计")}</th>
+                <th className="text-right">{t("操作")}</th>
               </tr>
             </thead>
             <tbody>
@@ -308,7 +317,7 @@ export function ScheduleManagerView({
                           size="small"
                           checked={sch.enabled}
                           disabled={toggleDisabled}
-                          aria-label={`启用计划 ${sch.name}`}
+                          aria-label={t("启用计划 {name}").replace("{name}", () => sch.name)}
                           onChange={(checked) => onToggleEnabled(sch, checked)}
                         />
                         <ScheduleStatusTag status={sch.status} />
@@ -319,21 +328,23 @@ export function ScheduleManagerView({
                       <div className="text-[11px] text-[var(--muted)] mt-0.5 flex items-center gap-1.5 flex-wrap">
                         <span>{sch.ruleName}</span>
                         <span>·</span>
-                        <span>{sch.runtimeName || "默认环境"}</span>
+                        <span>{sch.runtimeName || t("默认环境")}</span>
                         {sch.proxyMode && sch.proxyMode !== "inherit" && (
                           <span className="desktop-badge desktop-badge-neutral">
                             {sch.proxyName || sch.proxyMode}
                           </span>
                         )}
                         {sch.createdBy === "agent" && (
-                          <span className="desktop-badge desktop-badge-accent">Agent 创建</span>
+                          <span className="desktop-badge desktop-badge-accent">{t("Agent 创建")}</span>
                         )}
                       </div>
                     </td>
                     <td>
-                      <div className="font-medium text-[var(--fg)]">{sch.summary}</div>
+                      <div className="font-medium text-[var(--fg)]">
+                        {sch.summary ? translateRuntimeMessage(sch.summary) : sch.summary}
+                      </div>
                       <div className="text-[11px] text-[var(--muted)] mt-0.5">
-                        {SCHEDULE_MODE_LABELS[sch.mode]} · {sch.overlapPolicy === "queue" ? "重叠时排队" : "重叠时跳过本次"}
+                        {t(SCHEDULE_MODE_LABELS[sch.mode])} · {sch.overlapPolicy === "queue" ? t("重叠时排队") : t("重叠时跳过本次")}
                       </div>
                     </td>
                     <td className="tabular-nums">
@@ -348,16 +359,16 @@ export function ScheduleManagerView({
                     </td>
                     <td onClick={(e) => e.stopPropagation()}>
                       {sch.lastTriggerStatus === "skipped_overlap" ? (
-                        <span className="desktop-badge desktop-badge-warning" title={sch.lastError || undefined}>
-                          跳过本次（上次未结束）
+                        <span className="desktop-badge desktop-badge-warning" title={sch.lastError ? translateRuntimeMessage(sch.lastError) : undefined}>
+                          {t("跳过本次（上次未结束）")}
                         </span>
                       ) : sch.lastTriggerStatus === "error" ? (
-                        <span className="desktop-badge desktop-badge-danger" title={sch.lastError || undefined}>
-                          <XCircle size={11} />触发失败
+                        <span className="desktop-badge desktop-badge-danger" title={sch.lastError ? translateRuntimeMessage(sch.lastError) : undefined}>
+                          <XCircle size={11} />{t("触发失败")}
                         </span>
                       ) : sch.lastTriggerStatus === "missed" ? (
-                        <span className="desktop-badge desktop-badge-warning" title={sch.lastError || undefined}>
-                          已错过触发
+                        <span className="desktop-badge desktop-badge-warning" title={sch.lastError ? translateRuntimeMessage(sch.lastError) : undefined}>
+                          {t("已错过触发")}
                         </span>
                       ) : sch.lastRunId ? (
                         <button
@@ -370,25 +381,37 @@ export function ScheduleManagerView({
                               : sch.lastRunStatus === "failed" ? "desktop-badge-danger"
                                 : "desktop-badge-accent"
                           }`}>
-                            {sch.lastRunStatus === "completed" ? `已完成 · ${sch.lastRunRows ?? 0} 条`
-                              : sch.lastRunStatus === "failed" ? "执行失败"
-                                : sch.lastRunStatus || "已下发"}
+                            {sch.lastRunStatus === "completed"
+                              ? t("已完成 · {count} 条").replace("{count}", () => String(sch.lastRunRows ?? 0))
+                              : sch.lastRunStatus === "failed"
+                                ? t("执行失败")
+                                : sch.lastRunStatus
+                                  ? translateRuntimeMessage(sch.lastRunStatus)
+                                  : t("已下发")}
                           </span>
                         </button>
                       ) : (
-                        <span className="text-[var(--muted)]">尚未触发</span>
+                        <span className="text-[var(--muted)]">{t("尚未触发")}</span>
                       )}
                     </td>
                     <td className="tabular-nums text-[var(--muted)]">
-                      <div>已触发 {sch.runCount} 次</div>
-                      {sch.skipCount > 0 && <div className="text-[11px]">跳过 {sch.skipCount} 次</div>}
+                      <div>
+                        {sch.runCount === 1 && locale === "en-US"
+                          ? t("已触发 1 次")
+                          : t("已触发 {count} 次").replace("{count}", () => String(sch.runCount))}
+                      </div>
+                      {sch.skipCount > 0 && (
+                        <div className="text-[11px]">
+                          {t("跳过 {count} 次").replace("{count}", () => String(sch.skipCount))}
+                        </div>
+                      )}
                     </td>
                     <td className="text-right" onClick={(e) => e.stopPropagation()}>
                       <div className="inline-flex items-center justify-end gap-1">
                         <StudioButton
                           className="studio-icon-button desktop-action-accent"
-                          title="立即执行"
-                          aria-label={`立即执行 ${sch.name}`}
+                          title={t("立即执行")}
+                          aria-label={t("立即执行 {name}").replace("{name}", () => sch.name)}
                           disabled={busy}
                           onClick={() => onRunNow(sch)}
                         >
@@ -396,8 +419,8 @@ export function ScheduleManagerView({
                         </StudioButton>
                         <StudioButton
                           className="studio-icon-button"
-                          title="编辑计划"
-                          aria-label={`编辑计划 ${sch.name}`}
+                          title={t("编辑计划")}
+                          aria-label={t("编辑计划 {name}").replace("{name}", () => sch.name)}
                           disabled={busy}
                           onClick={() => onEditSchedule(sch)}
                         >
@@ -405,8 +428,8 @@ export function ScheduleManagerView({
                         </StudioButton>
                         <StudioButton
                           className="studio-icon-button desktop-action-danger"
-                          title="删除计划"
-                          aria-label={`删除计划 ${sch.name}`}
+                          title={t("删除计划")}
+                          aria-label={t("删除计划 {name}").replace("{name}", () => sch.name)}
                           disabled={busy}
                           onClick={() => onDeleteSchedule(sch)}
                         >
@@ -425,13 +448,13 @@ export function ScheduleManagerView({
               <div className="grid justify-items-center gap-2">
                 <CalendarClock size={26} className="text-[var(--muted-quiet)]" />
                 <p className="m-0">
-                  {loading ? "正在加载计划任务…"
-                    : schedules.length ? "没有匹配的计划任务。"
-                      : "暂无计划任务，点击右上角「新建计划任务」即可设置定时自动运行。"}
+                  {loading ? t("正在加载计划任务…")
+                    : schedules.length ? t("没有匹配的计划任务。")
+                      : t("暂无计划任务，点击右上角「新建计划任务」即可设置定时自动运行。")}
                 </p>
                 {!loading && !schedules.length && (
                   <StudioButton className="studio-button primary-button" onClick={onCreateSchedule}>
-                    <Plus size={14} /><span>新建计划任务</span>
+                    <Plus size={14} /><span>{t("新建计划任务")}</span>
                   </StudioButton>
                 )}
               </div>
@@ -442,11 +465,11 @@ export function ScheduleManagerView({
           <StudioPagination
             as="footer"
             className="desktop-pagination"
-            ariaLabel="计划任务分页"
+            ariaLabel={t("计划任务分页")}
             page={visiblePage}
             totalPages={totalPages}
             totalItems={filtered.length}
-            itemUnit="条计划"
+            itemUnit={t("条计划")}
             onPageChange={setPage}
           />
         )}

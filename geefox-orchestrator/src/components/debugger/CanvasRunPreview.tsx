@@ -3,6 +3,7 @@ import { usePreviewStream } from "./usePreviewStream";
 import { Card } from "@arco-design/web-react";
 import { Expand, Grip, LoaderCircle, Minus, Monitor } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
+import { useI18n, t } from "@/i18n";
 import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 
 const GUTTER = 8;
@@ -47,6 +48,7 @@ function resizeBox(box: PreviewBox, edge: Edge, dx: number, dy: number, area: HT
 export function CanvasRunPreview({ workspace, suppressed }: {
   workspace: RefObject<HTMLElement | null>; suppressed: boolean;
 }) {
+  useI18n();
   const busy = useWorkflowStore((s) => s.isRunning || isAgentEditing(s));
   const canvas = useWorkflowStore((s) => s.centerView === "flow");
   const sessionId = useWorkflowStore((s) => s.sessionId);
@@ -128,7 +130,7 @@ export function CanvasRunPreview({ workspace, suppressed }: {
 
   if (!busy || !canvas || suppressed) return null;
   if (dismissed) return <StudioButton className="floating-panel panel-launcher preview-launcher"
-    data-canvas-obstacle onClick={() => setDismissed(false)}><Monitor size={15} /> 实时预览</StudioButton>;
+    data-canvas-obstacle onClick={() => setDismissed(false)}><Monitor size={15} /> {t("实时预览")}</StudioButton>;
   const hasPicture = (stream.frame || frame) && url && url !== "about:blank";
   return <div ref={preview} className="canvas-run-preview floating-panel" data-canvas-obstacle
     data-positioned={Boolean(placement)}
@@ -147,29 +149,29 @@ export function CanvasRunPreview({ workspace, suppressed }: {
     onLostPointerCapture={(event) => {
       if (event.pointerId === gesture.current?.pointerId) gesture.current = null;
     }}>
-    <Card size="small" title={<span><Monitor size={14} /> 浏览器实况</span>}
+    <Card size="small" title={<span><Monitor size={14} /> {t("浏览器实况")}</span>}
     extra={<div className="flex items-center gap-0.5">
-      <StudioButton className="pip-action" aria-label="打开完整浏览器预览" title="打开完整浏览器预览"
+      <StudioButton className="pip-action" aria-label={t("打开完整浏览器预览")} title={t("打开完整浏览器预览")}
         onClick={() => useWorkflowStore.getState().setCenterView("browser")}><Expand size={13} /></StudioButton>
-      <StudioButton className="pip-action" aria-label="收起实时预览" title="收起实时预览" onClick={() => setDismissed(true)}><Minus size={14} /></StudioButton>
+      <StudioButton className="pip-action" aria-label={t("收起实时预览")} title={t("收起实时预览")} onClick={() => setDismissed(true)}><Minus size={14} /></StudioButton>
     </div>}>
     <div className="mini-preview-image">
-      <canvas ref={stream.canvasRef} hidden={!stream.frame} role="img" aria-label="运行中的浏览器画面"
+      <canvas ref={stream.canvasRef} hidden={!stream.frame} role="img" aria-label={t("运行中的浏览器画面")}
         data-preview-source={stream.frame?.source} />
-      {!stream.frame && (hasPicture ? <img src={`data:image/jpeg;base64,${frame}`} alt="运行中的浏览器截图" draggable={false} />
-        : <span>等待浏览器画面</span>)}
+      {!stream.frame && (hasPicture ? <img src={`data:image/jpeg;base64,${frame}`} alt={t("运行中的浏览器截图")} draggable={false} />
+        : <span>{t("等待浏览器画面")}</span>)}
     </div>
     <div className="mini-preview-status">
       <span className="mini-preview-running" role="status">
-        <LoaderCircle size={13} aria-hidden="true" />运行中<span className="preview-running-dots" aria-hidden="true">...</span>
+        <LoaderCircle size={13} aria-hidden="true" />{t("运行中")}<span className="preview-running-dots" aria-hidden="true">...</span>
       </span>
       {hasPicture && <span className="mini-preview-url" data-tooltip={url}>{url.replace(/^https?:\/\//, "")}</span>}
     </div>
   </Card>
     {RESIZE_EDGES.filter((edge) => edge !== "se").map((edge) => <div key={edge} className="preview-resize-handle"
       data-edge={edge} aria-hidden="true" onPointerDown={(event) => beginGesture(event, edge)} />)}
-    <StudioButton type="button" className="preview-resize-handle" data-edge="se" aria-label="调整浏览器实况大小"
-      title="拖动边框缩放，也可使用方向键" onPointerDown={(event) => beginGesture(event, "se")}
+    <StudioButton type="button" className="preview-resize-handle" data-edge="se" aria-label={t("调整浏览器实况大小")}
+      title={t("拖动边框缩放，也可使用方向键")} onPointerDown={(event) => beginGesture(event, "se")}
       onKeyDown={(event) => {
         const delta = { ArrowRight: [24, 0], ArrowDown: [0, 24], ArrowLeft: [-24, 0], ArrowUp: [0, -24] }[event.key];
         if (!delta) return;

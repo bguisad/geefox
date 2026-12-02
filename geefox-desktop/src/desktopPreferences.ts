@@ -1,4 +1,5 @@
 import { readPreference, savePreference } from "@/engine/appearance";
+import { normalizeLanguagePreference, type LanguagePreference } from "@/i18n";
 
 export type DesktopPage = "rules" | "tasks" | "schedules" | "data" | "runtime" | "proxies" | "settings";
 export type DesktopTheme = "system" | "light" | "dark";
@@ -7,6 +8,7 @@ export type DesktopCloseBehavior = "minimize" | "quit";
 
 export interface DesktopGeneralSettings {
   theme: DesktopTheme;
+  language: LanguagePreference;
   menuPosition: DesktopMenuPosition;
   gpuAcceleration: boolean;
   startupPage: DesktopPage | "last";
@@ -49,6 +51,7 @@ export function readDesktopGeneralSettings(): DesktopGeneralSettings {
   const theme = saved?.theme;
   return {
     theme: theme === "light" || theme === "dark" ? theme : "system",
+    language: normalizeLanguagePreference(saved?.language),
     menuPosition: saved?.menuPosition === "top" ? "top" : "left",
     gpuAcceleration: saved?.gpuAcceleration !== false,
     startupPage: saved?.startupPage === "last" ? "last" : normalizeDesktopPage(saved?.startupPage),

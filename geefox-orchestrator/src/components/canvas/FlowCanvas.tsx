@@ -16,6 +16,7 @@ import { ActionNodeCard, ContainerNodeCard, branchPortY, nodeCardHeight, NODE_CA
 import { fromFlowgram, scopeSize, sourcePort, toFlowgram } from "./flowgramDocument";
 import { prepareComposite, type CompositeDraft } from "@/engine/compositeDraft";
 import { CompositeNodeDialog } from "./CompositeNodeDialog";
+import { useI18n } from "@/i18n";
 
 const MIN_ZOOM = 0.08;
 const MAX_ZOOM = 1.8;
@@ -188,6 +189,7 @@ const DRAG_CLICK_SUPPRESS_MS = 250;
 let lastNodeDragAt = 0;
 
 function WorkflowCard({ node }: WorkflowNodeProps) {
+  useI18n();
   const data = useWorkflowStore((s) => s.workflow.nodes.find((entry) => entry.id === node.id));
   const selected = useWorkflowStore((s) => s.selectedNodeId === node.id);
   const collapsed = useWorkflowStore((s) => s.collapsedContainers.has(node.id));
@@ -255,6 +257,7 @@ interface SyncState { signature: string; rendering: boolean; commit?: number }
 function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible, agentVisible, theme, onInsertEdge, onQuickAdd }: CanvasLayout & {
   editingLocked: boolean; ready: boolean; sync: { current: SyncState };
 }) {
+  const { t, translateRuntimeMessage } = useI18n();
   const ctx = useClientContext();
   const tools = usePlaygroundTools({ minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM });
   const workflow = useWorkflowStore((s) => s.workflow);
@@ -517,11 +520,11 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
         <span className="canvas-loading-spinner" aria-hidden="true">
           <LoaderCircle size={22} className="canvas-loading-spin" />
         </span>
-        <strong>正在准备编排画布</strong>
-        <span>正在渲染流程图节点…</span>
+        <strong>{t("正在准备编排画布")}</strong>
+        <span>{t("正在渲染流程图节点…")}</span>
       </div>
     </div>}
-    {contextMenu && <div className="canvas-context-menu floating-panel" role="menu" aria-label="画布操作"
+    {contextMenu && <div className="canvas-context-menu floating-panel" role="menu" aria-label={t("画布操作")}
       data-canvas-obstacle tabIndex={-1} ref={menuRef}
       style={{ left: `clamp(8px, ${contextMenu.menu.x}px, calc(100% - 176px))`, top: `clamp(8px, ${contextMenu.menu.y}px, calc(100% - 184px))` }}
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setContextMenu(null); }}
@@ -536,38 +539,38 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
         if (next >= 0) { event.preventDefault(); items[next]?.focus(); }
       }}>
       <StudioButton role="menuitem" disabled={editingLocked} onClick={() => runMenuAction(() => onQuickAdd(contextMenu))}>
-        <Plus size={15} /> 新增节点
+        <Plus size={15} /> {t("新增节点")}
       </StudioButton>
       {contextMenu.selection.length > 0 && <StudioButton role="menuitem" disabled={editingLocked}
         onClick={() => runMenuAction(() => {
           try { setDraft(prepareComposite(workflow, contextMenu.selection)); }
-          catch (cause) { setDraftError(cause instanceof Error ? cause.message : "无法封装此选区。"); }
-        })}><PackagePlus size={15} /> 封装为节点</StudioButton>}
+          catch (cause) { setDraftError(cause instanceof Error ? translateRuntimeMessage(cause.message) : t("无法封装此选区。")); }
+        })}><PackagePlus size={15} /> {t("封装为节点")}</StudioButton>}
       <StudioButton role="menuitem" disabled={editingLocked || !canUndo} onClick={() => runMenuAction(useWorkflowStore.getState().undo)}>
-        <Undo2 size={15} /> 撤销
+        <Undo2 size={15} /> {t("撤销")}
       </StudioButton>
       <StudioButton role="menuitem" disabled={editingLocked || !canRedo} onClick={() => runMenuAction(useWorkflowStore.getState().redo)}>
-        <Redo2 size={15} /> 重做
+        <Redo2 size={15} /> {t("重做")}
       </StudioButton>
       <StudioButton role="menuitem" disabled={editingLocked || !workflow.nodes.length} onClick={() => runMenuAction(useWorkflowStore.getState().autoLayout)}>
-        <LayoutDashboard size={15} /> 自动排版
+        <LayoutDashboard size={15} /> {t("自动排版")}
       </StudioButton>
     </div>}
-    {insert && !editingLocked && <StudioButton className="edge-insert" aria-label="在连线上插入节点"
-      title="在连线上插入节点" style={{ left: insert.x, top: insert.y }}
+    {insert && !editingLocked && <StudioButton className="edge-insert" aria-label={t("在连线上插入节点")}
+      title={t("在连线上插入节点")} style={{ left: insert.x, top: insert.y }}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => { event.stopPropagation(); onInsertEdge(insert.id); }}>
       <Plus size={15} />
     </StudioButton>}
-    <div className="canvas-controls" aria-label="画布缩放" data-canvas-obstacle>
-      <StudioButton aria-label="缩小" title="缩小" onClick={() => tools.zoomout(animateZoom())}><Minus size={16} /></StudioButton>
-      <StudioButton className="canvas-zoom-value" aria-label={`当前缩放 ${Math.round(tools.zoom * 100)}%，恢复到 100%`}
-        title="恢复到 100%" onClick={() => ctx.document.playgroundConfig.updateZoom(1, animateZoom())}>
+    <div className="canvas-controls" aria-label={t("画布缩放")} data-canvas-obstacle>
+      <StudioButton aria-label={t("缩小")} title={t("缩小")} onClick={() => tools.zoomout(animateZoom())}><Minus size={16} /></StudioButton>
+      <StudioButton className="canvas-zoom-value" aria-label={t("当前缩放 {percent}%，恢复到 100%", { percent: Math.round(tools.zoom * 100) })}
+        title={t("恢复到 100%")} onClick={() => ctx.document.playgroundConfig.updateZoom(1, animateZoom())}>
         {Math.round(tools.zoom * 100)}%
       </StudioButton>
-      <StudioButton aria-label="放大" title="放大" onClick={() => tools.zoomin(animateZoom())}><Plus size={16} /></StudioButton>
+      <StudioButton aria-label={t("放大")} title={t("放大")} onClick={() => tools.zoomin(animateZoom())}><Plus size={16} /></StudioButton>
       <span className="toolbar-divider" aria-hidden="true" />
-      <StudioButton aria-label="适应画布" title="适应画布" onClick={() => fitWorkflow(ctx, animateZoom(), workspace.current)}><Maximize size={15} /></StudioButton>
+      <StudioButton aria-label={t("适应画布")} title={t("适应画布")} onClick={() => fitWorkflow(ctx, animateZoom(), workspace.current)}><Maximize size={15} /></StudioButton>
     </div>
     {ready && workflow.nodes.length > 5 && <div className="canvas-minimap" data-canvas-obstacle>
       <MinimapRender containerStyles={{ position: "relative", pointerEvents: "auto", right: "unset", bottom: "unset", top: "unset", left: "unset" }}
@@ -575,9 +578,9 @@ function CanvasContent({ editingLocked, ready, sync, workspace, inspectorVisible
         inactiveStyle={{ opacity: 1, scale: 1, translateX: 0, translateY: 0 }} />
     </div>}
     {draft && <CompositeNodeDialog draft={draft} close={() => setDraft(null)} />}
-    {draftError && <Modal visible title="无法封装此选区" className="workbench-modal"
+    {draftError && <Modal visible title={t("无法封装此选区")} className="workbench-modal"
       cancelButtonProps={{ style: { display: "none" } }} onOk={() => setDraftError("")} onCancel={() => setDraftError("")}>
-      <p role="alert">{draftError}</p>
+      <p role="alert">{translateRuntimeMessage(draftError)}</p>
     </Modal>}
   </div>;
 }

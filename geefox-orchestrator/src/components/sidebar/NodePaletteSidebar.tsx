@@ -22,6 +22,8 @@ import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { getNodeIcon } from "@/components/nodeVisuals";
 import { removeNodePackage, useNodeCatalog } from "@/engine/nodePackages";
 import { openNodeManager } from "@/store/useNodeManagerStore";
+import { useI18n } from "@/i18n";
+import { localizeCategory, localizeNodeSpec } from "@/i18n/nodeSpecsI18n";
 
 type LibraryTab = "nodes" | "vars" | "templates";
 
@@ -45,6 +47,7 @@ function findInsertionPosition(type: string, x: number, startY: number, siblings
 export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickDrop }: {
   onInsert: () => void; onSearch: () => void; onClose: () => void; edgeId: string | null; quickDrop: QuickNodeDrop | null;
 }) {
+  const { t, locale, translateRuntimeMessage } = useI18n();
   const [tab, setTab] = useState<"nodes" | "vars" | "templates">("nodes");
   const [search, setSearch] = useState("");
   const [onlyAvailable, setOnlyAvailable] = useState(false);
@@ -98,21 +101,50 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
   const filteredByCategory = useMemo(() => {
     const terms = search.toLowerCase().split(/\s+/).filter(Boolean);
     return NODE_CATALOG.categories
-      .map((cat) => ({
-        cat,
-        nodes: NODE_LIBRARY.filter((node) => {
-          if (node.category !== cat.key) return false;
-          if (onlyAvailable && (node.available === false || node.availability?.usable === false)) return false;
-          if (quickDrop && (node.isEntry || (quickDrop.connection
-            && ("sourceId" in quickDrop.connection ? !node.hasInput : !node.outputHandles.length)))) return false;
-          const content = [cat.label, node.label, node.type, node.description, ...(node.keywords ?? []),
-            ...node.params.flatMap((param) => [param.label, ...(param.options ?? []).map((option) => option.label)])]
-            .flat().join(" ").toLowerCase();
-          return terms.every((term) => content.includes(term));
-        }),
-      }))
+      .map((rawCat) => {
+        const cat = localizeCategory(rawCat, locale);
+        return {
+          cat,
+          nodes: NODE_LIBRARY
+            .filter((rawNode) => {
+              if (rawNode.category !== rawCat.key) return false;
+              if (onlyAvailable && (rawNode.available === false || rawNode.availability?.usable === false)) return false;
+              if (quickDrop && (rawNode.isEntry || (quickDrop.connection
+                && ("sourceId" in quickDrop.connection ? !rawNode.hasInput : !rawNode.outputHandles.length)))) return false;
+              const localized = localizeNodeSpec(rawNode, locale);
+              const enLocalized = locale === "en-US" ? localized : localizeNodeSpec(rawNode, "en-US");
+              const content = [
+                rawCat.key,
+                rawCat.label,
+                rawCat.description,
+                cat.label,
+                cat.description,
+                rawNode.type,
+                rawNode.libraryId,
+                rawNode.label,
+                rawNode.description,
+                ...(rawNode.keywords ?? []),
+                ...rawNode.params.flatMap((param) => [param.label, ...(param.options ?? []).map((option) => option.label)]),
+                localized.label,
+                localized.description,
+                ...(localized.keywords ?? []),
+                ...localized.params.flatMap((param) => [param.label, ...(param.options ?? []).map((option) => option.label)]),
+                enLocalized.label,
+                enLocalized.description,
+                ...(enLocalized.keywords ?? []),
+                ...enLocalized.params.flatMap((param) => [param.label, ...(param.options ?? []).map((option) => option.label)]),
+              ]
+                .flat()
+                .filter(Boolean)
+                .join(" ")
+                .toLowerCase();
+              return terms.every((term) => content.includes(term));
+            })
+            .map((rawNode) => localizeNodeSpec(rawNode, locale)),
+        };
+      })
       .filter((g) => g.nodes.length > 0);
-  }, [search, quickDrop, catalog, onlyAvailable]);
+  }, [search, quickDrop, catalog, onlyAvailable, locale]);
 
   const removeSelected = async () => {
     if (!remove) return;
@@ -122,9 +154,9 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
     setPackageNotice("");
     try {
       for (const spec of versions) await removeNodePackage(spec.type);
-      setPackageNotice(`已移除 ${remove.label}`);
+      setPackageNotice(t("已移除 {label}", { label: localizeNodeSpec(remove, locale).label }));
     } catch (error) {
-      setPackageError(error instanceof Error ? error.message : "移除失败。");
+      setPackageError(error instanceof Error ? translateRuntimeMessage(error.message) : t("移除失败。"));
     } finally {
       setPackageBusy(false);
       setRemove(null);
@@ -183,21 +215,21 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
   };
 
   return (
-    <aside className="library-content" aria-label="节点库与模板">
+    <aside className="library-content" aria-label={t("节点库与模板")}>
       <div className="library-header">
-        <div className="library-title"><Blocks size={18} /><h2>{quickDrop?.connection ? "添加并连接节点" : quickDrop ? "新增节点" : edgeId ? "插入节点" : "节点库"}</h2></div>
+        <div className="library-title"><Blocks size={18} /><h2>{quickDrop?.connection ? t("添加并连接节点") : quickDrop ? t("新增节点") : edgeId ? t("插入节点") : t("节点库")}</h2></div>
         {!quickDrop && !edgeId && tab === "nodes" && <StudioButton className="studio-button library-install"
           disabled={editingLocked} onClick={() => openNodeManager({ workflowContext: workflow })}>
-          <PackagePlus size={14} />安装节点
+          <PackagePlus size={14} />{t("安装节点")}
         </StudioButton>}
-        <StudioButton className="studio-icon-button" aria-label="收起节点库" title="收起节点库"
+        <StudioButton className="studio-icon-button" aria-label={t("收起节点库")} title={t("收起节点库")}
           onClick={onClose}><X size={17} /></StudioButton>
       </div>
       {!quickDrop && <Tabs className="library-tabs menu-tabs" activeTab={tab} onChange={(id) => setTab(id as LibraryTab)}>
         {[
-          { id: "nodes", label: "节点", icon: Blocks },
-          { id: "vars", label: "变量", icon: Database },
-          { id: "templates", label: "模板", icon: Layers },
+          { id: "nodes", label: t("节点"), icon: Blocks },
+          { id: "vars", label: t("变量"), icon: Database },
+          { id: "templates", label: t("模板"), icon: Layers },
         ].map(({ id, label, icon: Icon }) => (
           <Tabs.TabPane key={id} title={<span><Icon size={13} />{label}</span>} />
         ))}
@@ -210,7 +242,7 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
             <Input
                 className="library-search-control"
                 prefix={<Search size={15} aria-hidden="true" />}
-                suffix={!search && <kbd data-tooltip="搜索快捷键">/</kbd>}
+                suffix={!search && <kbd data-tooltip={t("搜索快捷键")}>/</kbd>}
                 allowClear
                 ref={searchInput}
                 value={search}
@@ -223,17 +255,17 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
                     searchInput.current?.blur();
                   }
                 }}
-                aria-label="搜索节点"
-                placeholder="搜索名称或能力"
+                aria-label={t("搜索节点")}
+                placeholder={t("搜索名称或能力")}
               />
             <StudioButton
               type="button"
               className={`studio-button library-only-available ${onlyAvailable ? "is-active" : ""}`}
               aria-pressed={onlyAvailable}
               onClick={() => setOnlyAvailable((v) => !v)}
-              title="隐藏待配置或已停用的节点"
+              title={t("隐藏待配置或已停用的节点")}
             >
-              仅显示可用
+              {t("仅显示可用")}
             </StudioButton>
           </div>
           {packageError && <p className="library-package-feedback composite-error" role="alert">{packageError}</p>}
@@ -242,7 +274,7 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
           <div className="library-groups">
             {!filteredByCategory.length && (
               <div className="library-empty">
-                <Search size={22} /><strong>没有匹配的节点</strong><span>试试「表格」「键盘」或 Playwright 方法名。</span>
+                <Search size={22} /><strong>{t("没有匹配的节点")}</strong><span>{t("试试「表格」「键盘」或 Playwright 方法名。")}</span>
               </div>
             )}
             {filteredByCategory.map(({ cat, nodes }) => {
@@ -268,11 +300,11 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
                         const disabledByManager = node.availability?.usable === false;
                         const availabilityStatus = node.availability?.status;
                         const availabilityTag = availabilityStatus === "needs_config"
-                          ? "待配置"
+                          ? t("待配置")
                           : availabilityStatus === "config_invalid"
-                            ? "配置异常"
+                            ? t("配置异常")
                             : availabilityStatus === "disabled"
-                              ? "已停用"
+                              ? t("已停用")
                               : "";
                         const unavailableByDrop = node.available === false || (edgeId
                           ? !node.hasInput || !node.outputHandles.some(({ id }) => id === "out") || !edge
@@ -281,14 +313,18 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
                         return (
                           <div className="library-node-row" key={node.libraryId} data-manager-disabled={disabledByManager ? "true" : undefined}>
                           <StudioButton type="button" draggable={!unavailable && !edgeId && !quickDrop}
-                            aria-label={disabledByManager ? `配置并启用${node.label}` : `添加${node.label}`}
+                            aria-label={disabledByManager ? t("配置并启用{label}", { label: node.label }) : t("添加{label}", { label: node.label })}
                             aria-disabled={unavailableByDrop || undefined}
                             title={disabledByManager
-                              ? `${node.availability?.reason || "请先配置或启用此节点"}（点击去节点管理器配置）`
+                              ? t("{reason}（点击去节点管理器配置）", {
+                                  reason: node.availability?.reason
+                                    ? translateRuntimeMessage(node.availability.reason)
+                                    : t("请先配置或启用此节点"),
+                                })
                               : node.available === false
-                                ? "此封装节点缺少依赖"
+                                ? t("此封装节点缺少依赖")
                                 : unavailableByDrop
-                                  ? edgeId ? "此节点需要常规输入和输出端口" : "画布已有入口节点"
+                                  ? edgeId ? t("此节点需要常规输入和输出端口") : t("画布已有入口节点")
                                   : node.description}
                             onDragStart={(e) => {
                               if (unavailable) { e.preventDefault(); return; }
@@ -319,7 +355,7 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
                           </StudioButton>
                           {node.packageId && !quickDrop && !edgeId && <StudioButton
                             className="studio-icon-button library-node-remove" disabled={editingLocked || !actuatorOnline || packageBusy}
-                            aria-label={`移除自定义节点 ${node.label}`} onClick={() => setRemove(node)}><X size={14} /></StudioButton>}
+                            aria-label={t("移除自定义节点 {label}", { label: node.label })} onClick={() => setRemove(node)}><X size={14} /></StudioButton>}
                           </div>
                         );
                       })}
@@ -329,44 +365,44 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
               );
             })}
           </div>
-          {!edgeId && !quickDrop && <div className="library-hint">点击添加，也可拖到画布</div>}
+          {!edgeId && !quickDrop && <div className="library-hint">{t("点击添加，也可拖到画布")}</div>}
         </div>
       )}
 
       {tab === "vars" && !quickDrop && (
         <div className="library-vars">
           <section>
-            <header><h3>全局状态槽 <code>$state</code></h3>
+            <header><h3>{t("全局状态槽")} <code>$state</code></h3>
               <StudioButton className="studio-button variable-add" onClick={() => {
                 const names = new Set(workflow.stateSchema.map(({ name }) => name));
                 let index = workflow.stateSchema.length + 1;
                 while (names.has("dataset_" + index)) index++;
                 updateWorkflowMeta({ stateSchema: [...workflow.stateSchema,
                   { name: "dataset_" + index, type: "array", initialValue: [] }] });
-              }}><Plus size={13} /> 新增</StudioButton>
+              }}><Plus size={13} /> {t("新增")}</StudioButton>
             </header>
             {workflow.stateSchema.map((slot, index) => (
               <div key={index} className="library-variable-card">
                 <div className="library-variable-field">
-                  <span>名称</span>
-                  <Input aria-label="状态槽名称" value={slot.name} onChange={(name) => updateWorkflowMeta({
+                  <span>{t("名称")}</span>
+                  <Input aria-label={t("状态槽名称")} value={slot.name} onChange={(name) => updateWorkflowMeta({
                     stateSchema: workflow.stateSchema.map((entry, i) => i === index ? { ...entry, name } : entry),
                   })} />
                 </div>
                 <div className="library-variable-field">
-                  <span>类型</span>
-                  <Select aria-label="状态槽类型" value={slot.type} onChange={(type: typeof slot.type) => {
+                  <span>{t("类型")}</span>
+                  <Select aria-label={t("状态槽类型")} value={slot.type} onChange={(type: typeof slot.type) => {
                     const initialValues = { array: [], object: {}, string: "", number: 0 };
                     updateWorkflowMeta({ stateSchema: workflow.stateSchema.map((entry, i) =>
                       i === index ? { ...entry, type, initialValue: initialValues[type as keyof typeof initialValues] } : entry) });
                   }}>
-                    <Select.Option value="array">数组</Select.Option>
-                    <Select.Option value="object">对象</Select.Option>
-                    <Select.Option value="string">文本</Select.Option>
-                    <Select.Option value="number">数字</Select.Option>
+                    <Select.Option value="array">{t("数组")}</Select.Option>
+                    <Select.Option value="object">{t("对象")}</Select.Option>
+                    <Select.Option value="string">{t("文本")}</Select.Option>
+                    <Select.Option value="number">{t("数字")}</Select.Option>
                   </Select>
                 </div>
-                <StudioButton className="studio-icon-button inspector-delete" aria-label={"删除状态槽 " + slot.name}
+                <StudioButton className="studio-icon-button inspector-delete" aria-label={t("删除状态槽 {name}", { name: slot.name })}
                   onClick={() => updateWorkflowMeta({ stateSchema: workflow.stateSchema.filter((_, i) => i !== index) })}>
                   <Trash2 size={14} />
                 </StudioButton>
@@ -375,41 +411,41 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
           </section>
 
           <section>
-            <header><h3>启动参数 <code>$input</code></h3>
+            <header><h3>{t("启动参数")} <code>$input</code></h3>
               <StudioButton className="studio-button variable-add" onClick={() => {
                 const names = new Set(workflow.inputs.map(({ name }) => name));
                 let index = workflow.inputs.length + 1;
                 while (names.has("param_" + index)) index++;
                 updateWorkflowMeta({ inputs: [...workflow.inputs, { name: "param_" + index, type: "string", default: "" }] });
-              }}><Plus size={13} /> 新增</StudioButton>
+              }}><Plus size={13} /> {t("新增")}</StudioButton>
             </header>
 
             {workflow.inputs.map((input, index) => (
               <div key={index} className="library-variable-card">
                 <div className="library-variable-field">
-                  <span>名称</span>
-                  <Input aria-label="启动参数名称" value={input.name} onChange={(name) => updateWorkflowMeta({
+                  <span>{t("名称")}</span>
+                  <Input aria-label={t("启动参数名称")} value={input.name} onChange={(name) => updateWorkflowMeta({
                     inputs: workflow.inputs.map((entry, i) => i === index ? { ...entry, name } : entry),
                   })} />
                 </div>
                 <div className="library-variable-field">
-                  <span>类型</span>
-                  <Select aria-label="启动参数类型" value={input.type} onChange={(type: typeof input.type) => updateWorkflowMeta({
+                  <span>{t("类型")}</span>
+                  <Select aria-label={t("启动参数类型")} value={input.type} onChange={(type: typeof input.type) => updateWorkflowMeta({
                     inputs: workflow.inputs.map((entry, i) => i === index ? { ...entry, type } : entry),
                   })}>
-                    <Select.Option value="string">文本</Select.Option>
-                    <Select.Option value="number">数字</Select.Option>
-                    <Select.Option value="boolean">布尔值</Select.Option>
-                    <Select.Option value="url">网址</Select.Option>
+                    <Select.Option value="string">{t("文本")}</Select.Option>
+                    <Select.Option value="number">{t("数字")}</Select.Option>
+                    <Select.Option value="boolean">{t("布尔值")}</Select.Option>
+                    <Select.Option value="url">{t("网址")}</Select.Option>
                   </Select>
                 </div>
-                <StudioButton className="studio-icon-button inspector-delete" aria-label={"删除启动参数 " + input.name}
+                <StudioButton className="studio-icon-button inspector-delete" aria-label={t("删除启动参数 {name}", { name: input.name })}
                   onClick={() => updateWorkflowMeta({ inputs: workflow.inputs.filter((_, i) => i !== index) })}>
                   <Trash2 size={14} />
                 </StudioButton>
                 <div className="library-variable-field library-variable-default">
-                  <span>默认值</span>
-                  <Input aria-label="启动参数默认值" value={String(input.default ?? "")} onChange={(value) => updateWorkflowMeta({
+                  <span>{t("默认值")}</span>
+                  <Input aria-label={t("启动参数默认值")} value={String(input.default ?? "")} onChange={(value) => updateWorkflowMeta({
                     inputs: workflow.inputs.map((entry, i) => i === index
                       ? { ...entry, default: input.type === "number" ? Number(value || 0) : value } : entry),
                   })} />
@@ -423,7 +459,7 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
       {tab === "templates" && !quickDrop && (
         <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
           <div className="text-[11px] text-slate-400">
-            点击任意模板一键载入画布并直接点击顶部「运行调试」体验：
+            {t("点击任意模板一键载入画布并直接点击顶部「运行调试」体验：")}
           </div>
           {BUILTIN_TEMPLATES.map((tpl) => (
             <div
@@ -441,15 +477,15 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
               </div>
               <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">{tpl.description}</p>
               <div className="mt-2 flex items-center gap-1 text-[10px] text-blue-400 font-medium">
-                <Sparkles className="h-3 w-3" /> 载入此流程 ({tpl.workflow.nodes.length} 个节点)
+                <Sparkles className="h-3 w-3" /> {t("载入此流程 ({count} 个节点)", { count: tpl.workflow.nodes.length })}
               </div>
             </div>
           ))}
         </div>
       )}
-      {remove && <Modal visible title={`移除「${remove.label}」`} className="workbench-modal"
-        okText="移除节点" confirmLoading={packageBusy} onOk={() => void removeSelected()} onCancel={() => { if (!packageBusy) setRemove(null); }}>
-        <p>将移除此节点的所有已安装版本。引用它的流程和封装节点会保留内容，并提示重新安装依赖。</p>
+      {remove && <Modal visible title={t("移除「{label}」", { label: localizeNodeSpec(remove, locale).label })} className="workbench-modal"
+        okText={t("移除节点")} confirmLoading={packageBusy} onOk={() => void removeSelected()} onCancel={() => { if (!packageBusy) setRemove(null); }}>
+        <p>{t("将移除此节点的所有已安装版本。引用它的流程和封装节点会保留内容，并提示重新安装依赖。")}</p>
       </Modal>}
     </aside>
   );

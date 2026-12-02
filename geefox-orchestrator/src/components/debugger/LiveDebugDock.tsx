@@ -8,24 +8,26 @@ import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import type { StepTrace } from "@/protocol/types";
 import { readPreference, savePreference } from "@/engine/appearance";
 import { StudioButton } from "@/components/ui/StudioButton";
+import { useI18n, t, translateRuntimeMessage } from "@/i18n";
 
 function TraceScreenshot({ url }: { url: string }) {
+  useI18n();
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const close = () => {
     setOpen(false);
     trigger.current?.focus();
   };
-  return <Disclosure defaultOpen label="执行时截图">
-    <StudioButton ref={trigger} className="trace-screenshot" aria-label="查看执行截图大图"
-      title="查看大图" onClick={() => setOpen(true)}>
+  return <Disclosure defaultOpen label={t("执行时截图")}>
+    <StudioButton ref={trigger} className="trace-screenshot" aria-label={t("查看执行截图大图")}
+      title={t("查看大图")} onClick={() => setOpen(true)}>
       <img src={url} alt="" loading="lazy" />
       <span className="trace-screenshot-zoom" aria-hidden="true"><ZoomIn size={15} /></span>
     </StudioButton>
     <Image.Preview src={url} visible={open} closable={false} onVisibleChange={(visible) => { if (!visible) close(); }}
-      imgAttributes={{ alt: "节点执行截图大图" }} actionsLayout={["zoomOut", "zoomIn", "originalSize", "fullScreen"]}
-      extra={<StudioButton autoFocus className="studio-icon-button trace-screenshot-close" title="关闭截图查看器"
-        aria-label="关闭截图查看器" onClick={(event) => { event.stopPropagation(); close(); }}><X size={18} /></StudioButton>} />
+      imgAttributes={{ alt: t("节点执行截图大图") }} actionsLayout={["zoomOut", "zoomIn", "originalSize", "fullScreen"]}
+      extra={<StudioButton autoFocus className="studio-icon-button trace-screenshot-close" title={t("关闭截图查看器")}
+        aria-label={t("关闭截图查看器")} onClick={(event) => { event.stopPropagation(); close(); }}><X size={18} /></StudioButton>} />
   </Disclosure>;
 }
 
@@ -40,31 +42,38 @@ function TraceValues({
   onOpenScreenshotSettings?: () => void;
   showDisabledScreenshotHint?: boolean;
 }) {
+  useI18n();
   const preview = trace.inputPreview;
   return <div className="trace-values">
-    {trace.error && <p className="text-rose-300 whitespace-pre-wrap break-words">{trace.error}</p>}
+    {trace.error && <p className="text-rose-300 whitespace-pre-wrap break-words">{translateRuntimeMessage(trace.error)}</p>}
     {trace.pageUrl && <p className="break-all">{trace.pageUrl}</p>}
-    {preview && <Disclosure defaultOpen label={`实际输入${trace.iteration != null ? ` · 第 ${trace.iteration + 1} 轮` : ""}`}>
+    {preview && <Disclosure defaultOpen label={trace.iteration != null ? t("实际输入 · 第 {iteration} 轮", { iteration: trace.iteration + 1 }) : t("实际输入")}>
       <JsonViewer data={preview} compact defaultExpandDepth={2} maxHeight={240} />
     </Disclosure>}
-    {trace.output != null && <Disclosure defaultOpen label="输出"><JsonViewer data={trace.output} compact defaultExpandDepth={2} maxHeight={240} /></Disclosure>}
-    {!!trace.children?.length && <Disclosure defaultOpen label={`内部步骤 · ${trace.children.length}`}>
+    {trace.output != null && <Disclosure defaultOpen label={t("输出")}><JsonViewer data={trace.output} compact defaultExpandDepth={2} maxHeight={240} /></Disclosure>}
+    {!!trace.children?.length && <Disclosure defaultOpen label={t("内部步骤 · {count}", { count: trace.children.length })}>
       <div className="composite-trace">
-        {trace.children.map((child, index) => <Disclosure key={index} defaultOpen={child.status === "error"}
-          label={`${child.label}${child.iteration != null ? ` · 第 ${child.iteration + 1} 轮` : ""}${child.status === "error" ? " · 失败" : ""}`}>
-          <TraceValues trace={child} />
-        </Disclosure>)}
+        {trace.children.map((child, index) => {
+          const childLabel = [
+            child.label,
+            child.iteration != null ? t("第 {iteration} 轮", { iteration: child.iteration + 1 }) : "",
+            child.status === "error" ? t("失败") : "",
+          ].filter(Boolean).join(" · ");
+          return <Disclosure key={index} defaultOpen={child.status === "error"} label={childLabel}>
+            <TraceValues trace={child} />
+          </Disclosure>;
+        })}
       </div>
     </Disclosure>}
     {trace.screenshotArtifact?.url ? (
       <TraceScreenshot url={trace.screenshotArtifact.url} />
     ) : (showDisabledScreenshotHint && !stepScreenshotsEnabled && trace.status !== "running") ? (
-      <Disclosure defaultOpen label="执行时截图">
+      <Disclosure defaultOpen label={t("执行时截图")}>
         <div className="trace-screenshot-disabled">
-          <span>当前未开启执行时截图，可前往设置。</span>
+          <span>{t("当前未开启执行时截图，可前往设置。")}</span>
           {onOpenScreenshotSettings && (
             <StudioButton type="button" className="studio-button" onClick={onOpenScreenshotSettings}>
-              去设置
+              {t("去设置")}
             </StudioButton>
           )}
         </div>
@@ -84,6 +93,7 @@ function TraceInspector({
   stepScreenshotsEnabled?: boolean;
   onOpenScreenshotSettings?: () => void;
 }) {
+  useI18n();
   const busy = useWorkflowStore((s) => s.isRunning || isAgentEditing(s));
   const nodeExists = useWorkflowStore((s) => s.workflow.nodes.some((node) => node.id === trace.nodeId));
   const [running, setRunning] = useState(false);
@@ -106,20 +116,20 @@ function TraceInspector({
         body: JSON.stringify({ nodeId: trace.nodeId, checkpointId, workflow: state.workflow }),
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "复验请求失败。");
+      if (!response.ok) throw new Error(typeof result.detail === "string" ? translateRuntimeMessage(result.detail) : t("复验请求失败。"));
       setReplayed(result);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "复验失败。");
+      setError(cause instanceof Error ? translateRuntimeMessage(cause.message) : t("复验失败。"));
     } finally {
       state.setIsRunning(false);
       setRunning(false);
     }
   };
 
-  return <section aria-label="步骤详情" className="trace-inspector">
+  return <section aria-label={t("步骤详情")} className="trace-inspector">
     <header className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="font-semibold">{trace.label}{trace.iteration != null && " · 第 " + (trace.iteration + 1) + " 轮"}</h3>
-      {nodeExists && <StudioButton type="button" className="studio-button" onClick={onInspect}>查看节点参数</StudioButton>}
+      <h3 className="font-semibold">{trace.label}{trace.iteration != null && ` · ${t("第 {iteration} 轮", { iteration: trace.iteration + 1 })}`}</h3>
+      {nodeExists && <StudioButton type="button" className="studio-button" onClick={onInspect}>{t("查看节点参数")}</StudioButton>}
     </header>
     <TraceValues
       trace={trace}
@@ -128,12 +138,12 @@ function TraceInspector({
       showDisabledScreenshotHint
     />
     {checkpointId && nodeExists && <StudioButton type="button" className="studio-button" disabled={busy} onClick={() => void replay()}>
-      {running && <Loader2 size={13} className="animate-spin" />}从失败处单步复验
+      {running && <Loader2 size={13} className="animate-spin" />}{t("从失败处单步复验")}
     </StudioButton>}
     {error && <p role="alert" className="text-rose-300">{error}</p>}
     {replayed && <div className="trace-replay">
-      <strong>单步复验 · {replayed.trace.status === "success" ? "通过" : "失败"}</strong>
-      <p>{replayed.pageRecovery === "live" ? "使用原页面" : "从原地址重新打开页面"}</p>
+      <strong>{replayed.trace.status === "success" ? t("单步复验 · 通过") : t("单步复验 · 失败")}</strong>
+      <p>{replayed.pageRecovery === "live" ? t("使用原页面") : t("从原地址重新打开页面")}</p>
       <TraceValues
         trace={replayed.trace}
         stepScreenshotsEnabled={stepScreenshotsEnabled}
@@ -155,6 +165,7 @@ export function LiveDebugDock({
   stepScreenshotsEnabled?: boolean;
   onOpenScreenshotSettings?: () => void;
 }) {
+  useI18n();
   const open = useWorkflowStore((s) => s.bottomDockOpen);
   const tab = useWorkflowStore((s) => s.bottomDockTab);
   const setOpen = useWorkflowStore((s) => s.setBottomDockOpen);
@@ -242,8 +253,8 @@ export function LiveDebugDock({
   const datasetEntries = Object.entries(datasets);
   const totalRows = datasetEntries.reduce((sum, [, rows]) => sum + rows.length, 0);
   const tabs = [
-    { id: "traces", label: "执行轨迹 (" + traces.length + ")", compact: "轨迹 " + traces.length, icon: ListTree },
-    { id: "datasets", label: "采集数据集 (" + totalRows + ")", compact: "数据 " + totalRows, icon: Table2 },
+    { id: "traces", label: t("执行轨迹 ({count})", { count: traces.length }), compact: t("轨迹 {count}", { count: traces.length }), icon: ListTree },
+    { id: "datasets", label: t("采集数据集 ({count})", { count: totalRows }), compact: t("数据 {count}", { count: totalRows }), icon: Table2 },
   ] as const;
 
   const toggleDock = () => {
@@ -258,7 +269,7 @@ export function LiveDebugDock({
     height={clampHeight(height)} directions={["top"]}
     onMoving={(_event, size) => setHeight(clampHeight(size.height))}
     onMovingEnd={() => savePreference("debug-height", String(clampHeight(height)))}
-    resizeTriggers={{ top: <div className="debug-resize-grip" role="separator" aria-label="调整调试台高度"
+    resizeTriggers={{ top: <div className="debug-resize-grip" role="separator" aria-label={t("调整调试台高度")}
       aria-orientation="horizontal" aria-valuemin={minHeight} aria-valuemax={maxHeight} aria-valuenow={clampHeight(height)} tabIndex={0}
       onKeyDown={(event) => {
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
@@ -279,32 +290,32 @@ export function LiveDebugDock({
           type="button"
           className="studio-button debug-follow-toggle"
           aria-pressed={traceAutoFollow}
-          title={traceAutoFollow ? "当前自动选中最新执行轨迹（点击历史步骤可暂停跟随）" : "恢复自动选中最新执行轨迹"}
+          title={traceAutoFollow ? t("当前自动选中最新执行轨迹（点击历史步骤可暂停跟随）") : t("恢复自动选中最新执行轨迹")}
           onClick={() => setTraceAutoFollow(!traceAutoFollow)}
         >
-          <span>{traceAutoFollow ? "跟随最新" : "恢复跟随最新"}</span>
+          <span>{traceAutoFollow ? t("跟随最新") : t("恢复跟随最新")}</span>
         </StudioButton>
       )}
-      {runFromAgent && <span className="debug-agent-source">GeeFox Agent 试跑</span>}
+      {runFromAgent && <span className="debug-agent-source">{t("GeeFox Agent 试跑")}</span>}
     </div>
       {readOnly
-        ? <p className="debug-snapshot-notice">当前为任务执行时快照</p>
-        : stale && <p className="debug-stale">流程已编辑，以下是改动前的运行结果。</p>}
+        ? <p className="debug-snapshot-notice">{t("当前为任务执行时快照")}</p>
+        : stale && <p className="debug-stale">{t("流程已编辑，以下是改动前的运行结果。")}</p>}
       {tab === "traces" ? (
         traces.length ? (
           <div className={"trace-layout " + (trace ? "trace-layout-selected" : "")}>
-            <div ref={traceListRef} className="trace-list" aria-label="步骤列表">
+            <div ref={traceListRef} className="trace-list" aria-label={t("步骤列表")}>
               {traces.map((step, index) => {
                 const Icon = step.status === "running" ? Loader2
                   : step.status === "success" ? CheckCircle2 : step.status === "skipped" ? AlertCircle : XCircle;
                 const statusClass = { running: "animate-spin text-blue-300", success: "text-emerald-300",
                   skipped: "text-amber-300", error: "text-rose-300" }[step.status];
                 return <StudioButton key={index} type="button" className="trace-row" aria-pressed={selectedTrace === index}
-                  onClick={() => selectTrace(index)} title={step.error || step.label}>
+                  onClick={() => selectTrace(index)} title={step.error ? translateRuntimeMessage(step.error) : step.label}>
                   <Icon size={14} className={statusClass} aria-hidden="true" />
                   <span>{step.label}</span>
-                  {step.iteration != null && <small>第 {step.iteration + 1} 轮</small>}
-                  <small>{step.status === "running" ? "运行中" : Math.round(step.durationMs) + " ms"}</small>
+                  {step.iteration != null && <small>{t("第 {iteration} 轮", { iteration: step.iteration + 1 })}</small>}
+                  <small>{step.status === "running" ? t("运行中") : Math.round(step.durationMs) + " ms"}</small>
                 </StudioButton>;
               })}
             </div>
@@ -318,22 +329,22 @@ export function LiveDebugDock({
               }}
             />}
           </div>
-        ) : <p className="p-4 text-xs text-slate-400">运行流程后可查看每个步骤的耗时、输入和输出。</p>
+        ) : <p className="p-4 text-xs text-slate-400">{t("运行流程后可查看每个步骤的耗时、输入和输出。")}</p>
       ) : datasetEntries.length ? (
         <div className="dataset-body">
           {datasetEntries.map(([name, rows]) => (
             <DatasetInspector key={name} name={name} rows={rows} traces={traces} onTrace={selectTrace} />
           ))}
         </div>
-      ) : <p className="p-4 text-xs text-slate-400">暂无数据。连接「标准结果输出」节点后可在这里检查记录。</p>}
+      ) : <p className="p-4 text-xs text-slate-400">{t("暂无数据。连接「标准结果输出」节点后可在这里检查记录。")}</p>}
     </ResizeBox></div>}
     <StudioButton className="debug-launcher floating-panel" data-canvas-obstacle onClick={toggleDock}
-      aria-label={open ? "收起调试台" : "展开调试台"} aria-expanded={open}
+      aria-label={open ? t("收起调试台") : t("展开调试台")} aria-expanded={open}
       aria-controls={open ? "workflow-debug-panel" : undefined}
-      title={failures.length ? failures.length + " 个步骤失败" : undefined}>
+      title={failures.length ? t("{count} 个步骤失败", { count: failures.length }) : undefined}>
       <DisclosureIndicator />
-      调试台
-      {!!failures.length && <span className="debug-failure" aria-label={failures.length + " 个步骤失败"} />}
+      {t("调试台")}
+      {!!failures.length && <span className="debug-failure" aria-label={t("{count} 个步骤失败", { count: failures.length })} />}
     </StudioButton>
   </div>;
 }

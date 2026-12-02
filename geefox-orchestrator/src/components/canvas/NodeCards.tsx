@@ -13,6 +13,8 @@ import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { getNodeIcon } from "@/components/nodeVisuals";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { DisclosureIndicator } from "@/components/ui/Disclosure";
+import { useI18n, t, type AppLocale } from "@/i18n";
+import { localizeNodeSpec } from "@/i18n/nodeSpecsI18n";
 
 const NODE_CARD_HEIGHT = 76;
 export const NODE_CARD_WIDTH = 240;
@@ -53,93 +55,93 @@ function displayBinding(value: unknown): React.ReactNode {
   return null;
 }
 
-function summarizeNodeConfig(node: GFlowNode): React.ReactNode {
+function summarizeNodeConfig(node: GFlowNode, locale: AppLocale): React.ReactNode {
   const cfg = node.config || {};
   if (node.type === "flow.start") {
-    if (cfg.browserMode === "none") return "无浏览器轻量模式";
+    if (cfg.browserMode === "none") return t("无浏览器轻量模式");
     const blocked = Array.isArray(cfg.blockResources) && cfg.blockResources.length > 0
-      ? ` · 屏蔽 ${cfg.blockResources.length} 类资源`
+      ? ` · ${t("屏蔽 {count} 类资源", { count: cfg.blockResources.length })}`
       : "";
     return `${cfg.viewportWidth || 1440}×${cfg.viewportHeight || 900}${blocked}`;
   }
   if (node.type === "page.navigate") {
-    if (cfg.action && cfg.action !== "goto") return `动作: ${cfg.action}`;
-    return displayBinding(cfg.url) || "未填写 URL";
+    if (cfg.action && cfg.action !== "goto") return t("动作: {action}", { action: cfg.action });
+    return displayBinding(cfg.url) || t("未填写 URL");
   }
   if (node.type === "extract.structured") {
-    const sel = cfg.mode === "list" ? cfg.containerLocator?.selector || "未设定容器" : "当前页面单对象";
+    const sel = cfg.mode === "list" ? cfg.containerLocator?.selector || t("未设定容器") : t("当前页面单对象");
     const count = Array.isArray(cfg.fields) ? cfg.fields.length : 0;
-    return count ? `${sel} · ${count} 个字段` : sel;
+    return count ? `${sel} · ${t("{count} 个字段", { count })}` : sel;
   }
   if (node.type === "data.transform") {
     if (cfg.operation === "composeObject") {
       const cnt = Array.isArray(cfg.fields) ? cfg.fields.length : 0;
-      return `组装新对象 (${cnt} 个字段)`;
+      return t("组装新对象 ({count} 个字段)", { count: cnt });
     }
     if (cfg.operation === "jmespath") return <>JMESPath: {displayBinding(cfg.expression) ?? "*"}</>;
     const target = typeof cfg.stateKey === "string" && !/\{\{|\$\{/.test(cfg.stateKey)
       ? variableTag(`$state.${cfg.stateKey || "items"}`) : displayBinding(cfg.stateKey);
-    return <>{displayBinding(cfg.operation) ?? "未选择操作"} → {target ?? variableTag("$state.items")}</>;
+    return <>{displayBinding(cfg.operation) ?? t("未选择操作")} → {target ?? variableTag("$state.items")}</>;
   }
   if (node.type === "output.emit") {
     const src = displayBinding(cfg.source);
-    return <>数据集 · {displayBinding(cfg.datasetName) ?? "default"}{src && <> · {src}</>}</>;
+    return <>{t("数据集")} · {displayBinding(cfg.datasetName) ?? "default"}{src && <> · {src}</>}</>;
   }
   if (node.type === "code.script") {
-    if (cfg.runtime === "purePython") return "Python 纯脚本 (不启浏览器)";
+    if (cfg.runtime === "purePython") return t("Python 纯脚本 (不启浏览器)");
     return cfg.runtime === "playwrightPython" ? "Python Playwright (async def run)" : "Browser JS (page.evaluate)";
   }
   if (node.type === "page.emulate") {
-    return cfg.operation === "media" ? `${cfg.media === "null" ? "默认媒体" : cfg.media} · ${cfg.colorScheme === "null" ? "默认配色" : cfg.colorScheme}`
+    return cfg.operation === "media" ? `${cfg.media === "null" ? t("默认媒体") : cfg.media} · ${cfg.colorScheme === "null" ? t("默认配色") : cfg.colorScheme}`
       : <>{displayBinding(cfg.width)} × {displayBinding(cfg.height)} px</>;
   }
-  if (node.type === "page.storage") return <>{displayBinding(cfg.storage) ?? "localStorage"} · {displayBinding(cfg.key) ?? "待填键名"}</>;
-  if (node.type === "interact.keyboard") return cfg.operation === "insertText" ? "插入文本" : displayBinding(cfg.key);
+  if (node.type === "page.storage") return <>{displayBinding(cfg.storage) ?? "localStorage"} · {displayBinding(cfg.key) ?? t("待填键名")}</>;
+  if (node.type === "interact.keyboard") return cfg.operation === "insertText" ? t("插入文本") : displayBinding(cfg.key);
   if (node.type === "interact.pointer") {
-    return cfg.operation === "wheel" ? <>滚轮 {displayBinding(cfg.deltaX)} / {displayBinding(cfg.deltaY)}</>
-      : <>{cfg.operation === "move" ? "移动" : "点击"} · ({displayBinding(cfg.x)}, {displayBinding(cfg.y)})</>;
+    return cfg.operation === "wheel" ? <>{t("滚轮")} {displayBinding(cfg.deltaX)} / {displayBinding(cfg.deltaY)}</>
+      : <>{cfg.operation === "move" ? t("移动") : t("点击")} · ({displayBinding(cfg.x)}, {displayBinding(cfg.y)})</>;
   }
   if (node.type === "control.human_checkpoint") {
-    return <>人工介入 · {displayBinding(cfg.title) ?? "等待操作完成"}</>;
+    return <>{t("人工介入")} · {displayBinding(cfg.title) ?? t("等待操作完成")}</>;
   }
   if (node.type === "data.text_parse") {
-    return <>文本解析 ({cfg.operation || "regexExtract"})</>;
+    return <>{t("文本解析")} ({cfg.operation || "regexExtract"})</>;
   }
   if (node.type === "data.batch") {
-    return <>批量聚合 · {displayBinding(cfg.items) ?? "未绑定列表"}</>;
+    return <>{t("批量聚合")} · {displayBinding(cfg.items) ?? t("未绑定列表")}</>;
   }
   if (node.type === "net.http_request") {
-    return <>{cfg.method || "GET"} {displayBinding(cfg.url) ?? "未填 URL"}</>;
+    return <>{cfg.method || "GET"} {displayBinding(cfg.url) ?? t("未填 URL")}</>;
   }
   if (node.type === "net.proxy") {
-    if (cfg.action === "direct") return "切回本机直连";
-    if (cfg.action === "rotate") return `轮换代理${cfg.groupName ? ` · ${cfg.groupName}` : ""}`;
-    if (cfg.action === "custom") return <>自定义 · {displayBinding(cfg.proxyUrl) ?? "未填地址"}</>;
-    return cfg.proxyProfileId === "__default__" ? "切换默认代理" : `切换代理${cfg.proxyProfileId ? ` · ${cfg.proxyProfileId}` : ""}`;
+    if (cfg.action === "direct") return t("切回本机直连");
+    if (cfg.action === "rotate") return `${t("轮换代理")}${cfg.groupName ? ` · ${cfg.groupName}` : ""}`;
+    if (cfg.action === "custom") return <>{t("自定义")} · {displayBinding(cfg.proxyUrl) ?? t("未填地址")}</>;
+    return cfg.proxyProfileId === "__default__" ? t("切换默认代理") : `${t("切换代理")}${cfg.proxyProfileId ? ` · ${cfg.proxyProfileId}` : ""}`;
   }
   if (node.type === "net.notify") {
-    return <>消息推送 · {displayBinding(cfg.title) ?? "消息通知"}</>;
+    return <>{t("消息推送")} · {displayBinding(cfg.title) ?? t("消息通知")}</>;
   }
   if (node.type === "io.cache") {
     return <>{cfg.operation || "filterNew"} · {displayBinding(cfg.key || cfg.keys) ?? (cfg.namespace || "default")}</>;
   }
   if (node.type === "doc.parse") {
-    return <>文档解析 ({cfg.format || "auto"})</>;
+    return <>{t("文档解析")} ({cfg.format || "auto"})</>;
   }
   if (node.type === "ai.llm") {
-    return <>大模型 ({cfg.outputMode || "text"}) · {displayBinding(cfg.prompt) ?? "未填提示词"}</>;
+    return <>{t("大模型")} ({cfg.outputMode || "text"}) · {displayBinding(cfg.prompt) ?? t("未填提示词")}</>;
   }
   if (node.type === "doc.ocr") {
-    return <>图像识别 · {displayBinding(cfg.artifactId || cfg.filePath || cfg.base64Data) ?? "未绑定图像"}</>;
+    return <>{t("图像识别")} · {displayBinding(cfg.artifactId || cfg.filePath || cfg.base64Data) ?? t("未绑定图像")}</>;
   }
   if (node.type === "io.file") {
-    return <>文件 ({cfg.operation || "readJson"}) · {displayBinding(cfg.path) ?? "未填路径"}</>;
+    return <>{t("文件")} ({cfg.operation || "readJson"}) · {displayBinding(cfg.path) ?? t("未填路径")}</>;
   }
   if (node.type === "io.database") {
-    return <>数据库 ({cfg.operation || "query"}) · {displayBinding(cfg.table || cfg.sql) ?? "未配置"}</>;
+    return <>{t("数据库")} ({cfg.operation || "query"}) · {displayBinding(cfg.table || cfg.sql) ?? t("未配置")}</>;
   }
   if (node.type === "system.shell") {
-    return <>系统命令 · {displayBinding(cfg.command) ?? "未填写命令"}</>;
+    return <>{t("系统命令")} · {displayBinding(cfg.command) ?? t("未填写命令")}</>;
   }
   if (cfg.locator?.selector) {
     return `${cfg.locator.strategy || "css"}: ${cfg.locator.selector}`;
@@ -147,28 +149,35 @@ function summarizeNodeConfig(node: GFlowNode): React.ReactNode {
   if (cfg.urlPattern) {
     return `URL: ${cfg.urlPattern}`;
   }
-  return NODE_SPEC_MAP[node.type]?.description || node.type;
+  const rawSpec = NODE_SPEC_MAP[node.type];
+  if (node.type === "extract.scalar" && typeof cfg.target === "string" && rawSpec) {
+    const scalarSpec = localizeNodeSpec({ ...rawSpec, preset: { target: cfg.target } } as typeof rawSpec & { preset: { target: string } }, locale);
+    if (scalarSpec.description) return scalarSpec.description;
+  }
+  return (rawSpec ? localizeNodeSpec(rawSpec, locale).description : undefined) || node.type;
 }
 
 function formatSampleBadge(sample: any): string {
-  if (sample === undefined || sample === null) return "完成";
-  if (Array.isArray(sample)) return `${sample.length} 条`;
+  if (sample === undefined || sample === null) return t("完成");
+  if (Array.isArray(sample)) return t("{count} 条", { count: sample.length });
   if (typeof sample === "object") {
-    if (Array.isArray(sample.items)) return `${sample.items.length} 条`;
-    if (typeof sample.emittedCount === "number") return `已输出 ${sample.emittedCount} 条`;
-    if (typeof sample.totalInState === "number") return `累计 ${sample.totalInState} 条`;
-    if (typeof sample.iterations === "number") return `${sample.iterations} 轮`;
+    if (Array.isArray(sample.items)) return t("{count} 条", { count: sample.items.length });
+    if (typeof sample.emittedCount === "number") return t("已输出 {count} 条", { count: sample.emittedCount });
+    if (typeof sample.totalInState === "number") return t("累计 {count} 条", { count: sample.totalInState });
+    if (typeof sample.iterations === "number") return t("{count} 轮", { count: sample.iterations });
   }
-  return "完成";
+  return t("完成");
 }
 
 interface CardProps { node: GFlowNode; selected: boolean }
 
 export const ActionNodeCard = memo(({ node: gNode, selected }: CardProps) => {
+  const { t, locale, translateRuntimeMessage } = useI18n();
   useNodeCatalog();
-  const spec = NODE_SPEC_MAP[gNode.type];
+  const rawSpec = NODE_SPEC_MAP[gNode.type];
+  const spec = rawSpec ? localizeNodeSpec(rawSpec, locale) : undefined;
   const cat = spec ? CATEGORY_MAP[spec.category] : undefined;
-  const color = nodeColors[spec?.category] || cat?.color || "var(--accent)";
+  const color = (spec?.category ? nodeColors[spec.category] : undefined) || cat?.color || "var(--accent)";
   const Icon = getNodeIcon(gNode.type, spec?.category);
 
   const status = useWorkflowStore((s) => s.nodeStatuses[gNode.id] || "idle");
@@ -178,12 +187,12 @@ export const ActionNodeCard = memo(({ node: gNode, selected }: CardProps) => {
 
   const unavailable = !gNode.disabled && spec?.availability?.usable === false;
   const unavailLabel = spec?.availability?.status === "needs_config"
-    ? "待配置"
+    ? t("待配置")
     : spec?.availability?.status === "config_invalid"
-      ? "配置异常"
-      : "已停用";
-  const handles = spec?.outputHandles || [{ id: "out", label: "输出" }];
-  const summary = status === "error" ? errorMsg || "执行失败" : summarizeNodeConfig(gNode);
+      ? t("配置异常")
+      : t("已停用");
+  const handles = spec?.outputHandles || [{ id: "out", label: t("输出") }];
+  const summary = status === "error" ? (errorMsg ? translateRuntimeMessage(errorMsg) : t("执行失败")) : summarizeNodeConfig(gNode, locale);
 
   return (
     <div className="flow-card" data-selected={selected} data-status={status} data-unavailable={unavailable ? "true" : undefined}
@@ -198,17 +207,17 @@ export const ActionNodeCard = memo(({ node: gNode, selected }: CardProps) => {
               {typeof summary === "string" && status !== "error" ? templateSummary(summary) : summary}
             </span>
           </div>
-          {status === "running" && <Loader2 size={16} className="shrink-0 animate-spin text-blue-300" aria-label="运行中" />}
-          {status === "success" && <CheckCircle2 size={16} className="shrink-0 text-emerald-300" aria-label="完成" />}
-          {status === "error" && <XCircle size={16} className="shrink-0 text-rose-300" aria-label="执行错误" />}
+          {status === "running" && <Loader2 size={16} className="shrink-0 animate-spin text-blue-300" aria-label={t("运行中")} />}
+          {status === "success" && <CheckCircle2 size={16} className="shrink-0 text-emerald-300" aria-label={t("完成")} />}
+          {status === "error" && <XCircle size={16} className="shrink-0 text-rose-300" aria-label={t("执行错误")} />}
         </div>
 
         {status === "success" && <span className="node-execution-readout" data-tooltip={formatSampleBadge(sample)}>
           {duration === undefined ? formatSampleBadge(sample) : `${Math.round(duration)} ms`}
         </span>}
-        {status === "skipped" && <span className="node-execution-readout text-amber-300">已跳过</span>}
+        {status === "skipped" && <span className="node-execution-readout text-amber-300">{t("已跳过")}</span>}
         {unavailable && (
-          <span className="flow-card-unavailable-badge" data-tooltip={spec?.availability?.reason || unavailLabel}>
+          <span className="flow-card-unavailable-badge" data-tooltip={spec?.availability?.reason ? translateRuntimeMessage(spec.availability.reason) : unavailLabel}>
             <AlertTriangle size={12} /> {unavailLabel}
           </span>
         )}
@@ -226,9 +235,11 @@ export const ActionNodeCard = memo(({ node: gNode, selected }: CardProps) => {
 });
 
 export const ContainerNodeCard = memo(({ node: gNode, selected }: CardProps) => {
-  const spec = NODE_SPEC_MAP[gNode.type];
+  const { t, locale } = useI18n();
+  const rawSpec = NODE_SPEC_MAP[gNode.type];
+  const spec = rawSpec ? localizeNodeSpec(rawSpec, locale) : undefined;
   const cat = spec ? CATEGORY_MAP[spec.category] : undefined;
-  const color = nodeColors[spec?.category] || cat?.color || "var(--accent)";
+  const color = (spec?.category ? nodeColors[spec.category] : undefined) || cat?.color || "var(--accent)";
   const Icon = getNodeIcon(gNode.type, spec?.category);
   const editingLocked = useWorkflowStore((s) => s.isRunning || isAgentEditing(s));
   const status = useWorkflowStore((s) => s.nodeStatuses[gNode.id] || "idle");
@@ -247,20 +258,23 @@ export const ContainerNodeCard = memo(({ node: gNode, selected }: CardProps) => 
   if (gNode.type === "control.loop") {
     const mode = gNode.config?.loopMode || "forEachData";
     if (mode === "pagination") {
-      subtitle = `自动翻页 · 下一页: ${gNode.config?.nextPageLocator?.selector || "未配"} · 上限 ${gNode.config?.maxIterations || 10} 页`;
+      subtitle = t("自动翻页 · 下一页: {selector} · 上限 {max} 页", {
+        selector: gNode.config?.nextPageLocator?.selector || t("未配"),
+        max: gNode.config?.maxIterations || 10,
+      });
     } else if (mode === "forEachData") {
-      subtitle = <>遍历 {displayBinding(gNode.config?.items) ?? (Array.isArray(gNode.config?.items) ? `${gNode.config.items.length} 项` : "未绑定")}
+      subtitle = <>{t("遍历")} {displayBinding(gNode.config?.items) ?? (Array.isArray(gNode.config?.items) ? t("{count} 项", { count: gNode.config.items.length }) : t("未绑定"))}
         {" · "}{variableTag(`${gNode.slug}.item`)}</>;
     } else {
-      subtitle = <>循环模式 · {displayBinding(mode) ?? "未选择模式"} · {variableTag(`${gNode.slug}.index`)}</>;
+      subtitle = <>{t("循环模式")} · {displayBinding(mode) ?? t("未选择模式")} · {variableTag(`${gNode.slug}.index`)}</>;
     }
   } else if (gNode.type === "page.tab_scope") {
     subtitle =
       gNode.config?.mode === "capturePopup"
-        ? `捕获点击弹窗 (expect_popup) · 结束自动关页`
-        : <>新标签页 · {displayBinding(gNode.config?.url) || "空白页"}</>;
+        ? t("捕获点击弹窗 (expect_popup) · 结束自动关页")
+        : <>{t("新标签页")} · {displayBinding(gNode.config?.url) || t("空白页")}</>;
   } else if (gNode.type === "control.try_catch") {
-    subtitle = "异常保护作用域：内部任意节点报错自动转入右侧 Catch 分支";
+    subtitle = t("异常保护作用域：内部任意节点报错自动转入右侧 Catch 分支");
   }
 
   const handleQuickAddChild = (e: React.MouseEvent) => {
@@ -315,17 +329,17 @@ export const ContainerNodeCard = memo(({ node: gNode, selected }: CardProps) => 
         <span className="node-symbol"><Icon size={19} strokeWidth={1.8} /></span>
         <div className="min-w-0 flex-1">
           <div className="flow-container-title">
-            <strong className="truncate">{gNode.label}</strong>
+            <strong className="truncate">{nodeDisplayName(gNode)}</strong>
             {status === "success" && (
               <span className="text-emerald-400">
                 ✓ {formatSampleBadge(sample)}
               </span>
             )}
-            {status === "running" && <span className="text-blue-300">{iteration ? `第 ${iteration} 轮` : "运行中"}</span>}
-            {status === "error" && <span className="text-rose-300">执行失败</span>}
+            {status === "running" && <span className="text-blue-300">{iteration ? t("第 {count} 轮", { count: iteration }) : t("运行中")}</span>}
+            {status === "error" && <span className="text-rose-300">{t("执行失败")}</span>}
           </div>
           <div className="flow-container-summary truncate" data-tooltip={!collapsed && typeof subtitle === "string" ? subtitle : undefined}>
-            {collapsed ? `${count} 个步骤` : typeof subtitle === "string" ? templateSummary(subtitle) : subtitle}
+            {collapsed ? t("{count} 个步骤", { count }) : typeof subtitle === "string" ? templateSummary(subtitle) : subtitle}
           </div>
         </div>
         {!collapsed && <StudioButton
@@ -333,12 +347,12 @@ export const ContainerNodeCard = memo(({ node: gNode, selected }: CardProps) => 
           onClick={handleQuickAddChild}
           disabled={editingLocked}
           className="nodrag studio-button container-add"
-          title="在此作用域容器内新增子节点"
+          title={t("在此作用域容器内新增子节点")}
         >
-          <Plus size={14} /> 子节点
+          <Plus size={14} /> {t("子节点")}
         </StudioButton>}
         <StudioButton className="nodrag studio-icon-button container-toggle" aria-expanded={!collapsed}
-          aria-label={collapsed ? "展开容器" : "收起容器"} title={collapsed ? "展开容器" : "收起容器"}
+          aria-label={collapsed ? t("展开容器") : t("收起容器")} title={collapsed ? t("展开容器") : t("收起容器")}
           onMouseDown={(event) => event.stopPropagation()} onClick={(event) => {
             event.stopPropagation();
             useWorkflowStore.getState().toggleContainer(gNode.id);
@@ -347,7 +361,7 @@ export const ContainerNodeCard = memo(({ node: gNode, selected }: CardProps) => 
       {hasBranches && <div className="flow-container-branches">
         {handles.map((handle) => <span key={handle.id}>{handle.label}</span>)}
       </div>}
-      {!editingLocked && !collapsed && <button type="button" className="container-resize nodrag" aria-label="调整容器大小"
+      {!editingLocked && !collapsed && <button type="button" className="container-resize nodrag" aria-label={t("调整容器大小")}
         onDragStart={(event) => event.preventDefault()}
         onMouseDown={(event) => event.stopPropagation()}
         onClick={(event) => event.stopPropagation()}

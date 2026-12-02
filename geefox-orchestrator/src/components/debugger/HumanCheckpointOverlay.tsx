@@ -2,9 +2,11 @@ import { useEffect, useState } from "react";
 import { Input } from "@arco-design/web-react";
 import { Eye, Loader2, Maximize2, Minimize2, Play, ShieldAlert, X } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
+import { useI18n, t, translateRuntimeMessage } from "@/i18n";
 import { useWorkflowStore } from "@/store/useWorkflowStore";
 
 export function HumanCheckpointOverlay() {
+  useI18n();
   const checkpoint = useWorkflowStore((s) => s.activeHumanCheckpoint);
   const centerView = useWorkflowStore((s) => s.centerView);
   const setCenterView = useWorkflowStore((s) => s.setCenterView);
@@ -49,12 +51,12 @@ export function HumanCheckpointOverlay() {
       });
       if (!resp.ok) {
         const data = await resp.json().catch(() => null);
-        throw new Error(data?.detail || `提交失败（HTTP ${resp.status}）`);
+        throw new Error(typeof data?.detail === "string" ? translateRuntimeMessage(data.detail) : t("提交失败（HTTP {status}）", { status: resp.status }));
       }
       useWorkflowStore.setState({ activeHumanCheckpoint: null });
       window.dispatchEvent(new CustomEvent("geefox:human-checkpoint-resolved", { detail: { checkpointId: checkpoint.checkpointId, action } }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "无法联系执行器继续流程。");
+      setError(err instanceof Error ? translateRuntimeMessage(err.message) : t("无法联系执行器继续流程。"));
     } finally {
       setBusy(false);
     }
@@ -65,31 +67,35 @@ export function HumanCheckpointOverlay() {
     setMinimized(true);
   };
 
+  const checkpointTitle = checkpoint.title ? translateRuntimeMessage(checkpoint.title) : t("等待人工完成操作");
+  const checkpointInstructions = checkpoint.instructions ? translateRuntimeMessage(checkpoint.instructions) : "";
+  const checkpointNodeLabel = checkpoint.nodeLabel ? translateRuntimeMessage(checkpoint.nodeLabel) : "";
+
   return (
-    <div className="human-checkpoint-layer" role="region" aria-label={checkpoint.title || "等待人工完成操作"}>
+    <div className="human-checkpoint-layer" role="region" aria-label={checkpointTitle}>
       {minimized ? (
         <div className="human-checkpoint-bar">
-          <div className="human-checkpoint-bar-info" data-tooltip={checkpoint.instructions || checkpoint.title}>
+          <div className="human-checkpoint-bar-info" data-tooltip={checkpointInstructions || checkpointTitle}>
             <ShieldAlert size={16} className="human-checkpoint-icon" />
-            <strong>{checkpoint.title || "等待人工完成操作"}</strong>
-            {checkpoint.nodeLabel && <span>· {checkpoint.nodeLabel}</span>}
+            <strong>{checkpointTitle}</strong>
+            {checkpointNodeLabel && <span>· {checkpointNodeLabel}</span>}
           </div>
           {error && <span className="human-checkpoint-bar-error" role="alert">{error}</span>}
           <div className="human-checkpoint-bar-actions">
             {checkpoint.openBrowserView && centerView !== "browser" && (
               <StudioButton type="button" className="studio-button" disabled={busy} onClick={openLiveBrowser}>
-                <Eye size={13} /><span>查看实时浏览器</span>
+                <Eye size={13} /><span>{t("查看实时浏览器")}</span>
               </StudioButton>
             )}
             <StudioButton type="button" className="studio-button" disabled={busy} onClick={() => setMinimized(false)}>
-              <Maximize2 size={13} /><span>展开详情</span>
+              <Maximize2 size={13} /><span>{t("展开详情")}</span>
             </StudioButton>
             <StudioButton type="button" className="studio-button" disabled={busy} onClick={() => void resolve("cancel")}>
-              <X size={13} /><span>中止流程</span>
+              <X size={13} /><span>{t("中止流程")}</span>
             </StudioButton>
             <StudioButton type="button" className="studio-button primary-button" disabled={busy} onClick={() => void resolve("resume")}>
               {busy ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
-              <span>已完成操作，继续执行</span>
+              <span>{t("已完成操作，继续执行")}</span>
             </StudioButton>
           </div>
         </div>
@@ -98,13 +104,13 @@ export function HumanCheckpointOverlay() {
           <header className="human-checkpoint-card-head">
             <div className="human-checkpoint-card-title">
               <ShieldAlert size={17} className="human-checkpoint-icon" />
-              <span>{checkpoint.title || "等待人工完成操作"}</span>
+              <span>{checkpointTitle}</span>
             </div>
             <StudioButton
               type="button"
               className="studio-icon-button"
-              aria-label="收起为悬浮条"
-              title="收起为底部悬浮条，不遮挡操作画面"
+              aria-label={t("收起为悬浮条")}
+              title={t("收起为底部悬浮条，不遮挡操作画面")}
               onClick={() => setMinimized(true)}
             >
               <Minimize2 size={15} />
@@ -112,14 +118,14 @@ export function HumanCheckpointOverlay() {
           </header>
 
           <div className="human-checkpoint-body">
-            {checkpoint.nodeLabel && (
+            {checkpointNodeLabel && (
               <div className="human-checkpoint-meta">
-                <span>当前节点：<strong>{checkpoint.nodeLabel}</strong></span>
+                <span>{t("当前节点：")} <strong>{checkpointNodeLabel}</strong></span>
                 {checkpoint.pageUrl && <code data-tooltip={checkpoint.pageUrl}>{checkpoint.pageUrl}</code>}
               </div>
             )}
-            {checkpoint.instructions && (
-              <p className="human-checkpoint-instructions">{checkpoint.instructions}</p>
+            {checkpointInstructions && (
+              <p className="human-checkpoint-instructions">{checkpointInstructions}</p>
             )}
             {(checkpoint.inputFields?.length ?? 0) > 0 && (
               <div className="human-checkpoint-fields">
@@ -141,16 +147,16 @@ export function HumanCheckpointOverlay() {
           <footer className="human-checkpoint-card-footer">
             {checkpoint.openBrowserView && (
               <StudioButton type="button" className="studio-button" disabled={busy} onClick={openLiveBrowser}>
-                <Eye size={14} /><span>查看实时浏览器</span>
+                <Eye size={14} /><span>{t("查看实时浏览器")}</span>
               </StudioButton>
             )}
             <div className="human-checkpoint-card-actions">
               <StudioButton type="button" className="studio-button" disabled={busy} onClick={() => void resolve("cancel")}>
-                <X size={14} /><span>中止流程</span>
+                <X size={14} /><span>{t("中止流程")}</span>
               </StudioButton>
               <StudioButton type="button" className="studio-button primary-button" disabled={busy} onClick={() => void resolve("resume")}>
                 {busy ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
-                <span>已完成操作，继续执行</span>
+                <span>{t("已完成操作，继续执行")}</span>
               </StudioButton>
             </div>
           </footer>

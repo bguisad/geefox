@@ -1,3 +1,4 @@
+import { getLocale, t } from "@/i18n";
 import type { ProxyDispatchMode } from "./proxyTypes";
 
 export type ScheduleMode = "once" | "interval" | "window_interval" | "cron";
@@ -33,10 +34,19 @@ export interface MissedScheduleAlert {
 }
 
 export function formatGraceMinutesLabel(minutes: number): string {
-  if (minutes <= 0) return "不限制";
-  if (minutes < 60) return `${minutes} 分钟`;
-  if (minutes % 60 === 0) return `${minutes / 60} 小时`;
-  return `${minutes} 分钟`;
+  if (minutes <= 0) return t("不限制");
+  if (minutes < 60) {
+    return minutes === 1 && getLocale() === "en-US"
+      ? t("1 分钟")
+      : t("{n} 分钟").replace("{n}", () => String(minutes));
+  }
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return hours === 1 && getLocale() === "en-US"
+      ? t("1 小时")
+      : t("{n} 小时").replace("{n}", () => String(hours));
+  }
+  return t("{n} 分钟").replace("{n}", () => String(minutes));
 }
 
 export interface ScheduleTimeWindow {
@@ -131,7 +141,7 @@ export function formatScheduleDateTime(iso: string | null | undefined, withWeekd
   if (!iso) return "—";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString("zh-CN", {
+  return date.toLocaleString(getLocale(), {
     month: "2-digit",
     day: "2-digit",
     ...(withWeekday ? { weekday: "short" as const } : {}),
@@ -152,9 +162,9 @@ export function formatScheduleTimeShort(iso: string | null | undefined): string 
     && date.getMonth() === now.getMonth()
     && date.getDate() === now.getDate();
   if (sameDay) {
-    return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+    return date.toLocaleTimeString(getLocale(), { hour: "2-digit", minute: "2-digit", hour12: false });
   }
-  return date.toLocaleString("zh-CN", {
+  return date.toLocaleString(getLocale(), {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -168,14 +178,20 @@ export function formatCountdown(iso: string | null | undefined, nowMs: number = 
   const target = new Date(iso).getTime();
   if (Number.isNaN(target)) return "—";
   const diffSec = Math.round((target - nowMs) / 1000);
-  if (diffSec <= 0) return "即将执行";
-  if (diffSec < 60) return `${diffSec} 秒后`;
+  if (diffSec <= 0) return t("即将执行");
+  if (diffSec < 60) return t("{n} 秒后").replace("{n}", () => String(diffSec));
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} 分钟后`;
+  if (diffMin < 60) return t("{n} 分钟后").replace("{n}", () => String(diffMin));
   const diffHours = Math.floor(diffMin / 60);
   const remMin = diffMin % 60;
-  if (diffHours < 24) return remMin > 0 ? `${diffHours} 小时 ${remMin} 分后` : `${diffHours} 小时后`;
+  if (diffHours < 24) {
+    return remMin > 0
+      ? t("{h} 小时 {m} 分后").replace("{h}", () => String(diffHours)).replace("{m}", () => String(remMin))
+      : t("{h} 小时后").replace("{h}", () => String(diffHours));
+  }
   const diffDays = Math.floor(diffHours / 24);
   const remHours = diffHours % 24;
-  return remHours > 0 ? `${diffDays} 天 ${remHours} 小时后` : `${diffDays} 天后`;
+  return remHours > 0
+    ? t("{d} 天 {h} 小时后").replace("{d}", () => String(diffDays)).replace("{h}", () => String(remHours))
+    : t("{d} 天后").replace("{d}", () => String(diffDays));
 }
