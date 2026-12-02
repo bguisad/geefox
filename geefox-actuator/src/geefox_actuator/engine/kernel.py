@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import AsyncExitStack, suppress
 import json
 import random
 import time
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from geefox_actuator.browser.locator import resolve_smart_locator
+from geefox_actuator.browser.proxy import ProxySpec, parse_proxy_url, resolve_proxy_spec_from_context
 from geefox_actuator.browser.session import BrowserSession
 from geefox_actuator.engine.compiler import (
     CompiledWorkflow,
@@ -23,6 +25,20 @@ from geefox_actuator.engine.compiler import (
 from geefox_actuator.engine.debug import StepCheckpoint, StepReplayError, inspect_step_inputs
 from geefox_actuator.engine.nodes.ai_doc_nodes import exec_ai_llm, exec_doc_ocr, exec_doc_parse
 from geefox_actuator.engine.nodes.cache_nodes import exec_io_cache
+from geefox_actuator.engine.nodes.cloak_nodes import (
+    _parse_optional_seed,
+    assert_cloak_provider,
+    ensure_cloak_engine,
+    exec_cloak_fingerprint_probe,
+    exec_cloak_human_action,
+    exec_cloak_identity_switch,
+    normalize_webrtc_mode,
+    parse_swarm_seeds,
+    parse_swarm_string_list,
+    resolve_cloak_vault,
+    resolve_swarm_concurrency_cap,
+    resolve_swarm_platform,
+)
 from geefox_actuator.engine.nodes.context_nodes import (
     exec_flow_start,
     exec_page_emulate,
@@ -115,16 +131,22 @@ _MANAGER_EXECUTORS = {
     "io.file": exec_io_file,
     "io.database": exec_io_database,
     "system.shell": exec_system_shell,
+    "cloak.identity_switch": exec_cloak_identity_switch,
+    "cloak.fingerprint_probe": exec_cloak_fingerprint_probe,
+    "cloak.human_action": exec_cloak_human_action,
 }
 
-_REPLAY_EXCLUDED = {"flow.start", "page.network_tap", "extract.media", "code.script", "control.human_checkpoint", "system.shell", "net.notify", "net.proxy"}
+_REPLAY_EXCLUDED = {
+    "flow.start", "page.network_tap", "extract.media", "code.script",
+    "control.human_checkpoint", "system.shell", "net.notify", "net.proxy", "cloak.identity_switch",
+}
 _READ_ONLY_REPLAY = {
     "extract.scalar", "extract.element_info", "extract.structured", "extract.table",
-    "data.transform", "data.text_parse", "data.batch", "doc.parse",
+    "data.transform", "data.text_parse", "data.batch", "doc.parse", "cloak.fingerprint_probe",
 }
 _BROWSER_MUTATIONS = {
     "flow.start", "page.navigate", "page.emulate", "page.network_tap", "page.storage",
-    "code.script", "control.loop", "net.proxy",
+    "code.script", "control.loop", "net.proxy", "cloak.identity_switch", "cloak.human_action",
 }
 
 
@@ -181,6 +203,10 @@ class ActuatorRunner:
         self._step_path: set[str] | None = None
         self._step_containers: set[str | None] = set()
         self._stop_requested = False
+        self._datasets_lock = asyncio.Lock()
+        self._human_checkpoint_lock = asyncio.Lock()
+        self._artifacts_lock = asyncio.Lock()
+        self._active_swarm_tasks: set[asyncio.Task[Any]] = set()
 
     def _compile(self, workflow: GFlowWorkflow) -> CompiledWorkflow:
         for node in workflow.nodes:
@@ -190,7 +216,19 @@ class ActuatorRunner:
                     raise ValueError(f"节点「{node.label}」需要重新安装原始版本 {node.type}。")
         return compile_workflow(workflow, set(self.node_packages))
 
-    def _check_nodes_availability(self, compiled: CompiledWorkflow, target_ids: set[str] | None = None) -> None:
+    def _check_nodes_availability(
+        self,
+        compiled: CompiledWorkflow,
+        target_ids: set[str] | None = None,
+        provider_kind: str | None = None,
+    ) -> None:
+        if provider_kind is not None:
+            ensure_cloak_engine(
+                compiled.workflow,
+                provider_kind,
+                self.node_manager,
+                target_ids=target_ids,
+            )
         if self.node_manager is None:
             return
         custom_bundles = {
@@ -211,8 +249,31 @@ class ActuatorRunner:
             if not avail.get("usable", True):
                 raise ValueError(f"节点「{node.label}」({node.type}) 当前不可用：{avail.get('reason') or '请在节点管理器中配置并启用。'}")
 
+    async def _wait_if_paused(self) -> None:
+        return None
+
+    def _sync_cloak_humanize_default(self, session: BrowserSession) -> None:
+        if (
+            getattr(session.provider, "kind", "") == "cloakbrowser"
+            and self.node_manager is not None
+            and hasattr(self.node_manager, "is_package_enabled")
+            and self.node_manager.is_package_enabled("builtin.cloakbrowser")
+        ):
+            try:
+                settings = self.node_manager.get_cloak_settings()
+                session.default_cloak_humanize_preset = str(
+                    settings.get("defaultHumanizePreset") or "off"
+                )
+            except Exception:
+                session.default_cloak_humanize_preset = None
+        else:
+            session.default_cloak_humanize_preset = None
+
     def request_stop(self) -> None:
         self._stop_requested = True
+        for task in list(self._active_swarm_tasks):
+            if not task.done():
+                task.cancel()
 
     async def _emit(self, evt: ActuatorEvent) -> None:
         if self.on_event is None:
@@ -253,6 +314,12 @@ class ActuatorRunner:
 
         try:
             active_session.set_browser_disabled(False)
+            self._sync_cloak_humanize_default(active_session)
+            compiled = self._compile(workflow)
+            self._check_nodes_availability(
+                compiled,
+                provider_kind=getattr(active_session.provider, "kind", ""),
+            )
             override = getattr(self.proxy_context, "default_override", None) if self.proxy_context is not None else None
             if isinstance(override, dict) and override:
                 from geefox_actuator.browser.proxy import ProxySpec
@@ -265,8 +332,6 @@ class ActuatorRunner:
                         apply_scope="all",
                         preserve_state=False,
                     )
-            compiled = self._compile(workflow)
-            self._check_nodes_availability(compiled)
             await self._emit(ActuatorEvent(event="run.started", runId=run_id, sessionId=active_session.session_id))
             if not compiled.entry_node_id:
                 raise ValueError("Workflow has no executable entry node.")
@@ -365,7 +430,12 @@ class ActuatorRunner:
         self._step_target = node_id
         self._step_path = step_path(compiled, node_id)
         self._step_containers = parent_scopes(compiled, node_id)
-        self._check_nodes_availability(compiled, self._step_path)
+        self._check_nodes_availability(
+            compiled,
+            self._step_path,
+            provider_kind=getattr(session.provider, "kind", ""),
+        )
+        self._sync_cloak_humanize_default(session)
         session.set_browser_disabled(False)
         page = session.current_page if session.is_started else None
         scope = ExecutionScope(
@@ -470,7 +540,12 @@ class ActuatorRunner:
         node = compiled.nodes_by_id.get(node_id)
         if node is None:
             raise ValueError(f"Node '{node_id}' not found in workflow.")
-        self._check_nodes_availability(compiled, {node_id})
+        self._check_nodes_availability(
+            compiled,
+            {node_id},
+            provider_kind=getattr(session.provider, "kind", ""),
+        )
+        self._sync_cloak_humanize_default(session)
 
         if replay_scope is None:
             scope = ExecutionScope(
@@ -793,7 +868,7 @@ class ActuatorRunner:
                 raise
             except Exception as exc:
                 last_err = exc
-                if node.type == "page.tab_scope" and len(traces) > before_dispatch:
+                if node.type in ("page.tab_scope", "cloak.profile_scope", "cloak.swarm_pool") and len(traces) > before_dispatch:
                     checkpoint = None  # The child trace identifies the failed step.
                 if attempt < attempts - 1:
                     await asyncio.sleep(node.policy.retryBackoffMs / 1000.0)
@@ -925,7 +1000,7 @@ class ActuatorRunner:
             return await exec_extract_structured(node, session, scope, preview_limit=self.preview_limit), "out"
         if nt == "flow.start":
             return await exec_flow_start(node, session, scope, proxy_context=self.proxy_context), "out"
-        if nt in ("net.http_request", "net.proxy"):
+        if nt in ("net.http_request", "net.proxy", "cloak.identity_switch", "cloak.fingerprint_probe", "cloak.human_action"):
             mgr_executor = _MANAGER_EXECUTORS[nt]
             return await mgr_executor(
                 node,
@@ -946,6 +1021,22 @@ class ActuatorRunner:
             return await self._exec_tab_scope(
                 node, compiled, session, scope, run_id, traces, datasets, node_outputs, probe_tab_open,
             ), "out"
+        if nt == "cloak.profile_scope":
+            return await self._exec_cloak_profile_scope(
+                node, compiled, session, scope, run_id, traces, datasets, node_outputs,
+            ), "out"
+        if nt == "cloak.swarm_pool":
+            return await self._exec_cloak_swarm_pool(
+                node,
+                compiled,
+                session,
+                scope,
+                run_id,
+                traces,
+                datasets,
+                node_outputs,
+                child_traces=child_traces,
+            ), "out"
         if nt == "control.branch":
             matched, handle = eval_branch_condition(node, scope)
             return {"matched": matched, "branch": handle}, handle
@@ -965,16 +1056,17 @@ class ActuatorRunner:
             res = await self._exec_try_catch(node, compiled, session, scope, run_id, traces, datasets, node_outputs)
             return res, "out"
         if nt == "output.emit":
-            out = await exec_output_emit(
-                node,
-                session,
-                scope,
-                datasets,
-                preview_limit=self.preview_limit,
-                allow_output_delivery=self.allow_output_delivery and self._step_target is None,
-                emit_context=self.emit_context,
-                run_id=run_id,
-            )
+            async with self._datasets_lock:
+                out = await exec_output_emit(
+                    node,
+                    session,
+                    scope,
+                    datasets,
+                    preview_limit=self.preview_limit,
+                    allow_output_delivery=self.allow_output_delivery and self._step_target is None,
+                    emit_context=self.emit_context,
+                    run_id=run_id,
+                )
             await self._emit(
                 ActuatorEvent(
                     event="item.emitted",
@@ -1014,71 +1106,80 @@ class ActuatorRunner:
             }
             return {"resumed": True, "userInputs": defaults, "waitedMs": 0.0, "timedOut": False}
 
-        checkpoint_id = f"hcp_{uuid.uuid4().hex[:10]}"
-        wait_event = asyncio.Event()
-        result_box: dict[str, Any] = {}
-        session.awaiting_human = True
-        t0 = time.perf_counter()
-        try:
-            self.human_checkpoints[checkpoint_id] = (wait_event, result_box)
-            page_url = session.current_page.url if session.is_started else None
-            shot = await session.capture_viewport_base64() if self.capture_step_frames else None
+        async with self._human_checkpoint_lock:
+            parent_preview = getattr(session, "_parent_preview_session", None)
+            prev_preview = (
+                parent_preview.override_preview_source(run_id, session)
+                if parent_preview is not None
+                else None
+            )
+            checkpoint_id = f"hcp_{uuid.uuid4().hex[:10]}"
+            wait_event = asyncio.Event()
+            result_box: dict[str, Any] = {}
+            session.awaiting_human = True
+            t0 = time.perf_counter()
+            try:
+                self.human_checkpoints[checkpoint_id] = (wait_event, result_box)
+                page_url = session.current_page.url if session.is_started else None
+                shot = await session.capture_viewport_base64() if self.capture_step_frames else None
+                await self._emit(
+                    ActuatorEvent(
+                        event="node.waiting_human",
+                        runId=run_id,
+                        sessionId=session.session_id,
+                        nodeId=node.id,
+                        slug=node.slug,
+                        nodeType=node.type,
+                        label=node.label,
+                        pageUrl=page_url,
+                        screenshotBase64=shot,
+                        checkpointPrompt={
+                            "checkpointId": checkpoint_id,
+                            "nodeId": node.id,
+                            "nodeLabel": node.label,
+                            "pageUrl": page_url,
+                            "title": title,
+                            "instructions": instructions,
+                            "openBrowserView": open_browser_view,
+                            "inputFields": fields_list,
+                            "timeoutSeconds": timeout_seconds,
+                        },
+                    )
+                )
+
+                try:
+                    await asyncio.wait_for(wait_event.wait(), timeout=timeout_seconds)
+                except TimeoutError:
+                    raise ValueError(f"人工介入等待超时（超过 {timeout_seconds} 秒未响应）。") from None
+            finally:
+                self.human_checkpoints.pop(checkpoint_id, None)
+                session.awaiting_human = False
+                async with session.preview_lock:
+                    pass
+                if parent_preview is not None:
+                    parent_preview.restore_preview_source(run_id, prev_preview)
+
+            if result_box.get("action") == "cancel":
+                raise ValueError("用户中止了当前人工介入节点，流程已停止。")
+
+            waited_ms = round((time.perf_counter() - t0) * 1000, 1)
             await self._emit(
                 ActuatorEvent(
-                    event="node.waiting_human",
+                    event="node.resumed",
                     runId=run_id,
                     sessionId=session.session_id,
                     nodeId=node.id,
                     slug=node.slug,
                     nodeType=node.type,
                     label=node.label,
-                    pageUrl=page_url,
-                    screenshotBase64=shot,
-                    checkpointPrompt={
-                        "checkpointId": checkpoint_id,
-                        "nodeId": node.id,
-                        "nodeLabel": node.label,
-                        "pageUrl": page_url,
-                        "title": title,
-                        "instructions": instructions,
-                        "openBrowserView": open_browser_view,
-                        "inputFields": fields_list,
-                        "timeoutSeconds": timeout_seconds,
-                    },
                 )
             )
-
-            try:
-                await asyncio.wait_for(wait_event.wait(), timeout=timeout_seconds)
-            except TimeoutError:
-                raise ValueError(f"人工介入等待超时（超过 {timeout_seconds} 秒未响应）。") from None
-        finally:
-            self.human_checkpoints.pop(checkpoint_id, None)
-            session.awaiting_human = False
-            async with session.preview_lock:
-                pass
-
-        if result_box.get("action") == "cancel":
-            raise ValueError("用户中止了当前人工介入节点，流程已停止。")
-
-        waited_ms = round((time.perf_counter() - t0) * 1000, 1)
-        await self._emit(
-            ActuatorEvent(
-                event="node.resumed",
-                runId=run_id,
-                sessionId=session.session_id,
-                nodeId=node.id,
-                slug=node.slug,
-                nodeType=node.type,
-                label=node.label,
-            )
-        )
-        return {
-            "resumed": True,
-            "userInputs": result_box.get("userInputs") or {},
-            "waitedMs": waited_ms,
-            "timedOut": False,
-        }
+            return {
+                "resumed": True,
+                "userInputs": result_box.get("userInputs") or {},
+                "waitedMs": waited_ms,
+                "timedOut": False,
+            }
 
     async def _exec_composite(
         self, node: GFlowNode, package: NodePackage, session: BrowserSession,
@@ -1185,6 +1286,787 @@ class ActuatorRunner:
             return result
         finally:
             await session.pop_page(close_tab=probe_tab_open or auto_close or not completed)
+
+    async def _merge_child_artifacts(self, parent_session: BrowserSession, child_session: BrowserSession) -> None:
+        records = list(child_session.artifacts.records)
+        if not records:
+            return
+        async with self._artifacts_lock:
+            existing_ids = {r.get("artifactId") for r in parent_session.artifacts.records if r.get("artifactId")}
+            for rec in records:
+                aid = rec.get("artifactId")
+                if not aid or aid not in existing_ids:
+                    parent_session.artifacts._records.append(rec)  # noqa: SLF001
+                    if aid:
+                        existing_ids.add(aid)
+
+    async def _close_child_session_safely(
+        self, parent_session: BrowserSession, child_session: BrowserSession
+    ) -> None:
+        close_task = asyncio.ensure_future(child_session.close())
+        try:
+            await asyncio.shield(close_task)
+        except asyncio.CancelledError:
+            with suppress(BaseException):
+                await close_task
+            raise
+        finally:
+            await self._merge_child_artifacts(parent_session, child_session)
+
+    @staticmethod
+    async def _configure_child_proxy(
+        child_session: BrowserSession,
+        target_proxy_spec: ProxySpec | None,
+        explicit_direct: bool,
+    ) -> dict[str, Any]:
+        child_session.active_http_proxy = target_proxy_spec
+        child_session.active_browser_proxy = target_proxy_spec
+        child_session.explicit_direct_proxy = explicit_direct
+        start_opts: dict[str, Any] = {}
+        if target_proxy_spec is not None:
+            pw_proxy = await child_session.resolve_playwright_proxy(target_proxy_spec)
+            if pw_proxy is not None:
+                start_opts["proxy"] = pw_proxy
+        elif explicit_direct:
+            start_opts["proxy"] = None
+        return start_opts
+
+    async def _exec_cloak_profile_scope(
+        self,
+        node: GFlowNode,
+        compiled: CompiledWorkflow,
+        session: BrowserSession,
+        scope: ExecutionScope,
+        run_id: str,
+        traces: list[StepTrace],
+        datasets: dict[str, list[Any]],
+        node_outputs: dict[str, Any],
+    ) -> dict[str, Any]:
+        assert_cloak_provider(session, node.label)
+        cfg = node.config
+        identity_mode = str(resolve_value(cfg.get("identityMode", "ephemeral_random"), scope) or "ephemeral_random").strip().lower()
+        profile_name = str(resolve_value(cfg.get("profileName", ""), scope) or "").strip()
+        seed_raw = resolve_value(cfg.get("seed", ""), scope)
+        platform = str(resolve_value(cfg.get("platform", "inherit"), scope) or "inherit").strip().lower()
+        geoip_mode = str(resolve_value(cfg.get("geoipMode", "auto"), scope) or "auto").strip().lower()
+        webrtc_mode = normalize_webrtc_mode(resolve_value(cfg.get("webrtcMode", "align_proxy"), scope))
+        viewport_mode = str(resolve_value(cfg.get("viewportMode", "inherit"), scope) or "inherit").strip().lower()
+        proxy_mode = str(resolve_value(cfg.get("proxyMode", "inherit"), scope) or "inherit").strip().lower()
+        proxy_profile_id = str(resolve_value(cfg.get("proxyProfileId", ""), scope) or "").strip() or None
+        proxy_url = str(resolve_value(cfg.get("proxyUrl", ""), scope) or "").strip()
+        initial_url_raw = cfg.get("initialUrl", "")
+        wait_until = str(resolve_value(cfg.get("waitUntil", "domcontentloaded"), scope) or "domcontentloaded").strip()
+
+        target_proxy_spec: ProxySpec | None = resolve_proxy_spec_from_context(
+            mode=proxy_mode,
+            profile_id=proxy_profile_id,
+            custom_url=proxy_url,
+            proxy_context=self.proxy_context,
+            fallback_spec=session.active_browser_proxy,
+        )
+
+        fp_cfg: dict[str, Any] = {}
+        if platform != "inherit":
+            fp_cfg["platform"] = platform
+        if geoip_mode != "inherit":
+            fp_cfg["geoipMode"] = geoip_mode
+        if webrtc_mode != "inherit":
+            fp_cfg["webrtcMode"] = webrtc_mode
+        if viewport_mode != "inherit":
+            fp_cfg["viewportMode"] = viewport_mode
+
+        user_data_dir: str | None = None
+        force_ephemeral = True
+        resolved_profile_name: str | None = None
+
+        if identity_mode == "ephemeral_fixed":
+            fp_cfg["seedMode"] = "fixed"
+            fp_cfg["seed"] = _parse_optional_seed(seed_raw, "固定指纹种子")
+        elif identity_mode == "vault_profile":
+            if not profile_name:
+                raise ValueError("「独立指纹档案作用域」选择持久命名档案模式时必须填写档案名称。")
+            fp_cfg["seedMode"] = "profile_persistent"
+            force_ephemeral = False
+        else:
+            identity_mode = "ephemeral_random"
+            fp_cfg["seedMode"] = "random_per_run"
+
+        async with AsyncExitStack() as stack:
+            if identity_mode == "vault_profile":
+                vault = resolve_cloak_vault(session, self.node_manager)
+                vault_rec = await stack.enter_async_context(vault.lock_profile(profile_name))
+                user_data_dir = str(vault_rec["path"])
+                resolved_profile_name = str(vault_rec["name"])
+                if platform == "inherit" and vault_rec.get("platform") in ("windows", "macos", "linux"):
+                    fp_cfg["platform"] = vault_rec["platform"]
+
+            child_provider = session.provider.spawn_isolated(
+                fingerprint_config=fp_cfg,
+                user_data_dir=user_data_dir,
+                force_ephemeral=force_ephemeral,
+                profile_name=resolved_profile_name,
+            )
+            child_session = BrowserSession(
+                session_id=f"{session.session_id}__scope_{uuid.uuid4().hex[:6]}",
+                provider=child_provider,
+                headless=session.headless,
+                artifact_dir=session.artifacts.root_dir,
+            )
+            child_session._parent_preview_session = session
+            child_session.humanize_preset = session.humanize_preset
+            child_session.default_cloak_humanize_preset = session.default_cloak_humanize_preset
+            stack.push_async_callback(self._close_child_session_safely, session, child_session)
+
+            explicit_direct = (proxy_mode == "direct") or (
+                proxy_mode == "inherit" and session.explicit_direct_proxy
+            )
+            start_opts = await self._configure_child_proxy(child_session, target_proxy_spec, explicit_direct)
+
+            page = await child_session.ensure_started(**start_opts)
+            if initial_url_raw is not None and str(initial_url_raw).strip():
+                nav_url = resolve_navigation_url(initial_url_raw, scope, page.url, allow_blank=True)
+                if nav_url:
+                    await page.goto(nav_url, wait_until=wait_until, timeout=node.policy.timeoutMs)  # type: ignore[arg-type]
+
+            fp_info = dict(child_session.active_fingerprint or {})
+            cloak_ctx = {
+                **fp_info,
+                "identityMode": identity_mode,
+                "profileName": resolved_profile_name or fp_info.get("profileName") or "",
+                "scopeNodeSlug": node.slug,
+            }
+            child_scope = scope.fork({"$cloak": cloak_ctx, "cloak": cloak_ctx})
+
+            entry_ids = compiled.container_entry_ids(node.id)
+            before_len = len(traces)
+            if entry_ids:
+                await self._exec_chain(
+                    entry_ids, compiled, child_session, child_scope, run_id, traces, datasets, node_outputs
+                )
+
+            final_url = ""
+            with suppress(Exception):
+                if child_session.is_started and not child_session.current_page.is_closed():
+                    final_url = child_session.current_page.url
+
+            return {
+                "identityMode": identity_mode,
+                "profileName": resolved_profile_name or "",
+                "seed": fp_info.get("seed"),
+                "platform": fp_info.get("platform") or "",
+                "timezone": fp_info.get("timezone") or "",
+                "locale": fp_info.get("locale") or "",
+                "webrtcIp": fp_info.get("webrtcIp") or "",
+                "exitIp": fp_info.get("exitIp") or "",
+                "finalUrl": final_url,
+                "stepsExecuted": max(0, len(traces) - before_len),
+            }
+
+    async def _exec_cloak_swarm_pool(
+        self,
+        node: GFlowNode,
+        compiled: CompiledWorkflow,
+        session: BrowserSession,
+        scope: ExecutionScope,
+        run_id: str,
+        traces: list[StepTrace],
+        datasets: dict[str, list[Any]],
+        node_outputs: dict[str, Any],
+        child_traces: list[StepTrace] | None = None,
+    ) -> dict[str, Any]:
+        assert_cloak_provider(session, node.label)
+        cfg = node.config
+        dispatch_mode = str(resolve_value(cfg.get("dispatchMode", "worker_pool"), scope) or "worker_pool").strip().lower()
+        if dispatch_mode not in ("worker_pool", "per_item", "multi_identity"):
+            raise ValueError(f"不支持的并发调度模式：{dispatch_mode}")
+
+        requested_concurrency = max(1, int(resolve_value(cfg.get("concurrency", 2), scope) or 2))
+        max_items = max(1, int(resolve_value(cfg.get("maxItems", 50), scope) or 50))
+        instance_count = max(1, min(16, int(resolve_value(cfg.get("instanceCount", 3), scope) or 3)))
+        identity_strategy = str(resolve_value(cfg.get("identityStrategy", "ephemeral_random"), scope) or "ephemeral_random").strip().lower()
+        if identity_strategy not in ("ephemeral_random", "vault_profiles", "seed_list"):
+            raise ValueError(f"不支持的指纹身份分配策略：{identity_strategy}")
+
+        profile_names = list(dict.fromkeys(parse_swarm_string_list(resolve_value(cfg.get("profileNames", ""), scope))))
+        seed_list = parse_swarm_seeds(resolve_value(cfg.get("seeds", ""), scope)) if identity_strategy == "seed_list" else []
+        platform_cfg = str(resolve_value(cfg.get("platform", "inherit"), scope) or "inherit").strip().lower()
+        proxy_strategy = str(resolve_value(cfg.get("proxyStrategy", "inherit"), scope) or "inherit").strip().lower()
+        proxy_group = str(resolve_value(cfg.get("proxyGroupName", ""), scope) or "").strip()
+        proxy_list_raw = parse_swarm_string_list(resolve_value(cfg.get("proxyList", ""), scope))
+        geoip_mode = str(resolve_value(cfg.get("geoipMode", "auto"), scope) or "auto").strip().lower()
+        webrtc_mode = normalize_webrtc_mode(resolve_value(cfg.get("webrtcMode", "align_proxy"), scope))
+        viewport_mode = str(resolve_value(cfg.get("viewportMode", "inherit"), scope) or "inherit").strip().lower()
+        rotate_every = max(0, int(resolve_value(cfg.get("rotateIdentityEvery", 0), scope) or 0))
+        retry_on_error = max(0, min(3, int(resolve_value(cfg.get("retryOnError", 0), scope) or 0)))
+        fail_fast = bool(resolve_value(cfg.get("failFast", False), scope))
+        collect_expr = str(cfg.get("collectFrom") or "").strip()
+
+        is_step_debug = node.id in self._step_containers
+        if dispatch_mode == "multi_identity":
+            target_count = instance_count
+            if self.max_iterations_cap is not None:
+                target_count = min(target_count, max(1, self.max_iterations_cap))
+            if self.preview_limit is not None:
+                target_count = min(target_count, max(1, self.preview_limit))
+            task_items: list[Any] = [{"instanceIndex": i} for i in range(max(0, target_count))]
+        else:
+            raw_items = _unwrap_items_if_envelope(resolve_value(cfg.get("items"), scope))
+            task_items = list(raw_items) if isinstance(raw_items, (list, tuple)) else ([] if raw_items is None else [raw_items])
+            effective_limit = max_items
+            if self.max_iterations_cap is not None:
+                effective_limit = min(effective_limit, self.max_iterations_cap)
+            if self.preview_limit is not None:
+                effective_limit = min(effective_limit, max(1, self.preview_limit))
+            task_items = task_items[:max(0, effective_limit)]
+
+        if is_step_debug:
+            task_items = task_items[:1]
+
+        if not task_items:
+            return {
+                "dispatchMode": dispatch_mode,
+                "concurrency": 0,
+                "totalTasks": 0,
+                "succeeded": 0,
+                "failed": 0,
+                "collected": [],
+                "workers": [],
+                "errors": [],
+            }
+
+        pkg_cap = resolve_swarm_concurrency_cap(self.node_manager)
+        effective_concurrency = max(1, min(requested_concurrency, pkg_cap, 16, len(task_items)))
+        if self.preview_limit is not None:
+            effective_concurrency = min(effective_concurrency, 2)
+
+        if identity_strategy == "vault_profiles":
+            if not profile_names:
+                raise ValueError("「多指纹并发执行池」选择命名指纹档案策略时，请至少填写 1 个档案名称。")
+            if dispatch_mode == "worker_pool":
+                effective_concurrency = min(effective_concurrency, len(profile_names))
+        elif identity_strategy == "seed_list" and not seed_list:
+            raise ValueError("「多指纹并发执行池」选择固定种子列表策略时，请至少填写 1 个有效种子 (10000-99999)。")
+
+        if is_step_debug:
+            effective_concurrency = 1
+
+        pool_proxies: list[ProxySpec] = []
+        if proxy_strategy == "rotate_pool":
+            if self.proxy_context is None:
+                raise ValueError("当前执行环境未注入代理管理器，无法按代理池分配多实例代理。")
+            raw_proxies = self.proxy_context.list_enabled_profiles(proxy_group or None)
+            pool_proxies = [ProxySpec.from_dict(p) for p in raw_proxies if isinstance(p, dict)]
+            if not pool_proxies:
+                raise ValueError(f"代理池中暂无可用启用代理（分组：{proxy_group or '全部'}）。")
+        elif proxy_strategy == "custom_list":
+            if not proxy_list_raw:
+                raise ValueError("使用自定义代理列表策略时，请至少填写 1 条代理 URL。")
+            pool_proxies = [parse_proxy_url(u, name=f"SwarmProxy#{idx + 1}") for idx, u in enumerate(proxy_list_raw)]
+
+        entry_ids = compiled.container_entry_ids(node.id)
+        abort_event = asyncio.Event()
+        progress_lock = asyncio.Lock()
+        completed_count = 0
+        succeeded_count = 0
+        failed_count = 0
+        first_fatal_error: Exception | None = None
+        collected_by_index: dict[int, list[Any]] = {}
+        error_records: list[dict[str, Any]] = []
+        worker_summaries: list[dict[str, Any]] = []
+        group_traces: list[StepTrace] = []
+
+        async def _open_worker_session(
+            stack: AsyncExitStack,
+            slot: int,
+            seq_idx: int,
+            *,
+            exclude_seeds: set[int] | None = None,
+        ) -> tuple[BrowserSession, dict[str, Any]]:
+            fp_cfg: dict[str, Any] = {}
+            plat = resolve_swarm_platform(platform_cfg, seq_idx)
+            if plat:
+                fp_cfg["platform"] = plat
+            if geoip_mode != "inherit":
+                fp_cfg["geoipMode"] = geoip_mode
+            if webrtc_mode != "inherit":
+                fp_cfg["webrtcMode"] = webrtc_mode
+            if viewport_mode != "inherit":
+                fp_cfg["viewportMode"] = viewport_mode
+
+            user_data_dir: str | None = None
+            resolved_profile_name: str | None = None
+            force_ephemeral = True
+
+            if identity_strategy == "vault_profiles":
+                chosen_prof = profile_names[seq_idx % len(profile_names)]
+                vault = resolve_cloak_vault(session, self.node_manager)
+                vault_rec = await stack.enter_async_context(vault.lock_profile(chosen_prof))
+                user_data_dir = str(vault_rec["path"])
+                resolved_profile_name = str(vault_rec["name"])
+                force_ephemeral = False
+                fp_cfg["seedMode"] = "profile_persistent"
+                if not plat and vault_rec.get("platform") in ("windows", "macos", "linux"):
+                    fp_cfg["platform"] = vault_rec["platform"]
+            elif identity_strategy == "seed_list":
+                chosen_seed = seed_list[seq_idx % len(seed_list)]
+                if exclude_seeds and len(seed_list) > 1 and chosen_seed in exclude_seeds:
+                    for off in range(1, len(seed_list)):
+                        alt = seed_list[(seq_idx + off) % len(seed_list)]
+                        if alt not in exclude_seeds:
+                            chosen_seed = alt
+                            break
+                fp_cfg["seedMode"] = "fixed"
+                fp_cfg["seed"] = chosen_seed
+            else:
+                fp_cfg["seedMode"] = "random_per_run"
+
+            if proxy_strategy == "direct":
+                target_proxy: ProxySpec | None = None
+                explicit_direct = True
+            elif proxy_strategy in ("rotate_pool", "custom_list"):
+                target_proxy = pool_proxies[seq_idx % len(pool_proxies)]
+                explicit_direct = False
+            else:
+                target_proxy = session.active_browser_proxy
+                explicit_direct = session.explicit_direct_proxy
+
+            child_provider = session.provider.spawn_isolated(
+                fingerprint_config=fp_cfg,
+                user_data_dir=user_data_dir,
+                force_ephemeral=force_ephemeral,
+                profile_name=resolved_profile_name,
+            )
+            child_session = BrowserSession(
+                session_id=f"{session.session_id}__swarm_{slot}_{uuid.uuid4().hex[:6]}",
+                provider=child_provider,
+                headless=session.headless,
+                artifact_dir=session.artifacts.root_dir,
+            )
+            child_session._parent_preview_session = session
+            child_session.humanize_preset = session.humanize_preset
+            child_session.default_cloak_humanize_preset = session.default_cloak_humanize_preset
+            if slot == 0:
+                session.share_preview_with(child_session)
+            stack.push_async_callback(self._close_child_session_safely, session, child_session)
+
+            start_opts = await self._configure_child_proxy(child_session, target_proxy, explicit_direct)
+            await child_session.ensure_started(**start_opts)
+            fp_info = dict(child_session.active_fingerprint or {})
+            meta = {
+                "seed": fp_info.get("seed"),
+                "platform": fp_info.get("platform") or plat or "",
+                "profileName": resolved_profile_name or fp_info.get("profileName") or "",
+                "proxyLabel": target_proxy.display_label if target_proxy else "direct",
+                "exitIp": fp_info.get("exitIp") or (target_proxy.exit_ip or "" if target_proxy else ""),
+                "countryCode": fp_info.get("countryCode") or (target_proxy.country_code or "" if target_proxy else ""),
+                "timezone": fp_info.get("timezone") or "",
+                "locale": fp_info.get("locale") or "",
+                "webrtcIp": fp_info.get("webrtcIp") or "",
+            }
+            return child_session, meta
+
+        async def _run_item_once(
+            worker_sess: BrowserSession,
+            identity_meta: dict[str, Any],
+            *,
+            slot: int,
+            worker_id: str,
+            item_idx: int,
+            item: Any,
+            attempt: int,
+            target_traces: list[StepTrace],
+        ) -> None:
+            cloak_ctx = {
+                **(worker_sess.active_fingerprint or {}),
+                "identityMode": identity_strategy,
+                "profileName": identity_meta.get("profileName", ""),
+                "scopeNodeSlug": node.slug,
+            }
+            swarm_ctx = {
+                "workerId": worker_id,
+                "slot": slot,
+                "index": item_idx,
+                "itemIndex": item_idx,
+                "attempt": attempt,
+                "total": len(task_items),
+                "item": item,
+            }
+            loop_ctx = {
+                "item": item,
+                "index": item_idx,
+                "page": item_idx + 1,
+                "isFirst": item_idx == 0,
+                "isLast": item_idx == len(task_items) - 1,
+            }
+            child_scope = scope.fork(
+                bindings={
+                    "$cloak": cloak_ctx,
+                    "cloak": cloak_ctx,
+                    "$swarm": swarm_ctx,
+                    "swarm": swarm_ctx,
+                    "$loop": loop_ctx,
+                    "loop": loop_ctx,
+                    node.slug: loop_ctx,
+                }
+            )
+            local_outputs: dict[str, Any] = {}
+            try:
+                if entry_ids:
+                    await self._exec_chain(
+                        entry_ids,
+                        compiled,
+                        worker_sess,
+                        child_scope,
+                        run_id,
+                        target_traces,
+                        datasets,
+                        local_outputs,
+                    )
+            except (LoopBreakSignal, LoopContinueSignal):
+                pass
+
+            if collect_expr:
+                val = evaluate_safe_expression(collect_expr, child_scope)
+                if val is None and "{{" in collect_expr:
+                    val = resolve_value(collect_expr, child_scope)
+                unwrapped = _unwrap_items_if_envelope(val)
+                if isinstance(unwrapped, list):
+                    collected_by_index[item_idx] = list(unwrapped)
+                elif unwrapped is not None:
+                    collected_by_index[item_idx] = [unwrapped]
+
+        async def _emit_progress(worker_sess: BrowserSession, slot: int, item_idx: int) -> None:
+            nonlocal completed_count
+            async with progress_lock:
+                completed_count += 1
+                idx_now = completed_count - 1
+            await self._emit(
+                ActuatorEvent(
+                    event="loop.iteration",
+                    runId=run_id,
+                    sessionId=worker_sess.session_id,
+                    nodeId=node.id,
+                    slug=node.slug,
+                    output={"index": idx_now, "total": len(task_items), "slot": slot, "itemIndex": item_idx},
+                )
+            )
+
+        def _trigger_abort(err: Exception) -> None:
+            nonlocal first_fatal_error
+            if fail_fast and first_fatal_error is None:
+                first_fatal_error = err
+                abort_event.set()
+                cur_task = asyncio.current_task()
+                for t in list(self._active_swarm_tasks):
+                    if t is not cur_task and not t.done():
+                        t.cancel()
+
+        tasks: list[asyncio.Task[Any]] = []
+        if dispatch_mode == "worker_pool":
+            work_queue: asyncio.Queue[tuple[int, Any] | None] = asyncio.Queue()
+            for idx, item in enumerate(task_items):
+                work_queue.put_nowait((idx, item))
+            for _ in range(effective_concurrency):
+                work_queue.put_nowait(None)
+
+            async def _worker_loop(slot: int) -> None:
+                nonlocal succeeded_count, failed_count
+                worker_id = f"worker_{slot + 1}"
+                slot_t0 = time.perf_counter()
+                slot_traces: list[StepTrace] = []
+                slot_processed = 0
+                slot_succeeded = 0
+                slot_failed = 0
+                last_err_msg: str | None = None
+                last_meta: dict[str, Any] = {}
+                rotation_epoch = 0
+                session_processed = 0
+                exclude_seeds: set[int] = set()
+
+                async def _drain_sentinel() -> tuple[int, Any] | None:
+                    return await work_queue.get()
+
+                session_stack: AsyncExitStack | None = None
+                worker_sess: BrowserSession | None = None
+                identity_meta: dict[str, Any] = {}
+                try:
+                    while not self._stop_requested and not abort_event.is_set():
+                        await self._wait_if_paused()
+                        queued = await _drain_sentinel()
+                        if queued is None:
+                            break
+                        item_idx, item = queued
+                        attempt = 0
+                        item_done = False
+                        while not item_done and not self._stop_requested and not abort_event.is_set():
+                            await self._wait_if_paused()
+                            if (
+                                worker_sess is None
+                                or (rotate_every > 0 and session_processed >= rotate_every)
+                            ):
+                                if session_stack is not None:
+                                    await session_stack.aclose()
+                                    session_stack = None
+                                    worker_sess = None
+                                    session_processed = 0
+                                    rotation_epoch += 1
+                                session_stack = AsyncExitStack()
+                                await session_stack.__aenter__()
+                                seq_idx = slot + rotation_epoch * effective_concurrency
+                                worker_sess, identity_meta = await _open_worker_session(
+                                    session_stack, slot, seq_idx, exclude_seeds=exclude_seeds
+                                )
+                                last_meta = dict(identity_meta)
+                                if identity_meta.get("seed") is not None:
+                                    exclude_seeds.add(int(identity_meta["seed"]))
+
+                            attempt += 1
+                            target_traces = traces if is_step_debug else slot_traces
+                            try:
+                                assert worker_sess is not None
+                                await _run_item_once(
+                                    worker_sess,
+                                    identity_meta,
+                                    slot=slot,
+                                    worker_id=worker_id,
+                                    item_idx=item_idx,
+                                    item=item,
+                                    attempt=attempt,
+                                    target_traces=target_traces,
+                                )
+                                slot_processed += 1
+                                session_processed += 1
+                                slot_succeeded += 1
+                                async with progress_lock:
+                                    succeeded_count += 1
+                                await _emit_progress(worker_sess, slot, item_idx)
+                                item_done = True
+                            except (asyncio.CancelledError, StepReached):
+                                raise
+                            except Exception as exc:
+                                last_err_msg = str(exc)
+                                if attempt <= retry_on_error:
+                                    if session_stack is not None:
+                                        await session_stack.aclose()
+                                        session_stack = None
+                                        worker_sess = None
+                                        session_processed = 0
+                                        rotation_epoch += 1
+                                    continue
+                                slot_processed += 1
+                                session_processed += 1
+                                slot_failed += 1
+                                async with progress_lock:
+                                    failed_count += 1
+                                    error_records.append(
+                                        {
+                                            "index": item_idx,
+                                            "workerId": worker_id,
+                                            "slot": slot,
+                                            "seed": identity_meta.get("seed"),
+                                            "error": str(exc),
+                                        }
+                                    )
+                                _trigger_abort(exc)
+                                if worker_sess is not None:
+                                    await _emit_progress(worker_sess, slot, item_idx)
+                                item_done = True
+                finally:
+                    if session_stack is not None:
+                        with suppress(BaseException):
+                            await session_stack.aclose()
+                    summary = {
+                        "workerId": worker_id,
+                        "slot": slot,
+                        "seed": last_meta.get("seed"),
+                        "platform": last_meta.get("platform", ""),
+                        "profileName": last_meta.get("profileName", ""),
+                        "proxyLabel": last_meta.get("proxyLabel", ""),
+                        "exitIp": last_meta.get("exitIp", ""),
+                        "countryCode": last_meta.get("countryCode", ""),
+                        "tasksProcessed": slot_processed,
+                        "succeeded": slot_succeeded,
+                        "failed": slot_failed,
+                    }
+                    if slot_processed > 0 or not is_step_debug:
+                        async with progress_lock:
+                            worker_summaries.append(summary)
+                            if not is_step_debug:
+                                group_traces.append(
+                                    StepTrace(
+                                        nodeId=f"{node.id}__worker_{slot}",
+                                        slug=f"{node.slug}_w{slot + 1}",
+                                        nodeType="cloak.swarm_worker",
+                                        label=f"Worker #{slot + 1}",
+                                        status="error" if (slot_failed > 0 and slot_succeeded == 0) else "success",
+                                        durationMs=round((time.perf_counter() - slot_t0) * 1000, 1),
+                                        output=summary,
+                                        error=last_err_msg if slot_failed > 0 else None,
+                                        children=slot_traces or None,
+                                        workerMeta=summary,
+                                    )
+                                )
+
+            tasks = [asyncio.create_task(_worker_loop(s)) for s in range(effective_concurrency)]
+        else:
+            sem = asyncio.Semaphore(effective_concurrency)
+            slot_pool: asyncio.Queue[int] = asyncio.Queue()
+            for s in range(effective_concurrency):
+                slot_pool.put_nowait(s)
+
+            async def _item_runner(item_idx: int, item: Any) -> None:
+                nonlocal succeeded_count, failed_count
+                worker_id = f"instance_{item_idx + 1}" if dispatch_mode == "multi_identity" else f"item_{item_idx + 1}"
+                label_prefix = "Instance" if dispatch_mode == "multi_identity" else "Item"
+                async with sem:
+                    if self._stop_requested or abort_event.is_set():
+                        return
+                    await self._wait_if_paused()
+                    if self._stop_requested or abort_event.is_set():
+                        return
+                    slot = await slot_pool.get()
+                    item_t0 = time.perf_counter()
+                    item_traces: list[StepTrace] = []
+                    attempts_used = 0
+                    item_ok = False
+                    last_err_msg: str | None = None
+                    last_meta: dict[str, Any] = {}
+                    exclude_seeds: set[int] = set()
+                    try:
+                        while attempts_used <= retry_on_error and not self._stop_requested and not abort_event.is_set():
+                            await self._wait_if_paused()
+                            attempts_used += 1
+                            seq_idx = item_idx + (attempts_used - 1) * max(1, len(task_items))
+                            async with AsyncExitStack() as stack:
+                                worker_sess, identity_meta = await _open_worker_session(
+                                    stack, slot, seq_idx, exclude_seeds=exclude_seeds
+                                )
+                                last_meta = dict(identity_meta)
+                                if identity_meta.get("seed") is not None:
+                                    exclude_seeds.add(int(identity_meta["seed"]))
+                                target_traces = traces if is_step_debug else item_traces
+                                try:
+                                    await _run_item_once(
+                                        worker_sess,
+                                        identity_meta,
+                                        slot=slot,
+                                        worker_id=worker_id,
+                                        item_idx=item_idx,
+                                        item=item,
+                                        attempt=attempts_used,
+                                        target_traces=target_traces,
+                                    )
+                                    item_ok = True
+                                    async with progress_lock:
+                                        succeeded_count += 1
+                                    await _emit_progress(worker_sess, slot, item_idx)
+                                    break
+                                except (asyncio.CancelledError, StepReached):
+                                    raise
+                                except Exception as exc:
+                                    last_err_msg = str(exc)
+                                    if attempts_used <= retry_on_error:
+                                        continue
+                                    async with progress_lock:
+                                        failed_count += 1
+                                        error_records.append(
+                                            {
+                                                "index": item_idx,
+                                                "workerId": worker_id,
+                                                "slot": slot,
+                                                "seed": identity_meta.get("seed"),
+                                                "error": str(exc),
+                                            }
+                                        )
+                                    _trigger_abort(exc)
+                                    await _emit_progress(worker_sess, slot, item_idx)
+                                    break
+                    finally:
+                        slot_pool.put_nowait(slot)
+                        summary = {
+                            "workerId": worker_id,
+                            "slot": slot,
+                            "itemIndex": item_idx,
+                            "seed": last_meta.get("seed"),
+                            "platform": last_meta.get("platform", ""),
+                            "profileName": last_meta.get("profileName", ""),
+                            "proxyLabel": last_meta.get("proxyLabel", ""),
+                            "exitIp": last_meta.get("exitIp", ""),
+                            "countryCode": last_meta.get("countryCode", ""),
+                            "attempts": attempts_used,
+                            "tasksProcessed": 1,
+                            "succeeded": 1 if item_ok else 0,
+                            "failed": 0 if item_ok else 1,
+                        }
+                        if attempts_used > 0:
+                            async with progress_lock:
+                                worker_summaries.append(summary)
+                                if not is_step_debug:
+                                    group_traces.append(
+                                        StepTrace(
+                                            nodeId=f"{node.id}__item_{item_idx}",
+                                            slug=f"{node.slug}_i{item_idx + 1}",
+                                            nodeType="cloak.swarm_worker",
+                                            label=f"{label_prefix} #{item_idx + 1}",
+                                            status="success" if item_ok else "error",
+                                            durationMs=round((time.perf_counter() - item_t0) * 1000, 1),
+                                            output=summary,
+                                            error=last_err_msg if not item_ok else None,
+                                            iteration=item_idx,
+                                            children=item_traces or None,
+                                            workerMeta=summary,
+                                        )
+                                    )
+
+            tasks = [asyncio.create_task(_item_runner(i, item)) for i, item in enumerate(task_items)]
+
+        for t in tasks:
+            self._active_swarm_tasks.add(t)
+        try:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for res_item in results:
+                if isinstance(res_item, StepReached):
+                    raise res_item
+        finally:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            for t in tasks:
+                self._active_swarm_tasks.discard(t)
+
+        def _order_key(rec: dict[str, Any]) -> tuple[int, int]:
+            item_i = rec.get("itemIndex")
+            slot_i = rec.get("slot")
+            return (
+                int(item_i) if item_i is not None else 0,
+                int(slot_i) if slot_i is not None else 0,
+            )
+
+        worker_summaries.sort(key=_order_key)
+        error_records.sort(key=lambda r: int(r.get("index", 0)))
+        if child_traces is not None and not is_step_debug:
+            group_traces.sort(key=lambda tr: _order_key(tr.workerMeta or {}))
+            child_traces.extend(group_traces)
+
+        if first_fatal_error is not None and not self._stop_requested:
+            raise first_fatal_error
+
+        collected: list[Any] = []
+        for idx in range(len(task_items)):
+            if idx in collected_by_index:
+                collected.extend(collected_by_index[idx])
+
+        return {
+            "dispatchMode": dispatch_mode,
+            "concurrency": effective_concurrency,
+            "totalTasks": len(task_items),
+            "succeeded": succeeded_count,
+            "failed": failed_count,
+            "collected": collected,
+            "workers": worker_summaries,
+            "errors": error_records,
+        }
 
     async def _exec_try_catch(
         self,

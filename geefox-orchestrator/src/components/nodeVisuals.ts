@@ -1,8 +1,8 @@
 import {
   AppWindow, BellRing, Bot, Braces, Code2, Crosshair, Database, DatabaseZap,
   FileDown, FileSpreadsheet, FileText, FolderOpen, FormInput, GitBranch, Globe,
-  HardDrive, Keyboard, Layers, ListFilter, Mouse, MousePointerClick, Radar,
-  Regex, ScanLine, ScanText, Send, ShieldAlert, ShieldCheck, Table2, Terminal,
+  Hand, HardDrive, Keyboard, Layers, ListFilter, Mouse, MousePointerClick, Network, Radar,
+  RefreshCw, Regex, ScanLine, ScanText, Send, Shield, ShieldAlert, ShieldCheck, Table2, Terminal,
   Timer, Waypoints, type LucideIcon,
 } from "lucide-react";
 
@@ -16,6 +16,7 @@ const categoryIcons: Record<string, LucideIcon> = {
   network: Send,
   ai_doc: Bot,
   storage: HardDrive,
+  cloak: ShieldCheck,
 };
 
 const nodeIcons: Record<string, LucideIcon> = {
@@ -48,6 +49,11 @@ const nodeIcons: Record<string, LucideIcon> = {
   "io.file": FolderOpen,
   "io.database": FileSpreadsheet,
   "system.shell": Terminal,
+  "cloak.identity_switch": RefreshCw,
+  "cloak.fingerprint_probe": ShieldCheck,
+  "cloak.profile_scope": Shield,
+  "cloak.swarm_pool": Network,
+  "cloak.human_action": Hand,
 };
 
 export function getNodeIcon(type: string, category?: string) {

@@ -41,7 +41,7 @@ import {
 } from "./DesktopViews";
 import { refreshNodeCatalog } from "@/engine/nodePackages";
 import { NodeManagerModal } from "@/components/nodes/NodeManagerModal";
-import { openNodeManager } from "@/store/useNodeManagerStore";
+import { openNodeManager, useNodeManagerStore } from "@/store/useNodeManagerStore";
 import { copyWorkflow, createWorkflow, parseWorkflow } from "@/engine/workflowDrafts";
 import { readPreference, savePreference } from "@/engine/appearance";
 import { useAgentChatStore } from "@/store/useAgentChatStore";
@@ -304,11 +304,17 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     const onOpenProxies = () => {
       setNavTab("proxies");
     };
+    const onOpenRuntime = () => {
+      useNodeManagerStore.getState().closeNodeManager();
+      setNavTab("runtime");
+    };
     window.addEventListener("geefox:open-output-targets", onOpenTargets);
     window.addEventListener("geefox:open-proxies", onOpenProxies);
+    window.addEventListener("geefox:open-runtime", onOpenRuntime);
     return () => {
       window.removeEventListener("geefox:open-output-targets", onOpenTargets);
       window.removeEventListener("geefox:open-proxies", onOpenProxies);
+      window.removeEventListener("geefox:open-runtime", onOpenRuntime);
     };
   }, []);
   const [taskPage, setTaskPage] = useState(1);
@@ -1776,6 +1782,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             autoSaveWorkflow={generalSettings.autoSaveWorkflow}
             onOpenScreenshotSettings={() => openSettingsPage("task")}
             onOpenScheduleForWorkflow={navTab === "studio-edit" ? handleOpenScheduleForStudioWorkflow : undefined}
+            activeRuntime={activeRuntime ? { id: activeRuntime.id, kind: activeRuntime.kind, name: activeRuntime.name } : null}
+            onOpenRuntime={() => setNavTab("runtime")}
             onOpenRuleEdit={
               navTab === "studio-readonly" && activeTaskDetail
                 ? () => {
@@ -2073,6 +2081,44 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             <StudioSelect.Option value="">{activeRuntime ? t("跟随默认 · {name}", { name: activeRuntime.name }) : t("跟随默认")}</StudioSelect.Option>
             {runtimes.map((runtime) => <StudioSelect.Option value={runtime.id} key={runtime.id}>{runtime.name}</StudioSelect.Option>)}
           </StudioSelect>
+          {(() => {
+            const hasCloakNodes = (taskRule.workflow.nodes ?? []).some(
+              (node) => node.type.startsWith("cloak.") && !node.disabled,
+            );
+            const selectedRuntime = (taskRuntimeId ? runtimes.find((rt) => rt.id === taskRuntimeId) : null) ?? activeRuntime;
+            if (!hasCloakNodes || !selectedRuntime || selectedRuntime.kind === "cloakbrowser") {
+              return null;
+            }
+            const cloakReady = runtimes.some(
+              (rt) => rt.kind === "cloakbrowser" && (rt.installation?.installed ?? true),
+            );
+            return (
+              <div className="desktop-cloak-task-hint" role="alert">
+                <ShieldAlert size={14} className="shrink-0 mt-0.5 text-[var(--warning)]" />
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <p className="m-0">
+                    {cloakReady
+                      ? t("此流程使用了 CloakBrowser 专属节点，当前目标运行环境为「{name}」，启动将被拦截。请在上方选择 CloakBrowser 环境。", {
+                          name: selectedRuntime.name,
+                        })
+                      : t("此流程使用了 CloakBrowser 专属节点，需使用开源版 CloakBrowser 引擎。请前往运行环境安装并启用后再运行。")}
+                  </p>
+                  {!cloakReady && (
+                    <StudioButton
+                      type="button"
+                      className="studio-button"
+                      onClick={() => {
+                        setTaskRule(null);
+                        setNavTab("runtime");
+                      }}
+                    >
+                      {t("前往运行环境")}
+                    </StudioButton>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </div>
         <div className="space-y-1.5 mt-3">
           <label className="block" htmlFor="desktop-task-proxy-mode">{t("本次代理网络策略")}</label>

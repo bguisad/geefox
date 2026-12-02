@@ -366,6 +366,34 @@ export const ORCHESTRATOR_INSPECTOR_EN_US: Record<string, string> = {
   "使用自定义兜底默认值继续下游": "Use custom fallback value and continue",
   "试跑到这个节点，优先沿用已有的前置状态": "Run up to this node, reusing prior session state when available",
   "单步试跑": "Run Step",
+
+  // CloakBrowser Inspector & ProxyConfigEditor
+  "缺少 CloakBrowser 引擎": "CloakBrowser Engine Missing",
+  "前往运行环境安装": "Install in Runtime",
+  "指纹与反检测覆盖（CloakBrowser）": "Fingerprint & Anti-Detect Overrides (CloakBrowser)",
+  "Cloak 持久指纹档案库": "Cloak Profile Vault",
+  "管理 Cloak 档案库": "Manage Cloak Vault",
+  "作用域代理配置": "Scope Proxy Configuration",
+  "作用域独立代理策略": "Scope Proxy Policy",
+  "继承外层会话代理": "Inherit outer session proxy",
+  "强制本作用域直连": "Force direct connection in scope",
+  "同步出口地理指纹 (时区 / 语言 / WebRTC)": "Sync exit GeoIP fingerprint (Timezone / Locale / WebRTC)",
+  "CloakBrowser 指纹联动": "CloakBrowser Fingerprint Action",
+  "保持当前指纹种子（仅换代理与地理环境）": "Keep current seed (update proxy & geo only)",
+  "连带随机切换新指纹种子": "Rotate to a new random seed",
+  "切换到指定固定种子": "Switch to a specific fixed seed",
+  "指定指纹种子 (10000-99999)": "Target Fingerprint Seed (10000-99999)",
+  "10000 - 99999，支持 {{ 变量 }}": "10000 - 99999, supports {{ vars }}",
+
+  // Cloak Swarm Pool inspector & scope analyzer
+  "并发数超出扩展包上限": "Concurrency Exceeds Extension Cap",
+  "节点并发数 ({req}) 超过扩展包全局上限 ({cap})，运行时将自动限制为 {cap}。":
+    "Node concurrency ({req}) exceeds the extension cap ({cap}); runtime will clamp to {cap}.",
+  "调整并发上限": "Adjust Concurrency Cap",
+  "Cloak 指纹上下文 ($cloak)": "Cloak Fingerprint Context ($cloak)",
+  "多指纹并发上下文 ($swarm)": "Multi-Identity Swarm Context ($swarm)",
+  "item (当前并发任务项)": "item (current swarm task item)",
+  "index (任务序号 0..N)": "index (task index 0..N)",
 };
 
 export const ORCHESTRATOR_INSPECTOR_CONTEXT_EN_US: Record<string, Record<string, string>> = {

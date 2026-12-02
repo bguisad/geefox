@@ -22,7 +22,9 @@ export function analyzeWorkflowDiagnostics(workflow: GFlowWorkflow): DiagnosticI
     issues.push({ severity: "warning", message: t("缺少「流程入口与环境 (flow.start)」节点，将默认从首个无入边节点启动。") });
   }
 
-  const knownSlugs = new Set<string>(["$input", "input", "$state", "state", "$loop", "loop", "$error", "error"]);
+  const knownSlugs = new Set<string>([
+    "$input", "input", "$state", "state", "$loop", "loop", "$error", "error", "$cloak", "cloak", "$swarm", "swarm",
+  ]);
   for (const n of workflow.nodes) {
     knownSlugs.add(n.slug);
     knownSlugs.add(n.id);

@@ -17,13 +17,19 @@ import subprocess
 import sys
 import time
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 from uuid import uuid4
 import httpx
 from playwright.async_api import Browser, BrowserContext, Playwright, async_playwright
 
 import geefox_actuator.browser.provider as core_provider_mod
 import geefox_actuator.browser.session as core_session_mod
+from geefox_actuator.browser.fingerprint import (
+    build_cloakbrowser_launch_plan,
+    merge_fingerprint_configs,
+    normalize_fingerprint_config,
+)
+from geefox_actuator.browser.geoip import resolve_geoip
 from geefox_actuator.browser.provider import BrowserProvider
 
 
@@ -103,6 +109,7 @@ def _candidate_paths(kind: str) -> list[Path]:
                         and not child.name.startswith(".")
                         and ".partial-" not in child.name
                         and ".stale-" not in child.name
+                        and not child.name.lower().endswith("-pro")
                     ),
                     key=lambda child: (tuple(int(part) for part in re.findall(r"\d+", child.name)), child.name),
                     reverse=True,
@@ -347,7 +354,38 @@ def _protect_browser_storage(contents: bytes, *, encrypt: bool) -> bytes:
         kernel32.LocalFree(target.data)
 
 
-@dataclass
+def _remove_dir_best_effort(directory: Path) -> None:
+    if not directory.exists():
+        return
+    for attempt in range(4):
+        shutil.rmtree(directory, ignore_errors=True)
+        if not directory.exists():
+            return
+        if attempt < 3:
+            time.sleep(0.15)
+
+
+def cleanup_stale_ephemeral_profiles(data_dir: str | Path) -> int:
+    """Remove leftover temporary profile directories under `<data_dir>/ephemeral-profiles`."""
+    eph_root = Path(data_dir).expanduser().resolve() / "ephemeral-profiles"
+    if not eph_root.is_dir():
+        return 0
+    removed = 0
+    for child in list(eph_root.iterdir()):
+        try:
+            if child.is_dir():
+                _remove_dir_best_effort(child)
+                if not child.exists():
+                    removed += 1
+            else:
+                child.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+@dataclass(eq=False)
 class _ProfileContext:
     playwright: Playwright
     context: BrowserContext
@@ -357,6 +395,8 @@ class _ProfileContext:
     references: int = 1
     closed: bool = False
     storage: dict | None = None
+    ephemeral_dir: Path | None = None
+    isolated: bool = False
 
     def is_connected(self) -> bool:
         browser = self.cdp_browser or self.context.browser
@@ -365,29 +405,87 @@ class _ProfileContext:
 
     async def close(self) -> None:
         try:
-            if self.cdp_process is None:
-                if not self.closed:
-                    await self.context.close()
-                return
-
-            if self.cdp_browser is not None and self.cdp_browser.is_connected():
-                with suppress(Exception):
-                    session = await self.cdp_browser.new_browser_cdp_session()
-                    await asyncio.wait_for(session.send("Browser.close"), 2)
             try:
-                await asyncio.wait_for(self.cdp_process.wait(), 2)
-            except TimeoutError:
-                await _stop_managed_browser(self.cdp_process)
+                if self.cdp_process is None:
+                    if not self.closed:
+                        await self.context.close()
+                else:
+                    if self.cdp_browser is not None and self.cdp_browser.is_connected():
+                        with suppress(Exception):
+                            session = await self.cdp_browser.new_browser_cdp_session()
+                            await asyncio.wait_for(session.send("Browser.close"), 2)
+                    try:
+                        await asyncio.wait_for(self.cdp_process.wait(), 2)
+                    except TimeoutError:
+                        await _stop_managed_browser(self.cdp_process)
+            finally:
+                with suppress(Exception):
+                    await self.playwright.stop()
         finally:
-            await self.playwright.stop()
+            if self.ephemeral_dir is not None:
+                await asyncio.to_thread(_remove_dir_best_effort, self.ephemeral_dir)
 
 
 class DesktopBrowserPool:
-    """Reuse browser processes while keeping one browser context per session."""
+    """Reuse persistent browser processes while supporting isolated CloakBrowser instances."""
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._profiles: dict[str, _ProfileContext] = {}
+        self._isolated: set[_ProfileContext] = set()
+
+    @staticmethod
+    def _load_protected_storage(directory: Path) -> dict | None:
+        storage_file = directory / "geefox-storage.dat"
+        try:
+            loaded = json.loads(_protect_browser_storage(storage_file.read_bytes(), encrypt=False))
+            if all(isinstance(loaded.get(key), list) for key in ("cookies", "origins")):
+                return loaded
+        except (OSError, ValueError, AttributeError):
+            pass
+        return None
+
+    async def acquire_isolated(
+        self,
+        directory: Path,
+        launch_options: dict[str, Any],
+        *,
+        cleanup_on_close: bool = True,
+        load_storage_from: Path | None = None,
+    ) -> _ProfileContext:
+        resolved_dir = Path(directory).expanduser().resolve()
+        playwright: Playwright | None = None
+        profile: _ProfileContext | None = None
+        try:
+            await asyncio.to_thread(resolved_dir.mkdir, parents=True, exist_ok=True)
+            playwright = await async_playwright().start()
+            context = await playwright.chromium.launch_persistent_context(
+                str(resolved_dir), **launch_options, timeout=25000,
+            )
+            profile = _ProfileContext(
+                playwright,
+                context,
+                {"mode": "launch", "isolated": True, **launch_options},
+                ephemeral_dir=resolved_dir if cleanup_on_close else None,
+                isolated=True,
+            )
+            if load_storage_from is not None:
+                profile.storage = self._load_protected_storage(load_storage_from)
+            profile.context.on("close", lambda _: setattr(profile, "closed", True))
+            async with self._lock:
+                self._isolated.add(profile)
+            return profile
+        except BaseException:
+            if profile is not None:
+                with suppress(Exception):
+                    await profile.close()
+            else:
+                if playwright is not None:
+                    with suppress(Exception):
+                        await playwright.stop()
+                if cleanup_on_close:
+                    await asyncio.to_thread(_remove_dir_best_effort, resolved_dir)
+            raise
 
     async def acquire(
         self, directory: Path, mode: str, launch_options: dict[str, Any], *, explicit_cdp_port: bool = False,
@@ -427,13 +525,7 @@ class DesktopBrowserPool:
                         str(directory), **launch_options, timeout=20000,
                     )
                     profile = _ProfileContext(playwright, context, profile_options)
-                storage_file = directory / "geefox-storage.dat"
-                try:
-                    profile.storage = json.loads(_protect_browser_storage(storage_file.read_bytes(), encrypt=False))
-                    if not all(isinstance(profile.storage.get(key), list) for key in ("cookies", "origins")):
-                        profile.storage = None
-                except (OSError, ValueError, AttributeError):
-                    profile.storage = None
+                profile.storage = self._load_protected_storage(directory)
                 if profile.storage is None:
                     profile.storage = await profile.context.storage_state(indexed_db=True)
             except BaseException:
@@ -447,7 +539,7 @@ class DesktopBrowserPool:
             return profile
 
     async def persist_storage(self, directory: Path, profile: _ProfileContext, before: dict, after: dict) -> None:
-        if before == after:
+        if before == after or profile.isolated:
             return
         async with self._lock:
             if self._profiles.get(os.path.normcase(str(directory))) is not profile or profile.storage is None:
@@ -465,7 +557,13 @@ class DesktopBrowserPool:
                 temporary.unlink(missing_ok=True)
 
     async def release(self, directory: Path, profile: _ProfileContext) -> None:
+        if profile.isolated:
+            async with self._lock:
+                self._isolated.discard(profile)
+            await profile.close()
+            return
         key = os.path.normcase(str(directory))
+        to_close: _ProfileContext | None = None
         async with self._lock:
             if self._profiles.get(key) is not profile:
                 return
@@ -473,15 +571,39 @@ class DesktopBrowserPool:
             if profile.references:
                 return
             self._profiles.pop(key)
-            await profile.close()
+            to_close = profile
+        if to_close is not None:
+            await to_close.close()
+
+    async def close_all(self) -> None:
+        async with self._lock:
+            shared = list(self._profiles.values())
+            isolated = list(self._isolated)
+            self._profiles.clear()
+            self._isolated.clear()
+        for prof in (*shared, *isolated):
+            with suppress(Exception):
+                await prof.close()
 
 
 class DesktopChromiumProvider(BrowserProvider):
     """Connect to a CDP browser or launch exactly the configured local profile."""
 
     def __init__(
-        self, *, mode: str, headless: bool, channel: str | None, executable_path: str | None,
-        cdp_endpoint: str, user_data_dir: str, proxy_url: str, pool: DesktopBrowserPool,
+        self,
+        *,
+        mode: str,
+        headless: bool,
+        channel: str | None,
+        executable_path: str | None,
+        cdp_endpoint: str,
+        user_data_dir: str,
+        proxy_url: str,
+        pool: DesktopBrowserPool,
+        kind: str = "local-chrome",
+        fingerprint_config: dict[str, Any] | None = None,
+        data_dir: Path | None = None,
+        force_ephemeral: bool = False,
     ) -> None:
         self.mode = mode
         self.headless = headless
@@ -491,6 +613,16 @@ class DesktopChromiumProvider(BrowserProvider):
         self.user_data_dir = user_data_dir
         self.proxy_url = proxy_url
         self._pool = pool
+        self.kind = kind
+        self.fingerprint_config = (
+            normalize_fingerprint_config(fingerprint_config)
+            if kind == "cloakbrowser" or fingerprint_config is not None
+            else None
+        )
+        self.data_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else None
+        self.force_ephemeral = force_ephemeral
+        self.default_profile_name: str | None = None
+        self.active_fingerprint: dict[str, Any] | None = None
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self._profile: _ProfileContext | None = None
@@ -515,7 +647,10 @@ class DesktopChromiumProvider(BrowserProvider):
         return proxy_spec_to_playwright_dict(spec)
 
     def can_reuse_for(self, provider: DesktopChromiumProvider) -> bool:
-        fields = ("mode", "headless", "channel", "executable_path", "cdp_endpoint", "user_data_dir", "proxy_url")
+        fields = (
+            "mode", "headless", "channel", "executable_path",
+            "cdp_endpoint", "user_data_dir", "proxy_url", "kind", "fingerprint_config",
+        )
         if any(getattr(self, field) != getattr(provider, field) for field in fields):
             return False
         if self._context_closed or (self._profile is not None and not self._profile.is_connected()):
@@ -569,6 +704,12 @@ class DesktopChromiumProvider(BrowserProvider):
         return self._browser
 
     async def new_context(self, **context_kwargs: Any) -> BrowserContext:
+        fp_override = context_kwargs.pop("fingerprint_config", None)
+        proxy_spec = context_kwargs.pop("proxy_spec", None)
+        force_geoip_refresh = bool(context_kwargs.pop("force_geoip_refresh", False))
+        custom_profile_dir = context_kwargs.pop("custom_profile_dir", None)
+        profile_name = context_kwargs.pop("profile_name", None) or self.default_profile_name
+
         if self._context is not None:
             return self._context
         has_proxy_kwarg = "proxy" in context_kwargs
@@ -589,9 +730,111 @@ class DesktopChromiumProvider(BrowserProvider):
                 await self.close()
                 raise
 
-        self.validate()
-        directory = Path(self.user_data_dir).expanduser().resolve()
-        options: dict[str, Any] = {"headless": self.headless}
+        if not (self.kind == "cloakbrowser" and self.force_ephemeral and self.data_dir is not None):
+            self.validate()
+        elif self.executable_path and not browser_executable_file(self.executable_path):
+            raise ValueError("浏览器可执行文件不存在，请检查路径。")
+        elif not self.executable_path:
+            raise ValueError("找不到配置的浏览器，请选择已安装的可执行文件。")
+
+        raw_dir = custom_profile_dir or self.user_data_dir or str((self.data_dir or Path.home() / ".geefox-desktop") / "profiles" / "cloak-profile-01")
+        directory = Path(raw_dir).expanduser().resolve()
+
+        if self.kind == "cloakbrowser":
+            fp_cfg = merge_fingerprint_configs(self.fingerprint_config, fp_override)
+            effective_proxy_url: str | None = None
+            if proxy_spec is not None and hasattr(proxy_spec, "as_url"):
+                effective_proxy_url = proxy_spec.as_url()
+            elif isinstance(context_kwargs.get("proxy"), dict) and context_kwargs["proxy"].get("server"):
+                px_dict = context_kwargs["proxy"]
+                server_url = str(px_dict["server"]).strip()
+                px_user = str(px_dict.get("username") or "")
+                px_pass = str(px_dict.get("password") or "")
+                if px_user or px_pass:
+                    parsed_px = urlsplit(server_url)
+                    auth = quote(px_user, safe="")
+                    if px_pass:
+                        auth = f"{auth}:{quote(px_pass, safe='')}"
+                    hostport = parsed_px.netloc.split("@")[-1]
+                    effective_proxy_url = urlunsplit((parsed_px.scheme, f"{auth}@{hostport}", parsed_px.path, parsed_px.query, parsed_px.fragment))
+                else:
+                    effective_proxy_url = server_url
+            elif not has_proxy_kwarg and self.proxy_url:
+                effective_proxy_url = self.proxy_url.strip() or None
+
+            has_proxy = bool(effective_proxy_url or context_kwargs.get("proxy"))
+            geoip_mode = fp_cfg["geoipMode"]
+            webrtc_mode = fp_cfg["webrtcMode"]
+            need_geoip = (
+                geoip_mode == "auto"
+                or (geoip_mode == "proxy_only" and has_proxy)
+                or (webrtc_mode == "auto" and has_proxy)
+            )
+            geoip_res = None
+            if need_geoip:
+                geoip_res = await resolve_geoip(
+                    proxy_spec,
+                    proxy_url=effective_proxy_url,
+                    data_dir=self.data_dir,
+                    force_refresh=force_geoip_refresh,
+                )
+
+            if custom_profile_dir is not None:
+                use_ephemeral = False
+            elif self.force_ephemeral:
+                use_ephemeral = True
+            else:
+                use_ephemeral = fp_cfg["seedMode"] != "profile_persistent"
+
+            cloak_launch, sanitized_ctx, resolved_fp = build_cloakbrowser_launch_plan(
+                config=fp_cfg,
+                headless=self.headless,
+                base_context_kwargs=context_kwargs,
+                geoip=geoip_res,
+                persistent_dir=None if use_ephemeral else directory,
+                ephemeral=use_ephemeral,
+                profile_name=profile_name,
+            )
+            self.active_fingerprint = resolved_fp.to_dict()
+            options: dict[str, Any] = {
+                "headless": self.headless,
+                "executable_path": self.executable_path,
+                **cloak_launch,
+            }
+            eph_base = self.data_dir or directory.parent
+            if use_ephemeral:
+                eph_dir = eph_base / "ephemeral-profiles" / f"cloak-{uuid4().hex[:12]}"
+                self._profile = await self._pool.acquire_isolated(eph_dir, options, cleanup_on_close=True)
+                self._directory = eph_dir
+                self._initial_storage = None
+            else:
+                try:
+                    self._profile = await self._pool.acquire(directory, self.mode, options, explicit_cdp_port=False)
+                    self._directory = directory
+                    self._initial_storage = self._profile.storage
+                except RuntimeError:
+                    # Persistent profile is already open with different launch flags; isolate cleanly.
+                    eph_dir = eph_base / "ephemeral-profiles" / f"cloak-{uuid4().hex[:12]}"
+                    self._profile = await self._pool.acquire_isolated(
+                        eph_dir, options, cleanup_on_close=True, load_storage_from=directory,
+                    )
+                    self._directory = eph_dir
+                    self._initial_storage = self._profile.storage
+                    if isinstance(self.active_fingerprint, dict):
+                        self.active_fingerprint["ephemeral"] = True
+
+            browser = self._profile.cdp_browser or self._profile.context.browser
+            try:
+                if browser is None:
+                    raise RuntimeError("此 Chromium 浏览器无法创建独立的会话上下文。")
+                if "storage_state" not in sanitized_ctx and self._initial_storage is not None:
+                    sanitized_ctx["storage_state"] = self._initial_storage
+                return self._track_context(await browser.new_context(**sanitized_ctx))
+            except BaseException:
+                await self.close()
+                raise
+
+        options = {"headless": self.headless}
         if self.executable_path:
             options["executable_path"] = self.executable_path
         elif self.channel:
@@ -612,6 +855,23 @@ class DesktopChromiumProvider(BrowserProvider):
             raise
 
     async def recreate_context(self, old_context: BrowserContext | None, **context_kwargs: Any) -> BrowserContext:
+        fp_override = context_kwargs.pop("fingerprint_config", None)
+        proxy_spec = context_kwargs.pop("proxy_spec", None)
+        force_geoip_refresh = bool(context_kwargs.pop("force_geoip_refresh", False))
+        custom_profile_dir = context_kwargs.pop("custom_profile_dir", None)
+        profile_name = context_kwargs.pop("profile_name", None) or self.default_profile_name
+
+        if self.kind == "cloakbrowser" and self.mode != "connect":
+            return await self.recreate_browser(
+                old_context,
+                fingerprint_config=fp_override,
+                proxy_spec=proxy_spec,
+                force_geoip_refresh=force_geoip_refresh,
+                custom_profile_dir=custom_profile_dir,
+                profile_name=profile_name,
+                **context_kwargs,
+            )
+
         has_proxy_kwarg = "proxy" in context_kwargs
         explicit_proxy = context_kwargs.pop("proxy", None)
         if explicit_proxy is not None:
@@ -641,6 +901,46 @@ class DesktopChromiumProvider(BrowserProvider):
         if "storage_state" not in context_kwargs and self._initial_storage is not None:
             context_kwargs["storage_state"] = self._initial_storage
         return self._track_context(await browser.new_context(**context_kwargs))
+
+    async def recreate_browser(self, old_context: BrowserContext | None, **context_kwargs: Any) -> BrowserContext:
+        """Close the active context & Chromium process and relaunch with fresh flags."""
+        if old_context is not None and old_context is not self._context:
+            with suppress(Exception):
+                await old_context.close()
+        await self.close()
+        return await self.new_context(**context_kwargs)
+
+    def spawn_isolated(
+        self,
+        *,
+        fingerprint_config: dict[str, Any] | None = None,
+        proxy_url: str | None = None,
+        user_data_dir: str | None = None,
+        force_ephemeral: bool = True,
+        profile_name: str | None = None,
+    ) -> DesktopChromiumProvider:
+        """Create an isolated child provider sharing this CloakBrowser executable & pool."""
+        merged_fp = (
+            merge_fingerprint_configs(self.fingerprint_config, fingerprint_config)
+            if self.kind == "cloakbrowser" or fingerprint_config is not None
+            else None
+        )
+        child = DesktopChromiumProvider(
+            mode=self.mode,
+            headless=self.headless,
+            channel=self.channel,
+            executable_path=self.executable_path,
+            cdp_endpoint=self.cdp_endpoint,
+            user_data_dir=user_data_dir if user_data_dir is not None else self.user_data_dir,
+            proxy_url=proxy_url if proxy_url is not None else self.proxy_url,
+            pool=self._pool,
+            kind=self.kind,
+            fingerprint_config=merged_fp,
+            data_dir=self.data_dir,
+            force_ephemeral=force_ephemeral,
+        )
+        child.default_profile_name = profile_name
+        return child
 
     def owns_context(self, context: BrowserContext) -> bool:
         # The provider snapshots storage before closing the isolated context.
@@ -675,7 +975,10 @@ class DesktopChromiumProvider(BrowserProvider):
 
 
 def create_provider_from_profile(
-    profile: dict[str, Any], *, pool: DesktopBrowserPool | None = None,
+    profile: dict[str, Any],
+    *,
+    pool: DesktopBrowserPool | None = None,
+    data_dir: str | Path | None = None,
 ) -> DesktopChromiumProvider:
     kind = str(profile.get("kind") or "local-chrome")
     configured = str(profile.get("executablePath") or "").strip()
@@ -683,6 +986,7 @@ def create_provider_from_profile(
     mode = runtime_connection_mode(kind, str(profile.get("connectionMode") or ("connect" if kind == "cdp" else "launch")))
     if mode == "local-cdp" and kind not in LOCAL_BROWSER_KINDS:
         raise ValueError("本地 CDP 启动适用于本机 Chrome 和 Edge。")
+    raw_fp = profile.get("fingerprintConfig")
     return DesktopChromiumProvider(
         mode=mode,
         headless=bool(profile.get("headless", True)),
@@ -692,13 +996,54 @@ def create_provider_from_profile(
         user_data_dir=str(profile.get("userDataDir") or "").strip(),
         proxy_url=str(profile.get("proxyUrl") or "").strip(),
         pool=pool if pool is not None else DesktopBrowserPool(),
+        kind=kind,
+        fingerprint_config=raw_fp if isinstance(raw_fp, dict) else None,
+        data_dir=Path(data_dir).expanduser().resolve() if data_dir is not None else None,
     )
 
 
+_CLOAK_PROBE_JS = """() => {
+  let webglVendor = null;
+  let webglRenderer = null;
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+    if (gl) {
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      if (dbg) {
+        webglVendor = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || null;
+        webglRenderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || null;
+      } else {
+        webglVendor = gl.getParameter(gl.VENDOR) || null;
+        webglRenderer = gl.getParameter(gl.RENDERER) || null;
+      }
+    }
+  } catch (e) {}
+  let tz = null;
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) {}
+  return {
+    ua: navigator.userAgent,
+    webdriver: navigator.webdriver ?? null,
+    platform: navigator.platform || null,
+    hardwareConcurrency: navigator.hardwareConcurrency ?? null,
+    deviceMemory: navigator.deviceMemory ?? null,
+    languages: Array.isArray(navigator.languages) ? navigator.languages : (navigator.language ? [navigator.language] : []),
+    detectedTimezone: tz,
+    webglVendor,
+    webglRenderer,
+    screen: { width: screen.width, height: screen.height, dpr: window.devicePixelRatio || 1 },
+  };
+}"""
+
+
 async def probe_browser_profile(
-    profile: dict[str, Any], *, live_launch: bool = False, pool: DesktopBrowserPool | None = None,
+    profile: dict[str, Any],
+    *,
+    live_launch: bool = False,
+    pool: DesktopBrowserPool | None = None,
+    data_dir: str | Path | None = None,
 ) -> dict[str, Any]:
-    provider = create_provider_from_profile(profile, pool=pool)
+    provider = create_provider_from_profile(profile, pool=pool, data_dir=data_dir)
     report: dict[str, Any] = {"mode": provider.mode, "checkedAt": datetime.now(timezone.utc).isoformat()}
     page = None
     try:
@@ -714,11 +1059,17 @@ async def probe_browser_profile(
             version = await session.send("Browser.getVersion")
         finally:
             await session.detach()
-        details = await page.evaluate("() => ({ua: navigator.userAgent, webdriver: navigator.webdriver ?? null})")
+        if provider.kind == "cloakbrowser":
+            try:
+                details = await page.evaluate(_CLOAK_PROBE_JS)
+            except Exception:
+                details = await page.evaluate("() => ({ua: navigator.userAgent, webdriver: navigator.webdriver ?? null})")
+        else:
+            details = await page.evaluate("() => ({ua: navigator.userAgent, webdriver: navigator.webdriver ?? null})")
         user_agent = str(details.get("ua") or "")
         match = re.search(r"Edg/([0-9.]+)", user_agent)
         browser_version = f"Edge {match[1]}" if match else str(version.get("product") or "Chromium")
-        return {
+        result: dict[str, Any] = {
             **report,
             "status": "online",
             "latencyMs": round((time.perf_counter() - started) * 1000, 1),
@@ -726,6 +1077,20 @@ async def probe_browser_profile(
             "webdriver": details["webdriver"],
             "headless": provider.headless if provider.mode != "connect" else (True if "HeadlessChrome" in user_agent else None),
         }
+        if provider.kind == "cloakbrowser":
+            active_fp = dict(provider.active_fingerprint or {})
+            result["fingerprint"] = {
+                **active_fp,
+                "detectedPlatform": details.get("platform"),
+                "hardwareConcurrency": details.get("hardwareConcurrency"),
+                "deviceMemory": details.get("deviceMemory"),
+                "languages": details.get("languages"),
+                "detectedTimezone": details.get("detectedTimezone"),
+                "webglVendor": details.get("webglVendor"),
+                "webglRenderer": details.get("webglRenderer"),
+                "screen": details.get("screen"),
+            }
+        return result
     except Exception as exc:
         return {**report, "status": "error", "error": str(exc).splitlines()[0]}
     finally:
@@ -740,11 +1105,13 @@ _core_create_browser_provider = core_provider_mod.create_browser_provider
 
 
 def bind_desktop_runtime_hook(
-    get_active_profile: Callable[[], dict[str, Any]], pool: DesktopBrowserPool,
+    get_active_profile: Callable[[], dict[str, Any]],
+    pool: DesktopBrowserPool,
+    data_dir: str | Path | None = None,
 ) -> None:
     def create_browser_provider(provider_name: str = "playwright", **kwargs: Any) -> BrowserProvider:
         if provider_name == "playwright":
-            return create_provider_from_profile(get_active_profile(), pool=pool)
+            return create_provider_from_profile(get_active_profile(), pool=pool, data_dir=data_dir)
         return _core_create_browser_provider(provider_name, **kwargs)
 
     core_provider_mod.create_browser_provider = create_browser_provider

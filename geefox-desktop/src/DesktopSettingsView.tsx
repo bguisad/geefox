@@ -7,6 +7,7 @@ import { useWorkflowStore } from "@/store/useWorkflowStore";
 import { AgentApiKeyField, agentEndpointOrigin, getAgentKeyPlaceholder } from "./AgentApiKeyField";
 import { SETTINGS_SAVED_TITLE, type OperationNotice } from "./DesktopNotice";
 import { DesktopPageHeading } from "./DesktopPageHeading";
+import { GeoIpAcceleratorCard } from "./GeoIpAcceleratorCard";
 import { formatDuration } from "./formatDuration";
 import { rememberDataMigration, type DesktopGeneralSettings, type DesktopPage, type DesktopTheme } from "./desktopPreferences";
 import { resolveLocale, SUPPORTED_LOCALES, useI18n, type LanguagePreference } from "@/i18n";
@@ -640,6 +641,13 @@ export default function DesktopSettingsView({
                     onChange={(enabled) => setDraftStepScreenshots(enabled)}
                   />
                 </div>
+              </div>
+            </section>
+
+            <section aria-labelledby="desktop-settings-geoip-accel">
+              <h3 id="desktop-settings-geoip-accel">{t("IPGEO 地理指纹解析加速")}</h3>
+              <div className="desktop-settings-group">
+                <GeoIpAcceleratorCard onNotice={onNotice} />
               </div>
             </section>
 

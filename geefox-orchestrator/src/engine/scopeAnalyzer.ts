@@ -278,29 +278,35 @@ export function computeReachableScopeGroups(
 
   const groups: ScopeGroup[] = [];
 
-  // Group A: Enclosing Loop / Catch Scopes (highest relevance when inside a container!)
+  const buildCloakItems = (color: string): ScopeTreeItem[] => ([
+    { id: "$cloak.seed", label: "seed", path: "$cloak.seed", type: "number", badge: "number", color },
+    { id: "$cloak.platform", label: "platform", path: "$cloak.platform", type: "string", badge: "string", color },
+    { id: "$cloak.profileName", label: "profileName", path: "$cloak.profileName", type: "string", badge: "string", color },
+    { id: "$cloak.timezone", label: "timezone", path: "$cloak.timezone", type: "string", badge: "string", color },
+    { id: "$cloak.locale", label: "locale", path: "$cloak.locale", type: "string", badge: "string", color },
+    { id: "$cloak.exitIp", label: "exitIp", path: "$cloak.exitIp", type: "string", badge: "string", color },
+    { id: "$cloak.webrtcIp", label: "webrtcIp", path: "$cloak.webrtcIp", type: "string", badge: "string", color },
+  ]);
+
+  const inferItemsDesc = (itemsCfg: any): TypeDescriptor => {
+    const refPath = itemsCfg && typeof itemsCfg === "object" && itemsCfg.$kind === "ref" ? String(itemsCfg.path || "") : "";
+    if (!refPath) return { type: "any" };
+    const resolvedArr = resolveSchemaAtPath(refPath, workflow);
+    if (resolvedArr?.type === "array" && resolvedArr.items) return resolvedArr.items;
+    if (resolvedArr?.type === "object" && resolvedArr.properties?.some((p) => p.name === "items")) {
+      const inner = resolvedArr.properties.find((p) => p.name === "items");
+      if (inner?.items) return inner.items;
+    }
+    return { type: "any" };
+  };
+
+  // Group A: Enclosing Loop / Cloak / Catch Scopes (highest relevance when inside a container!)
   for (const container of containerChain) {
     if (container.type === "control.loop") {
       let itemDesc: TypeDescriptor = { type: "any" };
       const loopMode = container.config?.loopMode || "forEachData";
       if (loopMode === "forEachData") {
-        const itemsCfg = container.config?.items;
-        const refPath =
-          itemsCfg && typeof itemsCfg === "object" && itemsCfg.$kind === "ref"
-            ? String(itemsCfg.path || "")
-            : "";
-        if (refPath) {
-          const resolvedArr = resolveSchemaAtPath(refPath, workflow);
-          if (resolvedArr?.type === "array" && resolvedArr.items) {
-            itemDesc = resolvedArr.items;
-          } else if (
-            resolvedArr?.type === "object" &&
-            resolvedArr.properties?.some((p) => p.name === "items")
-          ) {
-            const inner = resolvedArr.properties.find((p) => p.name === "items");
-            if (inner?.items) itemDesc = inner.items;
-          }
-        }
+        itemDesc = inferItemsDesc(container.config?.items);
       } else if (loopMode === "pagination") {
         itemDesc = {
           type: "object",
@@ -345,6 +351,55 @@ export function computeReachableScopeGroups(
             color: loopColor,
           },
         ],
+      });
+    } else if (container.type === "cloak.profile_scope") {
+      const cloakColor = "#10b981";
+      groups.push({
+        groupKey: `cloak_${container.id}`,
+        groupTitle: t("Cloak 指纹上下文 ($cloak)"),
+        groupSubtitle: `#${container.slug}`,
+        color: cloakColor,
+        items: buildCloakItems(cloakColor),
+      });
+    } else if (container.type === "cloak.swarm_pool") {
+      const cloakColor = "#10b981";
+      const itemDesc = inferItemsDesc(container.config?.items);
+      const itemPath = `${container.slug}.item`;
+      groups.push({
+        groupKey: `swarm_${container.id}`,
+        groupTitle: t("多指纹并发上下文 ($swarm)"),
+        groupSubtitle: `#${container.slug}`,
+        color: cloakColor,
+        items: [
+          {
+            id: itemPath,
+            label: t("item (当前并发任务项)"),
+            path: itemPath,
+            type: itemDesc.type,
+            badge: itemDesc.type,
+            color: cloakColor,
+            children: buildSchemaChildren(itemPath, itemDesc, undefined, cloakColor),
+          },
+          {
+            id: `${container.slug}.index`,
+            label: t("index (任务序号 0..N)"),
+            path: `${container.slug}.index`,
+            type: "number",
+            badge: "number",
+            color: cloakColor,
+          },
+          { id: "$swarm.workerId", label: "workerId", path: "$swarm.workerId", type: "string", badge: "string", color: cloakColor },
+          { id: "$swarm.slot", label: "slot", path: "$swarm.slot", type: "number", badge: "number", color: cloakColor },
+          { id: "$swarm.index", label: "index", path: "$swarm.index", type: "number", badge: "number", color: cloakColor },
+          { id: "$swarm.attempt", label: "attempt", path: "$swarm.attempt", type: "number", badge: "number", color: cloakColor },
+        ],
+      });
+      groups.push({
+        groupKey: `cloak_${container.id}`,
+        groupTitle: t("Cloak 指纹上下文 ($cloak)"),
+        groupSubtitle: `#${container.slug}`,
+        color: cloakColor,
+        items: buildCloakItems(cloakColor),
       });
     }
   }

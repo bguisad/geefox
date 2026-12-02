@@ -54,6 +54,8 @@ export interface CoreStudioProps {
   autoSaveWorkflow?: boolean;
   onOpenScreenshotSettings?: () => void;
   onOpenScheduleForWorkflow?: (workflow: GFlowWorkflow) => void;
+  activeRuntime?: { id: string; kind: string; name: string } | null;
+  onOpenRuntime?: () => void;
 }
 
 function ServiceStatus({ name, online }: { name: string; online: boolean }) {
@@ -158,6 +160,8 @@ export default function CoreStudioHost({
   autoSaveWorkflow = true,
   onOpenScreenshotSettings,
   onOpenScheduleForWorkflow,
+  activeRuntime = null,
+  onOpenRuntime,
 }: CoreStudioProps) {
   const { t, translateRuntimeMessage } = useI18n();
   const isReadOnly = mode === "readonly";
@@ -166,6 +170,18 @@ export default function CoreStudioHost({
   const inspectorOpen = useWorkflowStore((s) => s.inspectorOpen);
   const selectedId = useWorkflowStore((s) => s.selectedNodeId);
   const selectedNode = workflow.nodes.find((node) => node.id === selectedId);
+  const [dismissedCloakWorkflowId, setDismissedCloakWorkflowId] = useState<string | null>(null);
+  const hasEnabledCloakNodes = useMemo(
+    () => workflow.nodes.some((node) => node.type.startsWith("cloak.") && !node.disabled),
+    [workflow.nodes],
+  );
+  const showCloakEngineBanner = Boolean(
+    !isReadOnly
+    && hasEnabledCloakNodes
+    && activeRuntime
+    && activeRuntime.kind !== "cloakbrowser"
+    && dismissedCloakWorkflowId !== workflow.id,
+  );
   const centerView = useWorkflowStore((s) => s.centerView);
   const setCenterView = useWorkflowStore((s) => s.setCenterView);
   const autoFollow = useWorkflowStore((s) => s.autoFollow);
@@ -474,6 +490,33 @@ export default function CoreStudioHost({
         data-agent-open={showAgent} data-view={centerView} data-focused={focused} onPointerDownCapture={(event) => {
           if (quickDrop && event.target instanceof Element && !event.target.closest("#workflow-library")) hideLibrary();
         }}>
+        {showCloakEngineBanner && (
+          <div className="desktop-cloak-engine-banner" role="alert">
+            <ShieldAlert size={15} />
+            <span className="min-w-0 flex-1">
+              {t("此流程使用了 CloakBrowser 专属节点，当前默认运行环境为「{name}」，运行时将被拦截。", {
+                name: activeRuntime?.name || t("未知"),
+              })}
+            </span>
+            {onOpenRuntime && (
+              <StudioButton
+                type="button"
+                className="studio-button"
+                onClick={onOpenRuntime}
+              >
+                {t("前往运行环境切换")}
+              </StudioButton>
+            )}
+            <button
+              type="button"
+              className="text-[var(--muted)] hover:text-[var(--fg)] p-0.5 rounded bg-transparent border-0 cursor-pointer flex items-center"
+              aria-label={t("关闭提示")}
+              onClick={() => setDismissedCloakWorkflowId(workflow.id)}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
         <div className="canvas-view" data-inactive={centerView !== "flow"} inert={centerView !== "flow"}>
           <FlowCanvas editingLocked={busy || centerView !== "flow"} workspace={workspace} inspectorVisible={showInspector} agentVisible={showAgent} theme={theme}
             onInsertEdge={(id) => { if (!isReadOnly) { setQuickDrop(null); setInsertEdgeId(id); setLibraryOpen(true); setFocused(false); } }}

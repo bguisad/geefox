@@ -15,6 +15,9 @@ from playwright.async_api import Browser, BrowserContext, Playwright, async_play
 class BrowserProvider(ABC):
     """Abstract interface for launching or attaching to a Playwright-compatible Browser."""
 
+    kind: str = "playwright"
+    active_fingerprint: dict[str, Any] | None = None
+
     @abstractmethod
     async def start(self) -> Browser:
         """Start or connect to a browser instance."""
@@ -31,6 +34,14 @@ class BrowserProvider(ABC):
             except Exception:
                 pass
         return await self.new_context(**context_kwargs)
+
+    async def recreate_browser(self, existing: BrowserContext | None = None, **context_kwargs: Any) -> BrowserContext:
+        """Replace the underlying browser process and return a fresh context when launch args change."""
+        return await self.recreate_context(existing, **context_kwargs)
+
+    def spawn_isolated(self, **kwargs: Any) -> BrowserProvider:
+        """Create an isolated child provider sharing the same binary configuration."""
+        raise NotImplementedError(f"BrowserProvider '{type(self).__name__}' does not support isolated spawning.")
 
     def owns_context(self, context: BrowserContext) -> bool:
         return True
@@ -95,6 +106,14 @@ class StandardPlaywrightProvider(BrowserProvider):
             raise first_err
 
     async def new_context(self, **context_kwargs: Any) -> BrowserContext:
+        for cloak_only_key in (
+            "fingerprint_config",
+            "proxy_spec",
+            "force_geoip_refresh",
+            "custom_profile_dir",
+            "profile_name",
+        ):
+            context_kwargs.pop(cloak_only_key, None)
         browser = await self.start()
         if "proxy" in context_kwargs:
             if context_kwargs["proxy"] is None:

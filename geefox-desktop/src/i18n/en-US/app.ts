@@ -319,4 +319,15 @@ export const DESKTOP_APP_EN_US: Record<string, string> = {
   // AgentApiKeyField
   "已配置 API Key，留空沿用。": "API key configured; leave blank to keep using it.",
   "请输入模型服务提供的 API Key。": "Enter the API key provided by your model service.",
+
+  // CloakBrowser Desktop guidance
+  "未知": "Unknown",
+  "前往运行环境": "Open Runtime",
+  "前往运行环境切换": "Switch in Runtime",
+  "此流程使用了 CloakBrowser 专属节点，当前默认运行环境为「{name}」，运行时将被拦截。":
+    "This workflow uses CloakBrowser-only nodes, but the default runtime is \"{name}\" and execution will be blocked.",
+  "此流程使用了 CloakBrowser 专属节点，当前目标运行环境为「{name}」，启动将被拦截。请在上方选择 CloakBrowser 环境。":
+    "This workflow uses CloakBrowser-only nodes, but the selected runtime is \"{name}\" and launch will be blocked. Choose a CloakBrowser runtime above.",
+  "此流程使用了 CloakBrowser 专属节点，需使用开源版 CloakBrowser 引擎。请前往运行环境安装并启用后再运行。":
+    "This workflow uses CloakBrowser-only nodes and requires the open-source CloakBrowser engine. Install and enable it in Runtime first.",
 };

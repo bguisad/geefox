@@ -160,7 +160,7 @@ export interface GFlowWorkflow {
 }
 
 export interface NodeAvailability {
-  status: "available" | "needs_config" | "config_invalid" | "disabled" | "missing_dependency";
+  status: "available" | "needs_config" | "config_invalid" | "disabled" | "missing_dependency" | "engine_missing";
   usable: boolean;
   enabled: boolean;
   configured: boolean;
@@ -241,7 +241,14 @@ export interface NodePackageMeta {
   enabled: boolean;
   nodeCount: number;
   nodeTypes: string[];
-  status: "available" | "partial" | "needs_config" | "config_invalid" | "disabled" | "missing_dependency";
+  status: "available" | "partial" | "needs_config" | "config_invalid" | "disabled" | "missing_dependency" | "engine_missing";
+  requiredRuntimeKind?: string | null;
+  engineStatus?: {
+    installed: boolean;
+    active: boolean;
+    runtimeId?: string | null;
+    runtimeName?: string | null;
+  } | null;
   configSchema?: ConfigSchemaSpec | null;
   profiles: ConfigProfileDetail[];
   nodeConfigs: Record<string, PackageNodeConfigEntry>;
@@ -637,6 +644,22 @@ export interface StepTrace {
   inputPreview?: Record<string, unknown> | null;
   diagnostics?: Record<string, unknown> | null;
   screenshotArtifact?: { url: string } | null;
+  workerMeta?: {
+    workerId: string;
+    slot?: number;
+    itemIndex?: number | null;
+    seed?: number | null;
+    platform?: string;
+    profileName?: string;
+    proxyLabel?: string;
+    exitIp?: string;
+    countryCode?: string;
+    attempt?: number;
+    attempts?: number;
+    tasksProcessed?: number;
+    succeeded?: number;
+    failed?: number;
+  } | null;
 }
 
 export interface RunReceipt {

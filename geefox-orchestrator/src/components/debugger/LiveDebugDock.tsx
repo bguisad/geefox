@@ -43,7 +43,9 @@ function TraceValues({
   showDisabledScreenshotHint?: boolean;
 }) {
   useI18n();
+  const [workerFilter, setWorkerFilter] = useState<"all" | "failed">("all");
   const preview = trace.inputPreview;
+  const isSwarmTrace = Boolean(trace.children?.some((c) => c.nodeType === "cloak.swarm_worker" || c.workerMeta));
   return <div className="trace-values">
     {trace.error && <p className="text-rose-300 whitespace-pre-wrap break-words">{translateRuntimeMessage(trace.error)}</p>}
     {trace.pageUrl && <p className="break-all">{trace.pageUrl}</p>}
@@ -51,20 +53,123 @@ function TraceValues({
       <JsonViewer data={preview} compact defaultExpandDepth={2} maxHeight={240} />
     </Disclosure>}
     {trace.output != null && <Disclosure defaultOpen label={t("输出")}><JsonViewer data={trace.output} compact defaultExpandDepth={2} maxHeight={240} /></Disclosure>}
-    {!!trace.children?.length && <Disclosure defaultOpen label={t("内部步骤 · {count}", { count: trace.children.length })}>
-      <div className="composite-trace">
-        {trace.children.map((child, index) => {
-          const childLabel = [
-            child.label,
-            child.iteration != null ? t("第 {iteration} 轮", { iteration: child.iteration + 1 }) : "",
-            child.status === "error" ? t("失败") : "",
-          ].filter(Boolean).join(" · ");
-          return <Disclosure key={index} defaultOpen={child.status === "error"} label={childLabel}>
-            <TraceValues trace={child} />
-          </Disclosure>;
-        })}
-      </div>
-    </Disclosure>}
+    {!!trace.children?.length && (
+      isSwarmTrace ? (() => {
+        const allWorkers = trace.children!;
+        const failedWorkers = allWorkers.filter((w) => w.status === "error" || (w.workerMeta?.failed ?? 0) > 0);
+        const visibleWorkers = workerFilter === "failed" ? failedWorkers : allWorkers;
+        return (
+          <div className="swarm-trace-section">
+            <div className="swarm-trace-toolbar">
+              <span className="swarm-trace-heading">{t("并发 Worker 轨迹")}</span>
+              <div className="swarm-trace-filters">
+                <StudioButton
+                  type="button"
+                  className="studio-button swarm-trace-filter-btn"
+                  aria-pressed={workerFilter === "all"}
+                  onClick={() => setWorkerFilter("all")}
+                >
+                  {t("全部 ({count})", { count: allWorkers.length })}
+                </StudioButton>
+                <StudioButton
+                  type="button"
+                  className="studio-button swarm-trace-filter-btn"
+                  aria-pressed={workerFilter === "failed"}
+                  onClick={() => setWorkerFilter("failed")}
+                >
+                  {t("仅失败 ({count})", { count: failedWorkers.length })}
+                </StudioButton>
+              </div>
+            </div>
+            {visibleWorkers.length === 0 ? (
+              <p className="text-xs text-slate-400">{t("当前筛选下无异常 Worker 记录。")}</p>
+            ) : (
+              <div className="swarm-trace-list">
+                {visibleWorkers.map((worker, idx) => {
+                  const wm = worker.workerMeta;
+                  const WIcon = worker.status === "running"
+                    ? Loader2
+                    : worker.status === "success"
+                      ? CheckCircle2
+                      : worker.status === "skipped"
+                        ? AlertCircle
+                        : XCircle;
+                  const statusTone = worker.status === "error"
+                    ? "text-rose-300"
+                    : worker.status === "success"
+                      ? "text-emerald-300"
+                      : "text-slate-300";
+                  const workerTitle = (
+                    <span className="swarm-trace-worker-head">
+                      <WIcon size={13} className={statusTone} aria-hidden="true" />
+                      <strong>{worker.label}</strong>
+                      {wm?.seed != null && <span className="swarm-meta-pill">#{wm.seed}</span>}
+                      {wm?.profileName && <span className="swarm-meta-pill">{wm.profileName}</span>}
+                      {wm?.platform && <span className="swarm-meta-pill">{wm.platform}</span>}
+                      {(wm?.proxyLabel || wm?.exitIp || wm?.countryCode) && (
+                        <span className="swarm-meta-pill">
+                          {[wm.countryCode, wm.exitIp || wm.proxyLabel].filter(Boolean).join(" · ")}
+                        </span>
+                      )}
+                      {typeof wm?.tasksProcessed === "number" && (
+                        <span className="swarm-meta-pill">
+                          {wm.failed ? t("{ok}/{total} 完成", { ok: wm.succeeded ?? 0, total: wm.tasksProcessed }) : t("{count} 项", { count: wm.tasksProcessed })}
+                        </span>
+                      )}
+                      <small className="swarm-trace-dur">{Math.round(worker.durationMs)} ms</small>
+                    </span>
+                  );
+                  return (
+                    <Disclosure
+                      key={worker.nodeId || idx}
+                      defaultOpen={worker.status === "error" || allWorkers.length <= 2}
+                      className="swarm-trace-worker"
+                      label={workerTitle}
+                    >
+                      <div className="swarm-trace-worker-body">
+                        {worker.error && <p className="text-rose-300 whitespace-pre-wrap break-words">{translateRuntimeMessage(worker.error)}</p>}
+                        {worker.children?.length ? (
+                          <div className="composite-trace">
+                            {worker.children.map((step, sIdx) => {
+                              const stepLabel = [
+                                step.label,
+                                step.status === "error" ? t("失败") : `${Math.round(step.durationMs)} ms`,
+                              ].filter(Boolean).join(" · ");
+                              return (
+                                <Disclosure key={step.nodeId || sIdx} defaultOpen={step.status === "error"} label={stepLabel}>
+                                  <TraceValues trace={step} />
+                                </Disclosure>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-400">{t("无子步骤记录。")}</p>
+                        )}
+                      </div>
+                    </Disclosure>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })() : (
+        <Disclosure defaultOpen label={t("内部步骤 · {count}", { count: trace.children.length })}>
+          <div className="composite-trace">
+            {trace.children.map((child, index) => {
+              const childLabel = [
+                child.label,
+                child.iteration != null ? t("第 {iteration} 轮", { iteration: child.iteration + 1 }) : "",
+                child.status === "error" ? t("失败") : "",
+              ].filter(Boolean).join(" · ");
+              return <Disclosure key={index} defaultOpen={child.status === "error"} label={childLabel}>
+                <TraceValues trace={child} />
+              </Disclosure>;
+            })}
+          </div>
+        </Disclosure>
+      )
+    )}
     {trace.screenshotArtifact?.url ? (
       <TraceScreenshot url={trace.screenshotArtifact.url} />
     ) : (showDisabledScreenshotHint && !stepScreenshotsEnabled && trace.status !== "running") ? (
@@ -314,6 +419,9 @@ export function LiveDebugDock({
                   onClick={() => selectTrace(index)} title={step.error ? translateRuntimeMessage(step.error) : step.label}>
                   <Icon size={14} className={statusClass} aria-hidden="true" />
                   <span>{step.label}</span>
+                  {step.nodeType === "cloak.swarm_pool" && step.output?.totalTasks != null && (
+                    <small>{step.output.succeeded ?? 0}/{step.output.totalTasks}</small>
+                  )}
                   {step.iteration != null && <small>{t("第 {iteration} 轮", { iteration: step.iteration + 1 })}</small>}
                   <small>{step.status === "running" ? t("运行中") : Math.round(step.durationMs) + " ms"}</small>
                 </StudioButton>;

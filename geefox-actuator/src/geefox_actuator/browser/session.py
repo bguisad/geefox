@@ -21,6 +21,10 @@ from typing import Any, Literal
 from playwright.async_api import BrowserContext, Error as PlaywrightError, Page, Response
 
 from geefox_actuator.browser.dom_distiller import distill_live_dom, pick_element_at_point
+from geefox_actuator.browser.humanize import (
+    resolve_effective_platform,
+    resolve_session_humanize_preset,
+)
 from geefox_actuator.browser.locator import test_and_highlight_locator
 from geefox_actuator.browser.provider import BrowserProvider, create_browser_provider
 from geefox_actuator.browser.proxy import (
@@ -30,6 +34,27 @@ from geefox_actuator.browser.proxy import (
     proxy_spec_to_playwright_dict,
 )
 from geefox_actuator.models.events import LocatorTestResult, utc_now_iso
+
+
+_UNSET = object()
+
+
+def _merge_pending_fingerprint(
+    existing: dict[str, Any] | None,
+    override: dict[str, Any] | None,
+) -> dict[str, Any]:
+    merged = dict(existing or {})
+    if not isinstance(override, dict):
+        return merged
+    if override.get("seedMode") == "random_per_run":
+        merged.pop("seed", None)
+    for k, v in override.items():
+        if v is None or v == "inherit":
+            continue
+        if isinstance(v, str) and not v.strip() and k in ("gpuRenderer", "webrtcIp"):
+            continue
+        merged[k] = v
+    return merged
 
 
 def matches_url_pattern(url: str, pattern: str) -> bool:
@@ -191,6 +216,7 @@ class BrowserSession:
         self._owned_pages: set[Page] = set()
         self._retained_pages: set[Page] = set()
         self._preview_sources: dict[str, BrowserSession] = {}
+        self._parent_preview_session: BrowserSession | None = None
         self.network_taps: dict[str, NetworkTapBuffer] = {}
         self.recent_api_log: deque[dict[str, Any]] = deque(maxlen=60)
         self._started = False
@@ -207,6 +233,23 @@ class BrowserSession:
         self.explicit_direct_proxy: bool = False
         self._active_proxy_bridge: LocalProxyBridge | None = None
         self._rotate_cursors: dict[str, int] = {}
+        self.active_fingerprint: dict[str, Any] | None = None
+        self.pending_fingerprint_config: dict[str, Any] | None = None
+        self._cloak_profile_dir: Path | None = None
+        self._cloak_profile_name: str | None = None
+        self._pending_force_geoip_refresh: bool = False
+        self.humanize_preset: str | None = None
+        self.default_cloak_humanize_preset: str | None = None
+
+    def effective_humanize_preset(
+        self, node_override: Any = None, *, fallback_if_off: str | None = None
+    ) -> str:
+        return resolve_session_humanize_preset(
+            self, node_override, fallback_if_off=fallback_if_off
+        )
+
+    def effective_platform(self) -> str:
+        return resolve_effective_platform(self)
 
     @property
     def is_started(self) -> bool:
@@ -235,8 +278,18 @@ class BrowserSession:
             "viewport": dict(viewport) if viewport else None,
         }
 
+    def _is_cloak_native_viewport(self) -> bool:
+        if getattr(self.provider, "kind", "") != "cloakbrowser":
+            return False
+        fp = self.active_fingerprint or getattr(self.provider, "active_fingerprint", None)
+        if isinstance(fp, dict):
+            return fp.get("viewportMode") == "native"
+        if isinstance(self.pending_fingerprint_config, dict) and self.pending_fingerprint_config.get("viewportMode") in ("native", "custom"):
+            return self.pending_fingerprint_config.get("viewportMode") == "native"
+        return False
+
     async def apply_browser_config(self, page: Page, cfg: dict[str, Any]) -> None:
-        if cfg.get("viewport"):
+        if cfg.get("viewport") and not self._is_cloak_native_viewport():
             await page.set_viewport_size(cfg["viewport"])
         headers = cfg.get("headers") or {}
         if headers:
@@ -272,10 +325,25 @@ class BrowserSession:
             return page
 
         merged_opts = {**(pending.get("ctx_opts", {}) if pending else {}), **context_opts}
-        merged_opts.setdefault("viewport", {"width": 1440, "height": 900})
+        is_cloak = getattr(self.provider, "kind", "") == "cloakbrowser"
+        if not is_cloak:
+            merged_opts.setdefault("viewport", {"width": 1440, "height": 900})
         if self.explicit_direct_proxy and "proxy" not in merged_opts:
             merged_opts["proxy"] = None
+        if is_cloak:
+            if self.pending_fingerprint_config is not None and "fingerprint_config" not in merged_opts:
+                merged_opts["fingerprint_config"] = self.pending_fingerprint_config
+            if self.active_browser_proxy is not None and "proxy_spec" not in merged_opts:
+                merged_opts["proxy_spec"] = self.active_browser_proxy
+            if self._cloak_profile_dir is not None and "custom_profile_dir" not in merged_opts:
+                merged_opts["custom_profile_dir"] = self._cloak_profile_dir
+            if self._cloak_profile_name is not None and "profile_name" not in merged_opts:
+                merged_opts["profile_name"] = self._cloak_profile_name
+            if self._pending_force_geoip_refresh and "force_geoip_refresh" not in merged_opts:
+                merged_opts["force_geoip_refresh"] = True
+                self._pending_force_geoip_refresh = False
         self.context = await self.provider.new_context(**merged_opts)
+        self.active_fingerprint = getattr(self.provider, "active_fingerprint", None)
         page = await self.context.new_page()
         self.push_page(page)
         self._started = True
@@ -318,11 +386,21 @@ class BrowserSession:
         preserve_state: bool = True,
         reopen_url: bool = False,
         sync_timezone: bool = False,
+        fingerprint_override: dict[str, Any] | None = None,
+        force_geoip_refresh: bool | None = None,
     ) -> dict[str, Any]:
         scope_norm = apply_scope if apply_scope in ("all", "http_only", "browser_only") else "all"
         if scope_norm in ("all", "http_only"):
             self.active_http_proxy = spec
         context_restarted = False
+        process_restarted = False
+        is_cloak = getattr(self.provider, "kind", "") == "cloakbrowser"
+        effective_refresh = sync_timezone if force_geoip_refresh is None else bool(force_geoip_refresh)
+
+        if is_cloak and fingerprint_override:
+            self.pending_fingerprint_config = _merge_pending_fingerprint(
+                self.pending_fingerprint_config, fingerprint_override
+            )
 
         if scope_norm in ("all", "browser_only"):
             self.active_browser_proxy = spec
@@ -338,8 +416,13 @@ class BrowserSession:
                     ctx_opts["proxy"] = pw_proxy
                 else:
                     ctx_opts["proxy"] = None
-                if sync_timezone and spec is not None and spec.timezone:
+                if is_cloak and effective_refresh:
+                    ctx_opts.pop("timezone_id", None)
+                    ctx_opts.pop("locale", None)
+                elif not is_cloak and sync_timezone and spec is not None and spec.timezone:
                     ctx_opts["timezone_id"] = spec.timezone
+                if is_cloak and effective_refresh:
+                    self._pending_force_geoip_refresh = True
                 pending["ctx_opts"] = ctx_opts
                 self._pending_browser_config = pending
             else:
@@ -356,9 +439,13 @@ class BrowserSession:
                 old_ctx = self.context
                 old_pending = dict(self._pending_browser_config or {})
                 ctx_opts = dict(old_pending.get("ctx_opts") or {})
-                ctx_opts.setdefault("viewport", {"width": 1440, "height": 900})
+                if not is_cloak:
+                    ctx_opts.setdefault("viewport", {"width": 1440, "height": 900})
                 ctx_opts["proxy"] = pw_proxy
-                if sync_timezone and spec is not None and spec.timezone:
+                if is_cloak and effective_refresh:
+                    ctx_opts.pop("timezone_id", None)
+                    ctx_opts.pop("locale", None)
+                elif not is_cloak and sync_timezone and spec is not None and spec.timezone:
                     ctx_opts["timezone_id"] = spec.timezone
                 if saved_storage is not None:
                     ctx_opts["storage_state"] = saved_storage
@@ -371,7 +458,20 @@ class BrowserSession:
                 self._owned_pages.clear()
                 self._retained_pages.clear()
 
-                self.context = await self.provider.recreate_context(old_ctx, **ctx_opts)
+                if is_cloak:
+                    ctx_opts["proxy_spec"] = spec
+                    ctx_opts["force_geoip_refresh"] = effective_refresh
+                    if self.pending_fingerprint_config is not None:
+                        ctx_opts["fingerprint_config"] = self.pending_fingerprint_config
+                    if self._cloak_profile_dir is not None:
+                        ctx_opts["custom_profile_dir"] = self._cloak_profile_dir
+                    if self._cloak_profile_name is not None:
+                        ctx_opts["profile_name"] = self._cloak_profile_name
+                    self.context = await self.provider.recreate_browser(old_ctx, **ctx_opts)
+                    self.active_fingerprint = getattr(self.provider, "active_fingerprint", None)
+                    process_restarted = True
+                else:
+                    self.context = await self.provider.recreate_context(old_ctx, **ctx_opts)
                 new_page = await self.context.new_page()
                 self.push_page(new_page)
                 self.browser_revision += 1
@@ -389,13 +489,153 @@ class BrowserSession:
                     with suppress(Exception):
                         await new_page.goto(prev_url, wait_until="domcontentloaded", timeout=15000)
 
+        fp = self.active_fingerprint or {}
+        summary = (
+            spec.to_summary_dict()
+            if spec is not None
+            else {
+                "id": None, "name": "直连", "protocol": "direct", "host": "", "port": 0,
+                "countryCode": None, "timezone": None, "exitIp": None,
+            }
+        )
+        if not summary.get("exitIp") and fp.get("exitIp"):
+            summary["exitIp"] = fp.get("exitIp")
+        if not summary.get("countryCode") and fp.get("countryCode"):
+            summary["countryCode"] = fp.get("countryCode")
+        if not summary.get("timezone") and fp.get("timezone"):
+            summary["timezone"] = fp.get("timezone")
         return {
             "switched": True,
             "contextRestarted": context_restarted,
-            **(spec.to_summary_dict() if spec is not None else {
-                "id": None, "name": "直连", "protocol": "direct", "host": "", "port": 0,
-                "countryCode": None, "timezone": None, "exitIp": None,
-            }),
+            "processRestarted": process_restarted,
+            "fingerprintSeed": fp.get("seed"),
+            "locale": fp.get("locale") or "",
+            "webrtcIp": fp.get("webrtcIp") or "",
+            **summary,
+        }
+
+    async def recreate_cloak_identity(
+        self,
+        *,
+        fingerprint_override: dict[str, Any] | None = None,
+        proxy_spec: ProxySpec | None | Any = _UNSET,
+        force_geoip_refresh: bool = False,
+        preserve_state: bool = False,
+        reopen_url: bool = False,
+        custom_profile_dir: Path | str | None = None,
+        profile_name: str | None = None,
+        clear_bound_profile: bool = False,
+    ) -> dict[str, Any]:
+        """Restart or start CloakBrowser with updated identity/fingerprint/GeoIP flags."""
+        if fingerprint_override is not None:
+            self.pending_fingerprint_config = _merge_pending_fingerprint(
+                self.pending_fingerprint_config, fingerprint_override
+            )
+        if clear_bound_profile:
+            self._cloak_profile_dir = None
+            self._cloak_profile_name = None
+        if custom_profile_dir is not None:
+            self._cloak_profile_dir = Path(custom_profile_dir).expanduser().resolve()
+        if profile_name is not None:
+            self._cloak_profile_name = profile_name
+
+        if proxy_spec is not _UNSET:
+            self.active_http_proxy = proxy_spec
+            self.active_browser_proxy = proxy_spec
+            self.explicit_direct_proxy = proxy_spec is None
+
+        if not self._started or self.context is None:
+            if force_geoip_refresh:
+                self._pending_force_geoip_refresh = True
+                if self._pending_browser_config is not None:
+                    pending = dict(self._pending_browser_config)
+                    pending_ctx = dict(pending.get("ctx_opts") or {})
+                    pending_ctx.pop("timezone_id", None)
+                    pending_ctx.pop("locale", None)
+                    pending["ctx_opts"] = pending_ctx
+                    self._pending_browser_config = pending
+            if self.active_browser_proxy is not None:
+                pw_proxy = await self.resolve_playwright_proxy(self.active_browser_proxy)
+                pending = self._pending_browser_config or {
+                    "ctx_opts": {}, "headers": {}, "cookies": [], "blocked_types": set(), "viewport": None,
+                }
+                pending_ctx = dict(pending.get("ctx_opts") or {})
+                pending_ctx["proxy"] = pw_proxy
+                if force_geoip_refresh:
+                    pending_ctx.pop("timezone_id", None)
+                    pending_ctx.pop("locale", None)
+                pending["ctx_opts"] = pending_ctx
+                self._pending_browser_config = pending
+            await self.ensure_started()
+            return {
+                "processRestarted": False,
+                "fingerprint": self.active_fingerprint,
+            }
+
+        prev_url = ""
+        with suppress(RuntimeError):
+            cur = self.current_page.url
+            if cur and cur.startswith(("http://", "https://")):
+                prev_url = cur
+        saved_storage: dict[str, Any] | None = None
+        if preserve_state:
+            with suppress(Exception):
+                saved_storage = await self.context.storage_state(indexed_db=True)
+
+        old_ctx = self.context
+        old_pending = dict(self._pending_browser_config or {})
+        ctx_opts = dict(old_pending.get("ctx_opts") or {})
+        if self.active_browser_proxy is not None:
+            pw_proxy = await self.resolve_playwright_proxy(self.active_browser_proxy)
+            if pw_proxy is not None:
+                ctx_opts["proxy"] = pw_proxy
+        elif self.explicit_direct_proxy:
+            ctx_opts["proxy"] = None
+        if force_geoip_refresh:
+            ctx_opts.pop("timezone_id", None)
+            ctx_opts.pop("locale", None)
+        if saved_storage is not None:
+            ctx_opts["storage_state"] = saved_storage
+
+        for p in list(self._page_stack):
+            if not p.is_closed():
+                with suppress(Exception):
+                    await p.close()
+        self._page_stack.clear()
+        self._owned_pages.clear()
+        self._retained_pages.clear()
+
+        if self.active_browser_proxy is not None:
+            ctx_opts["proxy_spec"] = self.active_browser_proxy
+        ctx_opts["force_geoip_refresh"] = force_geoip_refresh
+        if self.pending_fingerprint_config is not None:
+            ctx_opts["fingerprint_config"] = self.pending_fingerprint_config
+        if self._cloak_profile_dir is not None:
+            ctx_opts["custom_profile_dir"] = self._cloak_profile_dir
+        if self._cloak_profile_name is not None:
+            ctx_opts["profile_name"] = self._cloak_profile_name
+
+        self.context = await self.provider.recreate_browser(old_ctx, **ctx_opts)
+        self.active_fingerprint = getattr(self.provider, "active_fingerprint", None)
+        new_page = await self.context.new_page()
+        self.push_page(new_page)
+        self.browser_revision += 1
+
+        reapply = {
+            "headers": old_pending.get("headers") or {},
+            "blocked_types": old_pending.get("blocked_types") or set(),
+            "viewport": old_pending.get("viewport"),
+        }
+        if any(reapply.values()):
+            with suppress(Exception):
+                await self.apply_browser_config(new_page, reapply)
+        if reopen_url and prev_url:
+            with suppress(Exception):
+                await new_page.goto(prev_url, wait_until="domcontentloaded", timeout=15000)
+
+        return {
+            "processRestarted": True,
+            "fingerprint": self.active_fingerprint,
         }
 
     @property
@@ -567,6 +807,18 @@ class BrowserSession:
 
     def share_preview_with(self, worker: BrowserSession) -> None:
         worker._preview_sources = self._preview_sources
+
+    def override_preview_source(self, run_id: str, source: BrowserSession) -> BrowserSession | None:
+        prev = self._preview_sources.get(run_id)
+        if run_id in self._preview_sources or prev is not None:
+            self._preview_sources[run_id] = source
+        return prev
+
+    def restore_preview_source(self, run_id: str, previous: BrowserSession | None) -> None:
+        if previous is not None:
+            self._preview_sources[run_id] = previous
+        else:
+            self._preview_sources.pop(run_id, None)
 
     async def start_preview(self, run_id: str) -> None:
         await self.cancel_preview_pointer()
@@ -783,3 +1035,8 @@ class BrowserSession:
         self.active_browser_proxy = None
         self.explicit_direct_proxy = False
         self.awaiting_human = False
+        self.active_fingerprint = None
+        self.pending_fingerprint_config = None
+        self._cloak_profile_dir = None
+        self._cloak_profile_name = None
+        self._pending_force_geoip_refresh = False

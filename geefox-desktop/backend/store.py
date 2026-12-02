@@ -28,6 +28,9 @@ from backend.runtime_providers import (
     DesktopBrowserPool, browser_executable_file, create_provider_from_profile, discover_local_browsers,
     probe_browser_profile, runtime_connection_mode,
 )
+from geefox_actuator.browser.fingerprint import (
+    normalize_fingerprint_config, read_profile_seed,
+)
 
 
 RUNTIME_NAMES = {
@@ -482,6 +485,7 @@ class DesktopStore:
                         tab_isolation {l_txt} NOT NULL,
                         headless INTEGER NOT NULL DEFAULT 1,
                         proxy_url {s_str} NOT NULL DEFAULT '',
+                        fingerprint_config_json {l_txt},
                         last_probe_json {l_txt} NOT NULL,
                         updated_at {pk} NOT NULL
                     )
@@ -683,6 +687,9 @@ class DesktopStore:
                 rt_columns = adapter.table_columns(conn, "runtime_profiles")
                 if "connection_mode" not in rt_columns:
                     self._migrate_runtime_modes(conn, adapter)
+                if "fingerprint_config_json" not in rt_columns:
+                    conn.execute(f"ALTER TABLE {t('runtime_profiles')} ADD COLUMN fingerprint_config_json {l_txt}")
+                    conn.execute(f"UPDATE {t('runtime_profiles')} SET fingerprint_config_json = '{{}}' WHERE fingerprint_config_json IS NULL")
 
                 task_columns = adapter.table_columns(conn, "task_runs")
                 if "execution_started_at" not in task_columns:
@@ -899,8 +906,8 @@ class DesktopStore:
                 INSERT INTO {tbl_rt} (
                     id, name, kind, logo_key, tag, is_default, summary, features_json,
                     executable_path, cdp_endpoint, user_data_dir, tab_isolation,
-                    headless, proxy_url, last_probe_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    headless, proxy_url, fingerprint_config_json, last_probe_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     rt["id"],
@@ -917,6 +924,7 @@ class DesktopStore:
                     rt["tab_isolation"],
                     rt["headless"],
                     rt["proxy_url"],
+                    "{}",
                     "{}",
                     now,
                 ),
@@ -984,10 +992,26 @@ class DesktopStore:
             iso = str(patch.get("tabIsolation", cur["tab_isolation"]))
             headless = int(bool(patch.get("headless", bool(cur["headless"]))))
             proxy = str(patch.get("proxyUrl", cur["proxy_url"]))
+
+            raw_cur_fp = cur["fingerprint_config_json"] if "fingerprint_config_json" in cur.keys() else "{}"
+            try:
+                cur_fp_dict = json.loads(raw_cur_fp or "{}")
+            except (TypeError, ValueError):
+                cur_fp_dict = {}
+            cur_fp_norm = normalize_fingerprint_config(cur_fp_dict) if cur["kind"] == "cloakbrowser" else None
+            fp_json = raw_cur_fp or "{}"
+            fp_changed = False
+            next_fp_norm = cur_fp_norm
+            if cur["kind"] == "cloakbrowser" and isinstance(patch.get("fingerprintConfig"), dict):
+                next_fp_norm = normalize_fingerprint_config(patch["fingerprintConfig"])
+                if next_fp_norm != cur_fp_norm:
+                    fp_changed = True
+                    fp_json = json.dumps(next_fp_norm, ensure_ascii=False)
+
             provider = create_provider_from_profile({
-                "kind":cur["kind"], "connectionMode": mode, "executablePath": exe,
-                "cdpEndpoint": cdp, "userDataDir": udd,
-            })
+                "kind": cur["kind"], "connectionMode": mode, "executablePath": exe,
+                "cdpEndpoint": cdp, "userDataDir": udd, "fingerprintConfig": next_fp_norm,
+            }, data_dir=self.data_dir)
             provider.validate()
             changed = (
                 exe != cur["executable_path"]
@@ -997,16 +1021,18 @@ class DesktopStore:
                 or iso != cur["tab_isolation"]
                 or headless != int(bool(cur["headless"]))
                 or proxy != cur["proxy_url"]
+                or fp_changed
             )
             if changed:
                 conn.execute(
                     f"""
                     UPDATE {tbl_rt}
                     SET executable_path = ?, connection_mode = ?, cdp_endpoint = ?, user_data_dir = ?,
-                        tab_isolation = ?, headless = ?, proxy_url = ?, last_probe_json = '{{}}', updated_at = ?
+                        tab_isolation = ?, headless = ?, proxy_url = ?, fingerprint_config_json = ?,
+                        last_probe_json = '{{}}', updated_at = ?
                     WHERE id = ?
                     """,
-                    (exe, mode, cdp, udd, iso, headless, proxy, utc_now_iso(), runtime_id),
+                    (exe, mode, cdp, udd, iso, headless, proxy, fp_json, utc_now_iso(), runtime_id),
                 )
         self.refresh_browser_installations()
         return self.get_runtime(runtime_id)
@@ -1028,7 +1054,7 @@ class DesktopStore:
         self, runtime_id: str, *, live_launch: bool = False, pool: DesktopBrowserPool | None = None,
     ) -> dict[str, Any]:
         rt = self.get_runtime(runtime_id)
-        report = await probe_browser_profile(rt, live_launch=live_launch, pool=pool)
+        report = await probe_browser_profile(rt, live_launch=live_launch, pool=pool, data_dir=self.data_dir)
         tbl_rt = self._db.t("runtime_profiles")
         with self._lock, closing(self._connect()) as conn, conn:
             conn.execute(
@@ -1052,6 +1078,21 @@ class DesktopStore:
                 "configuredPathMissing": bool(configured and not configured_file),
                 "packageInstalled": discovered.get("packageInstalled", False),
             }
+        fingerprint_config = None
+        persistent_seed = None
+        if kind == "cloakbrowser":
+            raw_fp = row["fingerprint_config_json"] if "fingerprint_config_json" in row.keys() else "{}"
+            try:
+                parsed_fp = json.loads(raw_fp or "{}")
+            except (TypeError, ValueError):
+                parsed_fp = {}
+            fingerprint_config = normalize_fingerprint_config(parsed_fp)
+            try:
+                udd_str = str(row["user_data_dir"] or "").strip()
+                if udd_str:
+                    persistent_seed = read_profile_seed(Path(udd_str).expanduser())
+            except OSError:
+                persistent_seed = None
         return {
             "id": row["id"],
             "name": RUNTIME_NAMES.get(row["id"], row["name"]),
@@ -1068,6 +1109,8 @@ class DesktopStore:
             "tabIsolation": row["tab_isolation"],
             "headless": bool(row["headless"]),
             "proxyUrl": row["proxy_url"],
+            "fingerprintConfig": fingerprint_config,
+            "persistentSeed": persistent_seed,
             "probe": json.loads(row["last_probe_json"]),
             "installation": installation,
             "updatedAt": row["updated_at"],

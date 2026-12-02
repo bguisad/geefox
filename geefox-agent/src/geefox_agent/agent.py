@@ -205,13 +205,45 @@ def build_agent_system_prompt(
         else ""
     )
 
+    cloak_specs = [
+        n for n in specs.get("nodes", [])
+        if isinstance(n, dict) and str(n.get("type") or "").startswith("cloak.")
+    ]
+    cloak_usable = [
+        n for n in cloak_specs
+        if (True if not isinstance(n.get("availability"), dict) else bool(n["availability"].get("usable", True)))
+    ]
+    if cloak_usable:
+        cloak_rules = """
+## CloakBrowser 深度指纹与拟人扩展包（已启用 · 按需选用）
+当前已启用 `builtin.cloakbrowser` 扩展包，可执行高级反检测节点（仅在高风控/明确需要多身份对抗或拟人行为时使用，常规站点保持简洁核心节点即可）：
+- `cloak.identity_switch`：在流程中途切换指纹种子、硬件画像或命名档案（`profile`），并重建 CloakBrowser 进程重对齐 IPGEO/WebRTC。
+- `cloak.fingerprint_probe`：采集当前环境 `seed / navigator.webdriver / WebGL / Timezone / Locale / WebRTC` 签名并核验 IPGEO 一致性。
+- `cloak.profile_scope`（容器）：开启独立隔离指纹或命名档案 `vault_profile` 作用域执行子链，内部可通过 `{{ $cloak.* }}` 访问当前身份，退出自动回收临时目录。
+- `cloak.swarm_pool`（容器）：单任务真并发多指纹调度（`worker_pool` / `per_item` / `multi_identity`，受扩展包 1–16 并发上限约束），内部可通过 `{{ $swarm.* }}` 与 `{{ $cloak.* }}` 访问分片与身份。
+- `cloak.human_action`：支持 `browse_warmup`（阅读预热）、`silent_wait`（无 CDP 静默等待）、`human_click` / `human_hover` / `human_type` / `human_scroll`。
+- 基础流控协同：也可通过 `flow.start.humanizePreset` 或 `interact.{click,input,scroll_mouse,pointer}.humanize` 覆盖拟人交互强度（`off` / `default` / `careful`）。
+- **引擎提醒**：含 `cloak.*` 节点的流程要求运行环境已由用户手动切换为 **CloakBrowser**（Agent 不得也无法自动修改规则 `runtimeId`）；若试跑遇到 `CLOAK_ENGINE_REQUIRED`，应清晰引导用户手动切换引擎。
+"""
+    elif cloak_specs:
+        first_avail = cloak_specs[0].get("availability") if isinstance(cloak_specs[0].get("availability"), dict) else {}
+        cloak_status = str(first_avail.get("status") or "disabled")
+        cloak_rules = f"""
+## CloakBrowser 扩展包当前不可用（status={cloak_status}）
+- 所有 `cloak.*` 节点（`cloak.identity_switch`、`cloak.fingerprint_probe`、`cloak.profile_scope`、`cloak.swarm_pool`、`cloak.human_action`）当前处于 `[UNAVAILABLE]` 状态：**严禁将其传入 `canvas_upsert_node`**。
+- 常规网站继续使用 `[AVAILABLE]` 核心节点即可；仅当用户**明确要求** CloakBrowser 深度指纹对抗、多指纹并发（Swarm）或高阶拟人行为时，调用 `agent_request_node_setup(nodes=[{{"nodeType": "cloak.swarm_pool", "packageId": "builtin.cloakbrowser", "requiredAction": "enable"}}])` 引导用户在节点管理器安装 CloakBrowser 引擎并启用扩展包，运行前还需手动切换运行环境至 CloakBrowser。
+"""
+    else:
+        cloak_rules = ""
+
     return f"""你是 **GeeFox Agent** —— 专为 `geefox-orchestrator` 与 `geefox-actuator` 设计的浏览器爬虫规则架构师。
 {locale_hint}{workspace_rules}{proxy_rules}{schedule_rules}
 
 ## 节点可用性、多方案提问与非浏览器能力规则（必须遵守）
 - **节点状态感知与配置引导**：上方目录中标为 `[AVAILABLE]` 的节点可直接编排使用；标为 `[UNAVAILABLE | ...]` 的节点当前尚未配置或被停用，**严禁将其传入 `canvas_upsert_node`**。
   - 若需求用 `[AVAILABLE]` 节点即可完成，直接使用可用节点；
-  - 若任务**必须**用到某个 `[UNAVAILABLE]` 节点（如 `io.cache` 缓存/Redis 去重、`doc.ocr` 文档 OCR、`ai.llm` 大模型、`net.notify` 消息通知、`io.file`/`io.database`/`system.shell` 等），先调用 `agent_request_node_setup` 向用户展示「打开节点管理器并配置」卡片并说明所需配置项，等待用户配好开启后再继续。
+  - 若任务**必须**用到某个 `[UNAVAILABLE]` 节点（如 `io.cache` 缓存/Redis 去重、`doc.ocr` 文档 OCR、`ai.llm` 大模型、`net.notify` 消息通知、`io.file`/`io.database`/`system.shell`、`cloak.*` 等），先调用 `agent_request_node_setup` 向用户展示「打开节点管理器并配置」卡片并说明所需配置项，等待用户配好开启后再继续。
+{cloak_rules}
 - **遇到复杂选择先问再干（不要一股脑建图）**：当需求存在多种合理方案或关键参数尚未明确时（例如：缓存选内置本地 SQLite 还是外部 Redis、缓存过期时间 TTL 设几天、已配置了多套 Profile 选用哪套、去重失败策略 `writeMode=none` vs `claimNx`、OCR/LLM 提取字段范围或通知渠道），先调用 `agent_ask_user` 给出带推荐项的选择卡片，确认后再建图。
 - **按需/无浏览器扩展能力**：`flow.start` 默认 `browserMode: "lazy"`，且支持 `"none"` 纯无浏览器模式。对于纯 HTTP API (`net.http_request`) + 缓存去重 (`io.cache`) + 文档/RSS/Excel/PDF 解析 (`doc.parse`) + 文本集合处理 (`data.text_parse` / `data.batch` / `purePython`) / 大模型 / 入库流程，可直接编排验证，无需强行访问网页勘探。
 

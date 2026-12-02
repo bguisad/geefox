@@ -21,6 +21,7 @@ export interface OpenNodeManagerOptions {
   nodeType?: string | null;
   targetId?: string | null;
   openConfig?: boolean;
+  drawerTab?: "nodes" | "config" | "vault";
   guideMessage?: string | null;
   workflowContext?: GFlowWorkflow | null;
 }
@@ -33,16 +34,16 @@ interface NodeManagerState {
   selectedNodeType: string | null;
   selectedTargetId: string | null;
   drawerOpen: boolean;
-  drawerTab: "nodes" | "config";
+  drawerTab: "nodes" | "config" | "vault";
   guideMessage: string | null;
   workflowContext: GFlowWorkflow | null;
   openNodeManager: (options?: OpenNodeManagerOptions) => void;
   closeNodeManager: () => void;
   setViewMode: (mode: "packages" | "nodes") => void;
   setFilter: (filter: NodeManagerFilter) => void;
-  selectPackage: (packageId: string | null, opts?: { nodeType?: string | null; targetId?: string | null; drawerOpen?: boolean; drawerTab?: "nodes" | "config"; guideMessage?: string | null }) => void;
+  selectPackage: (packageId: string | null, opts?: { nodeType?: string | null; targetId?: string | null; drawerOpen?: boolean; drawerTab?: "nodes" | "config" | "vault"; guideMessage?: string | null }) => void;
   setDrawerOpen: (open: boolean) => void;
-  setDrawerTab: (tab: "nodes" | "config") => void;
+  setDrawerTab: (tab: "nodes" | "config" | "vault") => void;
   setGuideMessage: (msg: string | null) => void;
 }
 
@@ -66,8 +67,8 @@ export const useNodeManagerStore = create<NodeManagerState>((set) => ({
       selectedPackageId: options?.packageId ?? null,
       selectedNodeType: options?.nodeType ?? null,
       selectedTargetId: options?.targetId ?? null,
-      drawerOpen: Boolean(options?.openConfig || options?.packageId || options?.nodeType),
-      drawerTab: options?.openConfig ? "config" : "nodes",
+      drawerOpen: Boolean(options?.openConfig || options?.drawerTab || options?.packageId || options?.nodeType),
+      drawerTab: options?.drawerTab ?? (options?.openConfig ? "config" : "nodes"),
       guideMessage: options?.guideMessage ?? null,
       workflowContext: options?.workflowContext !== undefined ? options.workflowContext : state.workflowContext,
     })),

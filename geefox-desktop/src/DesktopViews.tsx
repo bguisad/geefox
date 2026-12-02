@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Switch } from "@arco-design/web-react";
 import {
   Activity, Blocks, CalendarClock, Check, CheckCircle2, CircleAlert, Clock, Copy, Database, Download, ExternalLink, Eye,
-  FilePlus2, FolderOpen, Globe, Loader2, Pause, Pencil, Play, Search, ShieldAlert, Sparkles, Square, Trash2, Upload, Wrench, X, XCircle,
+  FilePlus2, FolderOpen, Globe, Loader2, Pause, Pencil, Play, RefreshCw, Search, ShieldAlert, Sparkles, Square, Trash2, Upload, Wrench, X, XCircle,
 } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { StudioSelect } from "@/components/ui/StudioSelect";
@@ -10,12 +10,69 @@ import { StudioPagination } from "@/components/ui/StudioPagination";
 import { BrowserLogo } from "./BrowserLogos";
 import { DesktopRuleThumbnail } from "./DesktopRuleThumbnail";
 import { DesktopPageHeading } from "./DesktopPageHeading";
+import { GeoIpAcceleratorCard } from "./GeoIpAcceleratorCard";
 import { SETTINGS_SAVED_TITLE, type OperationNotice } from "./DesktopNotice";
 import { formatDuration } from "./formatDuration";
 import { formatScheduleTimeShort } from "./scheduleTypes";
 import { t as translateGlobal, useI18n } from "@/i18n";
 import type { GFlowWorkflow, HumanCheckpointPrompt, StepTrace } from "@/protocol/types";
 import type { NodeExecStatus } from "@/store/useWorkflowStore";
+
+export interface CloakFingerprintConfig {
+  seedMode: "random_per_run" | "profile_persistent" | "fixed";
+  seed: number | null;
+  platform: "auto" | "windows" | "macos" | "linux";
+  gpuVendor: "auto" | "NVIDIA" | "Intel";
+  hardwareConcurrency: number | null;
+  deviceMemory: number | null;
+  screenWidth: number | null;
+  screenHeight: number | null;
+  noise: boolean;
+  geoipMode: "proxy_only" | "auto" | "off";
+  webrtcMode: "auto" | "custom" | "off";
+  webrtcIp: string;
+  viewportMode: "native" | "custom";
+  humanizePreset: "off" | "default" | "careful";
+}
+
+export interface CloakProbeFingerprint {
+  seed?: number;
+  seedMode?: string;
+  platform?: string;
+  gpuVendor?: string;
+  timezone?: string | null;
+  locale?: string | null;
+  webrtcIp?: string | null;
+  exitIp?: string | null;
+  countryCode?: string | null;
+  geoipMode?: string;
+  geoipSource?: string;
+  viewportMode?: string;
+  detectedPlatform?: string | null;
+  hardwareConcurrency?: number | null;
+  deviceMemory?: number | null;
+  languages?: string[];
+  detectedTimezone?: string | null;
+  webglVendor?: string | null;
+  webglRenderer?: string | null;
+}
+
+export const DEFAULT_CLOAK_FINGERPRINT_CONFIG: CloakFingerprintConfig = {
+  seedMode: "random_per_run",
+  seed: null,
+  platform: "auto",
+  gpuVendor: "auto",
+  hardwareConcurrency: null,
+  deviceMemory: null,
+  screenWidth: null,
+  screenHeight: null,
+  noise: true,
+  geoipMode: "proxy_only",
+  webrtcMode: "auto",
+  webrtcIp: "",
+  viewportMode: "native",
+  humanizePreset: "off",
+};
 
 export interface DesktopRuntimeProfile {
   id: string;
@@ -33,6 +90,8 @@ export interface DesktopRuntimeProfile {
   tabIsolation: string;
   headless: boolean;
   proxyUrl: string;
+  fingerprintConfig?: CloakFingerprintConfig | null;
+  persistentSeed?: number | null;
   installation?: {
     installed: boolean;
     executablePath: string | null;
@@ -47,6 +106,7 @@ export interface DesktopRuntimeProfile {
     kernelVersion?: string;
     webdriver?: boolean | null;
     headless?: boolean | null;
+    fingerprint?: CloakProbeFingerprint;
     error?: string;
   };
   updatedAt: string;
@@ -807,6 +867,7 @@ export function RuntimeEnvView({
   const [manualConfigIds, setManualConfigIds] = useState<Record<string, boolean>>({});
   const [cloakInstall, setCloakInstall] = useState<CloakInstallStatus | null>(null);
   const [pickingField, setPickingField] = useState<"executable" | "profile" | null>(null);
+  const [resettingSeed, setResettingSeed] = useState(false);
   const prevInstallState = useRef<CloakInstallStatus["state"] | null>(null);
   const defaultRuntime = runtimes.find((r) => r.isDefault) || runtimes[0];
   const current = (selectedId ? runtimes.find((r) => r.id === selectedId) : undefined) || defaultRuntime;
@@ -878,18 +939,54 @@ export function RuntimeEnvView({
   const savedMode = current.connectionMode ?? "launch";
   const effectiveMode = isCloakBrowser ? "launch" : isLocalBrowser && savedMode === "connect" ? "local-cdp" : savedMode;
   const config = { ...current, connectionMode: effectiveMode, ...draft };
+  const fpConfig: CloakFingerprintConfig = {
+    ...DEFAULT_CLOAK_FINGERPRINT_CONFIG,
+    ...(current.fingerprintConfig ?? {}),
+    ...(draft.fingerprintConfig ?? {}),
+  };
   const installation = bootstrapLive ? current.installation : undefined;
   const updateDraft = (patch: Partial<DesktopRuntimeProfile>) => {
     setDrafts((previous) => ({ ...previous, [current.id]: { ...previous[current.id], ...patch } }));
   };
+  const updateFp = (patch: Partial<CloakFingerprintConfig>) => {
+    updateDraft({ fingerprintConfig: { ...fpConfig, ...patch } });
+  };
   const report = current.probe?.checkedAt && current.probe.mode === effectiveMode ? current.probe : undefined;
-  const reportRows = report?.status === "online" ? [
+  const probeFp = report?.fingerprint;
+  const geoSourceText = probeFp?.geoipSource === "offline_mmdb"
+    ? t("本地离线 GeoLite2 库")
+    : probeFp?.geoipSource === "online"
+      ? t("轻量在线 IPGEO")
+      : probeFp?.geoipSource === "proxy_cache"
+        ? t("代理测速缓存")
+        : t("未触发（直连或已关闭）");
+  const seedModeLabel = probeFp?.seedMode === "profile_persistent"
+    ? t("固定资料目录")
+    : probeFp?.seedMode === "fixed"
+      ? t("指定种子")
+      : t("每次任务随机");
+  const reportRows: Array<[string, string | undefined]> = report?.status === "online" ? [
     [t("实际模式"), report.mode === "local-cdp" ? t("本地CDP连接")
       : report.mode === "connect" ? t("连接已打开的浏览器") : isLocalBrowser ? t("本地启动") : t("启动本机浏览器")],
     [t("连接耗时"), report.latencyMs == null ? undefined : formatDuration(report.latencyMs)],
     [t("浏览器版本"), report.kernelVersion],
     ["navigator.webdriver", report.webdriver == null ? t("未暴露") : String(report.webdriver)],
     [t("运行形态"), report.headless == null ? t("未确认") : report.headless ? t("无头") : t("有窗口")],
+    ...(probeFp ? [
+      [t("指纹种子"), probeFp.seed != null ? `${probeFp.seed} (${seedModeLabel})` : undefined] as [string, string | undefined],
+      [t("系统画像"), probeFp.detectedPlatform ? `${probeFp.platform || "—"} (${probeFp.detectedPlatform})` : probeFp.platform] as [string, string | undefined],
+      [t("WebGL 渲染器"), probeFp.webglRenderer || probeFp.webglVendor || undefined] as [string, string | undefined],
+      [
+        t("生效时区 / 语言"),
+        `${probeFp.detectedTimezone || probeFp.timezone || "—"} · ${
+          probeFp.languages && probeFp.languages.length > 0
+            ? probeFp.languages.join(", ")
+            : (probeFp.locale || "—")
+        }`,
+      ] as [string, string | undefined],
+      [t("WebRTC 出口伪装"), probeFp.webrtcIp || t("未触发（无代理或已关闭）")] as [string, string | undefined],
+      [t("IPGEO 解析来源"), geoSourceText] as [string, string | undefined],
+    ] : []),
   ] : [];
 
   const handleSave = async () => {
@@ -995,6 +1092,32 @@ export function RuntimeEnvView({
       onNotice({ state: "stopped", title: t("已取消 CloakBrowser 安装") });
     } catch {
       onNotice({ state: "error", title: t("取消安装失败") });
+    }
+  };
+
+  const handleResetCloakSeed = async () => {
+    if (resettingSeed) return;
+    setResettingSeed(true);
+    try {
+      const resp = await fetch("/api/actuator/desktop/runtimes/rt_cloakbrowser/reset-seed", { method: "POST" });
+      if (!resp.ok) {
+        const body = await resp.json().catch(() => null);
+        throw new Error(body?.detail ? translateRuntimeMessage(body.detail) : t("重置指纹种子失败。"));
+      }
+      const data: { seed: number } = await resp.json();
+      await onRefreshBootstrap();
+      onNotice({
+        state: "success",
+        title: t("已重新随机持久设备种子"),
+        detail: t("新种子：{seed}（将于下次启动持久会话时生效）", { seed: String(data.seed) }),
+      });
+    } catch (error) {
+      onNotice({
+        state: "error",
+        title: error instanceof Error ? translateRuntimeMessage(error.message) : t("重置指纹种子失败。"),
+      });
+    } finally {
+      setResettingSeed(false);
     }
   };
 
@@ -1312,7 +1435,7 @@ export function RuntimeEnvView({
                       )}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 md:col-span-2">
                     <Switch aria-label={t("无头运行")} checked={config.headless} onChange={(headless) => updateDraft({ headless })} />
                     <span>{t("无头运行")}</span>
                     <span className="desktop-runtime-help" role="img" tabIndex={0} aria-label={t("无头运行说明")}
@@ -1320,6 +1443,259 @@ export function RuntimeEnvView({
                       <CircleAlert size={14} aria-hidden="true" />
                     </span>
                   </div>
+
+                  {isCloakBrowser && (
+                    <div className="md:col-span-2 pt-3 mt-1 border-t border-[var(--line)] space-y-3.5">
+                      <div>
+                        <h4 className="text-xs font-bold text-[var(--fg)]">{t("CloakBrowser 指纹与 IPGEO 默认策略")}</h4>
+                        <p className="text-[var(--muted)] mt-0.5">
+                          {t("纯开源免 Key 底层防检测参数；对所有选用 CloakBrowser 运行的流程生效（需点击「保存配置」）。")}
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                        <div className="space-y-1.5">
+                          <label className="block font-semibold text-[var(--fg)]" htmlFor="cloak-fp-seed-mode">{t("指纹种子策略")}</label>
+                          <StudioSelect
+                            id="cloak-fp-seed-mode"
+                            aria-label={t("指纹种子策略")}
+                            style={{ width: "100%" }}
+                            value={fpConfig.seedMode}
+                            onChange={(seedMode) => updateFp({ seedMode: seedMode as CloakFingerprintConfig["seedMode"] })}
+                          >
+                            <StudioSelect.Option value="random_per_run">{t("每次任务随机指纹（推荐采集）")}</StudioSelect.Option>
+                            <StudioSelect.Option value="profile_persistent">{t("固定资料目录指纹（保持登录态）")}</StudioSelect.Option>
+                            <StudioSelect.Option value="fixed">{t("指定固定种子 (10000–99999)")}</StudioSelect.Option>
+                          </StudioSelect>
+                        </div>
+
+                        {fpConfig.seedMode === "fixed" ? (
+                          <label className="space-y-1.5 block">
+                            <span className="font-semibold text-[var(--fg)]">{t("固定指纹种子")}</span>
+                            <input
+                              type="number"
+                              min={10000}
+                              max={99999}
+                              placeholder="42069"
+                              value={fpConfig.seed ?? ""}
+                              className="desktop-field-input tabular-nums"
+                              onChange={(e) => {
+                                const v = e.target.value.trim();
+                                updateFp({ seed: v ? Number(v) : null });
+                              }}
+                            />
+                          </label>
+                        ) : fpConfig.seedMode === "profile_persistent" ? (
+                          <div className="space-y-1.5">
+                            <span className="block font-semibold text-[var(--fg)]">{t("当前持久设备种子 (.cloakbrowser-seed)")}</span>
+                            <div className="desktop-path-field">
+                              <input
+                                type="text"
+                                readOnly
+                                value={current.persistentSeed != null ? String(current.persistentSeed) : t("首次启动时自动生成")}
+                                className="desktop-field-input tabular-nums"
+                              />
+                              <StudioButton
+                                className="studio-button desktop-path-picker-btn"
+                                type="button"
+                                disabled={resettingSeed || saving}
+                                onClick={() => void handleResetCloakSeed()}
+                              >
+                                {resettingSeed ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : <RefreshCw size={13} aria-hidden="true" />}
+                                <span>{t("重新随机种子")}</span>
+                              </StudioButton>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            <span className="block font-semibold text-[var(--fg)]">{t("并发与隔离说明")}</span>
+                            <p className="text-[var(--muted)] pt-1.5">
+                              {t("每次任务自动分配独立临时资料目录与新随机种子，多任务并发互不干扰。")}
+                            </p>
+                          </div>
+                        )}
+
+                        <div className="space-y-1.5">
+                          <label className="block font-semibold text-[var(--fg)]" htmlFor="cloak-fp-geoip-mode">{t("IPGEO 自动对齐")}</label>
+                          <StudioSelect
+                            id="cloak-fp-geoip-mode"
+                            aria-label={t("IPGEO 自动对齐")}
+                            style={{ width: "100%" }}
+                            value={fpConfig.geoipMode}
+                            onChange={(geoipMode) => updateFp({ geoipMode: geoipMode as CloakFingerprintConfig["geoipMode"] })}
+                          >
+                            <StudioSelect.Option value="proxy_only">{t("仅在使用代理时自动对齐（推荐）")}</StudioSelect.Option>
+                            <StudioSelect.Option value="auto">{t("代理与直连均自动对齐时区/语言")}</StudioSelect.Option>
+                            <StudioSelect.Option value="off">{t("关闭自动 IPGEO 对齐")}</StudioSelect.Option>
+                          </StudioSelect>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="block font-semibold text-[var(--fg)]" htmlFor="cloak-fp-webrtc-mode">{t("WebRTC IP 防泄露")}</label>
+                          <StudioSelect
+                            id="cloak-fp-webrtc-mode"
+                            aria-label={t("WebRTC IP 防泄露")}
+                            style={{ width: "100%" }}
+                            value={fpConfig.webrtcMode}
+                            onChange={(webrtcMode) => updateFp({ webrtcMode: webrtcMode as CloakFingerprintConfig["webrtcMode"] })}
+                          >
+                            <StudioSelect.Option value="auto">{t("自动伪装为出口 IP（推荐）")}</StudioSelect.Option>
+                            <StudioSelect.Option value="custom">{t("手动指定 WebRTC 伪装 IP")}</StudioSelect.Option>
+                            <StudioSelect.Option value="off">{t("不干预 WebRTC")}</StudioSelect.Option>
+                          </StudioSelect>
+                        </div>
+
+                        {fpConfig.webrtcMode === "custom" && (
+                          <label className="space-y-1.5 block md:col-span-2">
+                            <span className="font-semibold text-[var(--fg)]">{t("自定义 WebRTC IP")}</span>
+                            <input
+                              type="text"
+                              placeholder="198.51.100.24"
+                              value={fpConfig.webrtcIp}
+                              className="desktop-field-input tabular-nums"
+                              onChange={(e) => updateFp({ webrtcIp: e.target.value })}
+                            />
+                          </label>
+                        )}
+
+                        <div className="space-y-1.5">
+                          <label className="block font-semibold text-[var(--fg)]" htmlFor="cloak-fp-platform">{t("操作系统画像")}</label>
+                          <StudioSelect
+                            id="cloak-fp-platform"
+                            aria-label={t("操作系统画像")}
+                            style={{ width: "100%" }}
+                            value={fpConfig.platform}
+                            onChange={(platformVal) => updateFp({ platform: platformVal as CloakFingerprintConfig["platform"] })}
+                          >
+                            <StudioSelect.Option value="auto">{t("跟随推荐策略（Win/Linux→Windows，Mac→macOS）")}</StudioSelect.Option>
+                            <StudioSelect.Option value="windows">Windows</StudioSelect.Option>
+                            <StudioSelect.Option value="macos">macOS</StudioSelect.Option>
+                            <StudioSelect.Option value="linux">Linux</StudioSelect.Option>
+                          </StudioSelect>
+                          {fpConfig.platform === "macos" && (
+                            <span className="block text-[var(--warning)]">
+                              {t("提示：跨平台伪装 macOS 时请确保本机具备相关字体，否则推荐保持默认策略。")}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="block font-semibold text-[var(--fg)]" htmlFor="cloak-fp-viewport">{t("视口反检测策略")}</label>
+                          <StudioSelect
+                            id="cloak-fp-viewport"
+                            aria-label={t("视口反检测策略")}
+                            style={{ width: "100%" }}
+                            value={fpConfig.viewportMode}
+                            onChange={(viewportMode) => updateFp({ viewportMode: viewportMode as CloakFingerprintConfig["viewportMode"] })}
+                          >
+                            <StudioSelect.Option value="native">{t("原生无 CDP 视口覆盖（推荐防检测）")}</StudioSelect.Option>
+                            <StudioSelect.Option value="custom">{t("遵循流程自定义宽高视口")}</StudioSelect.Option>
+                          </StudioSelect>
+                        </div>
+
+                        <div className="space-y-1.5 md:col-span-2">
+                          <label className="block font-semibold text-[var(--fg)]" htmlFor="cloak-fp-humanize">{t("拟人行为默认档位")}</label>
+                          <StudioSelect
+                            id="cloak-fp-humanize"
+                            aria-label={t("拟人行为默认档位")}
+                            style={{ width: "100%" }}
+                            value={fpConfig.humanizePreset}
+                            onChange={(humanizePreset) => updateFp({ humanizePreset: humanizePreset as CloakFingerprintConfig["humanizePreset"] })}
+                          >
+                            <StudioSelect.Option value="off">{t("关闭（最快采集速度）")}</StudioSelect.Option>
+                            <StudioSelect.Option value="default">{t("标准拟人（Fitts 鼠标曲线与敲键分布）")}</StudioSelect.Option>
+                            <StudioSelect.Option value="careful">{t("谨慎拟人（更慢速停顿与微漂移）")}</StudioSelect.Option>
+                          </StudioSelect>
+                        </div>
+                      </div>
+
+                      <details className="p-3 rounded-lg bg-[var(--surface-inset)] border border-[var(--line)] space-y-2.5">
+                        <summary className="cursor-pointer font-semibold text-[var(--fg)] select-none">
+                          {t("高阶硬件指纹微调（留空则由种子自动派生）")}
+                        </summary>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
+                          <div className="space-y-1.5">
+                            <label className="block font-semibold text-[var(--fg)]" htmlFor="cloak-fp-gpu">{t("GPU 厂商画像")}</label>
+                            <StudioSelect
+                              id="cloak-fp-gpu"
+                              aria-label={t("GPU 厂商画像")}
+                              style={{ width: "100%" }}
+                              value={fpConfig.gpuVendor}
+                              onChange={(gpuVendor) => updateFp({ gpuVendor: gpuVendor as CloakFingerprintConfig["gpuVendor"] })}
+                            >
+                              <StudioSelect.Option value="auto">{t("由指纹种子自动派生（推荐）")}</StudioSelect.Option>
+                              <StudioSelect.Option value="NVIDIA">NVIDIA</StudioSelect.Option>
+                              <StudioSelect.Option value="Intel">Intel</StudioSelect.Option>
+                            </StudioSelect>
+                          </div>
+
+                          <label className="space-y-1.5 block">
+                            <span className="font-semibold text-[var(--fg)]">{t("CPU 并发核数 (hardwareConcurrency)")}</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={128}
+                              placeholder={t("自动派生")}
+                              value={fpConfig.hardwareConcurrency ?? ""}
+                              className="desktop-field-input tabular-nums"
+                              onChange={(e) => updateFp({ hardwareConcurrency: e.target.value ? Number(e.target.value) : null })}
+                            />
+                          </label>
+
+                          <label className="space-y-1.5 block">
+                            <span className="font-semibold text-[var(--fg)]">{t("设备内存 GB (deviceMemory)")}</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={128}
+                              placeholder={t("自动派生")}
+                              value={fpConfig.deviceMemory ?? ""}
+                              className="desktop-field-input tabular-nums"
+                              onChange={(e) => updateFp({ deviceMemory: e.target.value ? Number(e.target.value) : null })}
+                            />
+                          </label>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="space-y-1.5 block">
+                              <span className="font-semibold text-[var(--fg)]">{t("屏幕宽度")}</span>
+                              <input
+                                type="number"
+                                min={320}
+                                max={7680}
+                                placeholder={t("自动")}
+                                value={fpConfig.screenWidth ?? ""}
+                                className="desktop-field-input tabular-nums"
+                                onChange={(e) => updateFp({ screenWidth: e.target.value ? Number(e.target.value) : null })}
+                              />
+                            </label>
+                            <label className="space-y-1.5 block">
+                              <span className="font-semibold text-[var(--fg)]">{t("屏幕高度")}</span>
+                              <input
+                                type="number"
+                                min={240}
+                                max={4320}
+                                placeholder={t("自动")}
+                                value={fpConfig.screenHeight ?? ""}
+                                className="desktop-field-input tabular-nums"
+                                onChange={(e) => updateFp({ screenHeight: e.target.value ? Number(e.target.value) : null })}
+                              />
+                            </label>
+                          </div>
+
+                          <div className="flex items-center gap-2 md:col-span-2 pt-1">
+                            <Switch
+                              aria-label={t("启用 Canvas / WebGL / Audio 硬件噪声注入")}
+                              checked={fpConfig.noise}
+                              onChange={(noise) => updateFp({ noise })}
+                            />
+                            <span>{t("启用 Canvas / WebGL / Audio 硬件噪声注入")}</span>
+                          </div>
+                        </div>
+                      </details>
+
+                      <GeoIpAcceleratorCard compact onNotice={onNotice} />
+                    </div>
+                  )}
                 </>
               )}
             </div>

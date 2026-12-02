@@ -344,7 +344,12 @@ async def exec_net_proxy(
     apply_scope = str(resolve_value(cfg.get("applyScope", "all"), scope) or "all").strip().lower()
     preserve_state = bool(resolve_value(cfg.get("preserveBrowserState", True), scope))
     reopen_url = bool(resolve_value(cfg.get("reopenCurrentUrl", False), scope))
-    sync_timezone = bool(resolve_value(cfg.get("syncTimezone", False), scope))
+    if "syncGeoFingerprint" in cfg:
+        sync_geo = bool(resolve_value(cfg.get("syncGeoFingerprint", True), scope))
+    else:
+        sync_geo = bool(resolve_value(cfg.get("syncTimezone", False), scope))
+    fp_action = str(resolve_value(cfg.get("fingerprintAction", "keep"), scope) or "keep").strip().lower()
+    fp_seed_raw = resolve_value(cfg.get("fingerprintSeed", ""), scope)
 
     target_spec: ProxySpec | None = None
     if action == "direct":
@@ -379,13 +384,37 @@ async def exec_net_proxy(
     else:
         raise RuntimeError(f"不支持的代理切换动作：{action}")
 
-    res = await session.switch_proxy(
-        target_spec,
-        apply_scope=apply_scope,
-        preserve_state=preserve_state,
-        reopen_url=reopen_url,
-        sync_timezone=sync_timezone,
-    )
+    is_cloak = getattr(getattr(session, "provider", None), "kind", "") == "cloakbrowser"
+    fp_override: dict[str, Any] | None = None
+    if is_cloak:
+        fp_override = {}
+        if fp_action == "rotate_random":
+            fp_override["seedMode"] = "random_per_run"
+        elif fp_action == "fixed":
+            try:
+                fp_override["seed"] = int(fp_seed_raw)
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError(f"请为「切换代理网络」填写合法整数指纹种子，当前为：{fp_seed_raw!r}") from exc
+            fp_override["seedMode"] = "fixed"
+        else:
+            current_seed = (getattr(session, "active_fingerprint", None) or {}).get("seed")
+            if current_seed is not None and not getattr(session, "_cloak_profile_dir", None):
+                fp_override["seedMode"] = "fixed"
+                fp_override["seed"] = int(current_seed)
+        if sync_geo:
+            fp_override["geoipMode"] = "auto"
+
+    switch_kwargs: dict[str, Any] = {
+        "apply_scope": apply_scope,
+        "preserve_state": preserve_state,
+        "reopen_url": reopen_url,
+        "sync_timezone": sync_geo,
+    }
+    if is_cloak:
+        switch_kwargs["fingerprint_override"] = fp_override
+        switch_kwargs["force_geoip_refresh"] = sync_geo
+
+    res = await session.switch_proxy(target_spec, **switch_kwargs)
     return {
         "switched": bool(res.get("switched", True)),
         "action": action,
@@ -396,4 +425,8 @@ async def exec_net_proxy(
         "countryCode": str(res.get("countryCode") or ""),
         "timezone": str(res.get("timezone") or ""),
         "contextRestarted": bool(res.get("contextRestarted", False)),
+        "fingerprintSeed": res.get("fingerprintSeed"),
+        "locale": str(res.get("locale") or ""),
+        "webrtcIp": str(res.get("webrtcIp") or ""),
+        "processRestarted": bool(res.get("processRestarted", False)),
     }

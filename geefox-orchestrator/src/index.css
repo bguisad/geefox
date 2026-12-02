@@ -1935,7 +1935,8 @@ body[data-theme="dark"] :is(.preview-selector-modes, .preview-discovery-tabs) {
   border-color: color-mix(in srgb, var(--warning) 28%, transparent);
 }
 .nm-status-pill[data-status="config_invalid"],
-.nm-status-pill[data-status="missing_dependency"] {
+.nm-status-pill[data-status="missing_dependency"],
+.nm-status-pill[data-status="engine_missing"] {
   background: var(--danger-bg);
   color: var(--danger);
 }
@@ -2020,6 +2021,78 @@ body[data-theme="dark"] :is(.preview-selector-modes, .preview-discovery-tabs) {
   line-height: 1.45;
 }
 .nm-guide-box svg { flex-shrink: 0; margin-top: 2px; }
+.nm-guide-box-col {
+  flex-direction: column;
+  gap: 8px;
+}
+.nm-ram-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--line));
+  background: color-mix(in srgb, var(--warning) 10%, var(--surface));
+  color: var(--warning);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.nm-vault-pane { display: grid; gap: 10px; }
+.nm-vault-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  display: grid;
+  gap: 3px;
+}
+.nm-vault-meta code {
+  font-size: 11px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: var(--surface-inset);
+  border: 1px solid var(--line);
+  word-break: break-all;
+}
+.nm-vault-create {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-raised);
+}
+.nm-vault-create-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px;
+  gap: 7px;
+}
+.nm-vault-list { display: grid; gap: 8px; }
+.nm-vault-row {
+  display: grid;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-raised);
+}
+.nm-vault-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nm-vault-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.nm-vault-row-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
 .nm-node-list { display: grid; gap: 8px; }
 .nm-node-row {
   display: grid;
@@ -3906,4 +3979,80 @@ body[data-theme="dark"] :is(.preview-selector-modes, .preview-discovery-tabs) {
 .dataset-pagination {
   padding-top: 8px;
   border-top: 1px solid var(--line);
+}
+
+/* Cloak Swarm Grouped Worker Traces */
+.swarm-trace-section {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-inset);
+}
+.swarm-trace-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.swarm-trace-heading {
+  font-size: 11.5px;
+  font-weight: 640;
+  color: var(--fg);
+}
+.swarm-trace-filters {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.swarm-trace-filter-btn {
+  min-height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+.swarm-trace-filter-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--fg);
+}
+.swarm-trace-list {
+  display: grid;
+  gap: 6px;
+}
+.swarm-trace-worker {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  padding: 4px 8px;
+}
+.swarm-trace-worker-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  width: 100%;
+  font-size: 11.5px;
+}
+.swarm-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  background: var(--surface-inset);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.swarm-trace-dur {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--muted-quiet);
+}
+.swarm-trace-worker-body {
+  display: grid;
+  gap: 6px;
+  padding-top: 6px;
 }

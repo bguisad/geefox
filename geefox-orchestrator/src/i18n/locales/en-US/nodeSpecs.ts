@@ -37,6 +37,10 @@ export const NODE_CATEGORIES_EN_US: Record<string, LocalizedCategoryText> = {
     label: "Cache & Storage",
     description: "Redis/local TTL cache dedupe, sandboxed file I/O, SQLite/MySQL/PostgreSQL, and allowlisted shell CLI.",
   },
+  cloak: {
+    label: "Fingerprint Anti-Detect",
+    description: "CloakBrowser C++ fingerprint switching, environment probe diagnostics, and isolated profile scopes (requires CloakBrowser runtime).",
+  },
 };
 
 export const SCALAR_LABELS_EN_US: Record<string, string> = {
@@ -71,8 +75,60 @@ export const NODE_SPECS_EN_US: Record<string, LocalizedNodeSpecText> = {
       viewportWidth: { label: "Viewport Width (px)" },
       viewportHeight: { label: "Viewport Height (px)" },
       userAgent: { label: "Custom User-Agent", placeholder: "Leave empty to use default browser UA" },
-      locale: { label: "Locale" },
-      timezoneId: { label: "Timezone ID" },
+      locale: { label: "Locale", placeholder: "Leave empty to follow proxy IPGEO or browser default" },
+      timezoneId: { label: "Timezone ID", placeholder: "Leave empty to follow proxy IPGEO or browser default" },
+      fingerprintMode: {
+        label: "Fingerprint Policy (CloakBrowser)",
+        options: {
+          inherit: "Inherit runtime default",
+          random_per_run: "Randomize per run",
+          profile_persistent: "Persistent device fingerprint",
+          fixed: "Fixed fingerprint seed",
+        },
+      },
+      fingerprintSeed: { label: "Fixed Seed (10000-99999)", placeholder: "10000 - 99999, supports {{ vars }}" },
+      fingerprintPlatform: {
+        label: "Spoofed OS Platform",
+        options: {
+          inherit: "Inherit runtime default",
+          windows: "Windows",
+          macos: "macOS",
+          linux: "Linux",
+        },
+      },
+      geoipMode: {
+        label: "IPGEO Timezone & Locale Alignment",
+        options: {
+          inherit: "Inherit runtime default",
+          auto: "Auto-align from exit IP",
+          off: "Disable auto-alignment",
+        },
+      },
+      webrtcMode: {
+        label: "WebRTC Leak Protection",
+        options: {
+          inherit: "Inherit runtime default",
+          auto: "Auto-align exit IP (prevent leaks)",
+          off: "Disable forced override",
+        },
+      },
+      viewportMode: {
+        label: "Viewport Spoofing Mode",
+        options: {
+          inherit: "Inherit runtime default",
+          native: "Cloak native viewport (anti-detection)",
+          custom: "Force custom dimensions above",
+        },
+      },
+      humanizePreset: {
+        label: "Humanize Preset",
+        options: {
+          inherit: "Inherit runtime default",
+          off: "Off (maximum speed)",
+          default: "Standard Humanize (default)",
+          careful: "Careful Humanize (careful)",
+        },
+      },
       proxyMode: {
         label: "Proxy Policy",
         options: {
@@ -242,6 +298,15 @@ export const NODE_SPECS_EN_US: Record<string, LocalizedNodeSpecText> = {
       dialogPromptText: { label: "Prompt Dialog Input Text" },
       awaitResponsePattern: { label: "Await triggered API response (Optional)", placeholder: "**/api/search*" },
       awaitNavigation: { label: "Wait for navigation to settle" },
+      humanize: {
+        label: "Humanize Override",
+        options: {
+          inherit: "Inherit session default",
+          off: "Off (direct fast click)",
+          default: "Standard human trajectory (default)",
+          careful: "Careful slow human trajectory (careful)",
+        },
+      },
     },
   },
   "interact.input": {
@@ -264,6 +329,15 @@ export const NODE_SPECS_EN_US: Record<string, LocalizedNodeSpecText> = {
       charDelayMs: { label: "Per-character delay (ms)" },
       pressEnterAfter: { label: "Press Enter after input" },
       key: { label: "Key Name", placeholder: "Enter / Escape / Control+a / ArrowDown" },
+      humanize: {
+        label: "Humanized Typing Override",
+        options: {
+          inherit: "Inherit session default",
+          off: "Off (default speed)",
+          default: "Standard human cadence (default)",
+          careful: "Careful slow cadence (careful)",
+        },
+      },
     },
   },
   "interact.form": {
@@ -314,6 +388,15 @@ export const NODE_SPECS_EN_US: Record<string, LocalizedNodeSpecText> = {
       deltaY: { label: "Vertical Delta (px)" },
       maxScrolls: { label: "Max Scroll Rounds" },
       scrollPauseMs: { label: "Pause Between Scrolls (ms)" },
+      humanize: {
+        label: "Humanized Scroll & Hover Override",
+        options: {
+          inherit: "Inherit session default",
+          off: "Off (direct scroll/hover)",
+          default: "Standard stepped humanize (default)",
+          careful: "Careful slow humanize (careful)",
+        },
+      },
     },
   },
   "interact.dom_patch": {
@@ -378,6 +461,15 @@ export const NODE_SPECS_EN_US: Record<string, LocalizedNodeSpecText> = {
       },
       deltaX: { label: "Horizontal Delta (px)" },
       deltaY: { label: "Vertical Delta (px)" },
+      humanize: {
+        label: "Humanize Override",
+        options: {
+          inherit: "Inherit session default",
+          off: "Off (direct coordinates)",
+          default: "Standard human trajectory (default)",
+          careful: "Careful slow human trajectory (careful)",
+        },
+      },
     },
   },
   "wait.until": {
@@ -937,6 +1029,16 @@ export const NODE_SPECS_EN_US: Record<string, LocalizedNodeSpecText> = {
       preserveBrowserState: { label: "Preserve browser session (Cookies / LocalStorage)" },
       reopenCurrentUrl: { label: "Reopen current page after switch" },
       syncTimezone: { label: "Sync timezone with new proxy exit" },
+      syncGeoFingerprint: { label: "Sync exit GeoIP fingerprint (Timezone / Locale / WebRTC)" },
+      fingerprintAction: {
+        label: "CloakBrowser Fingerprint Action",
+        options: {
+          keep: "Keep current fingerprint seed (update proxy & geo only)",
+          rotate_random: "Rotate to a new random fingerprint seed",
+          fixed: "Switch to a specific fixed seed",
+        },
+      },
+      fingerprintSeed: { label: "Target Fingerprint Seed (10000-99999)", placeholder: "10000 - 99999, supports {{ vars }}" },
     },
   },
   "net.notify": {
@@ -1138,6 +1240,267 @@ export const NODE_SPECS_EN_US: Record<string, LocalizedNodeSpecText> = {
       args: { label: "Arguments Array (comma-separated, safe argv)", placeholder: "" },
       cwd: { label: "Working Directory (optional)" },
       timeoutSeconds: { label: "Timeout (s)" },
+    },
+  },
+  "cloak.identity_switch": {
+    label: "Switch Fingerprint Identity (CloakBrowser)",
+    description: "Rotate CloakBrowser C++ fingerprint seed, hardware traits, or switch to a named Profile Vault entry mid-flow with optional dynamic proxy IPGEO & WebRTC refresh.",
+    outputHandles: { out: "Done" },
+    params: {
+      mode: {
+        label: "Identity Switch Mode",
+        options: {
+          random: "Generate new random fingerprint identity",
+          fixed: "Switch to a specific fixed seed",
+          profile: "Switch and bind a Profile Vault entry",
+          refresh_geoip: "Refresh proxy IPGEO & WebRTC alignment only",
+        },
+      },
+      seed: { label: "Target Seed (10000-99999)", placeholder: "10000 - 99999, supports {{ vars }}" },
+      profileName: { label: "Profile Vault Name (auto-created if missing)", placeholder: "e.g. us_store_01 or store_us_a" },
+      platform: {
+        label: "Target OS Platform",
+        options: {
+          inherit: "Keep current / runtime default",
+          windows: "Windows",
+          macos: "macOS",
+          linux: "Linux",
+        },
+      },
+      hardwareConcurrency: { label: "CPU Concurrency Override (0=Auto)" },
+      gpuVendor: { label: "GPU Vendor Override (e.g. NVIDIA / Intel)", placeholder: "Leave empty to auto-generate by seed" },
+      gpuRenderer: { label: "GPU Renderer Override (optional)", placeholder: "Leave empty to auto-generate by seed" },
+      geoipMode: {
+        label: "IPGEO Alignment Policy",
+        options: {
+          inherit: "Keep current / runtime default",
+          auto: "Auto-align from exit IP",
+          off: "Disable auto-alignment",
+        },
+      },
+      webrtcMode: {
+        label: "WebRTC Policy",
+        options: {
+          inherit: "Keep current / runtime default",
+          align_proxy: "Auto-align exit IP (prevent leaks)",
+          default: "Browser default",
+        },
+      },
+      viewportMode: {
+        label: "Viewport Spoofing Mode",
+        options: {
+          inherit: "Keep current / runtime default",
+          native: "Cloak native viewport (anti-detection)",
+          custom: "Managed fixed dimensions",
+        },
+      },
+      refreshGeoip: { label: "Force re-probe exit IP (recommended for rotating proxies)" },
+      preserveBrowserState: { label: "Preserve browser Cookies / LocalStorage" },
+      reopenCurrentUrl: { label: "Reopen current URL after process restart" },
+    },
+  },
+  "cloak.fingerprint_probe": {
+    label: "Fingerprint Probe (CloakBrowser)",
+    description: "Inspect live page WebDriver, UA, locale, timezone, WebGL, Canvas hash, WebRTC ICE, and exit IP to verify geo consistency and optionally fail on leaks.",
+    outputHandles: { out: "Done" },
+    params: {
+      checkExitIp: { label: "Probe live exit IP & IPGEO consistency" },
+      checkWebRtcLeak: { label: "Detect WebRTC ICE IP leaks" },
+      failOnMismatch: { label: "Fail immediately on leak or geo mismatch" },
+    },
+  },
+  "cloak.profile_scope": {
+    label: "Isolated Fingerprint Profile Scope (Container)",
+    description: "Container node: spawns an isolated CloakBrowser child process and profile directory with optional Profile Vault binding and scoped proxy; access active identity via {{ $cloak.* }} and auto-cleanup on exit.",
+    outputHandles: { out: "Done" },
+    params: {
+      identityMode: {
+        label: "Isolated Identity Source",
+        options: {
+          ephemeral_random: "Ephemeral random fingerprint (deleted on exit)",
+          ephemeral_fixed: "Ephemeral fixed seed (deleted on exit)",
+          vault_profile: "Persistent Named Profile (Profile Vault)",
+        },
+      },
+      profileName: { label: "Profile Vault Name", placeholder: "e.g. shop_account_us_01 (auto-created if missing)" },
+      seed: { label: "Fixed Seed (10000-99999)", placeholder: "10000 - 99999, supports {{ vars }}" },
+      platform: {
+        label: "Spoofed OS Platform",
+        options: {
+          inherit: "Inherit runtime default",
+          windows: "Windows",
+          macos: "macOS",
+          linux: "Linux",
+        },
+      },
+      geoipMode: {
+        label: "IPGEO Alignment Policy",
+        options: {
+          auto: "Auto-align from exit IP",
+          inherit: "Inherit runtime default",
+          off: "Disable auto-alignment",
+        },
+      },
+      webrtcMode: {
+        label: "WebRTC Leak Protection",
+        options: {
+          align_proxy: "Auto-align exit IP (prevent leaks)",
+          inherit: "Inherit runtime default",
+          default: "Browser default",
+        },
+      },
+      viewportMode: {
+        label: "Viewport Spoofing Mode",
+        options: {
+          inherit: "Inherit runtime default",
+          native: "Cloak native viewport (anti-detection)",
+          custom: "Force configured dimensions",
+        },
+      },
+      proxyMode: {
+        label: "Scope Proxy Policy",
+        options: {
+          inherit: "Inherit outer session proxy",
+          profile: "Use configured proxy profile",
+          custom: "Custom proxy URL / variable",
+          direct: "Force direct connection in scope",
+        },
+      },
+      proxyProfileId: { label: "Select Proxy Profile" },
+      proxyUrl: { label: "Custom Proxy URL", placeholder: "http://127.0.0.1:7890 or {{ item.proxy }}" },
+      initialUrl: { label: "Initial URL on scope entry (optional)", placeholder: "https://example.com (blank delegates to child nodes)" },
+      waitUntil: {
+        label: "Initial Page Wait Until",
+        options: {
+          domcontentloaded: "DOM Content Loaded (domcontentloaded)",
+          load: "Full Page Load (load)",
+          commit: "Response Committed (commit)",
+        },
+      },
+    },
+  },
+  "cloak.swarm_pool": {
+    label: "Multi-Identity Swarm Pool (Container)",
+    description: "Concurrent orchestrator container: runs multiple isolated CloakBrowser processes concurrently (separate seeds, profile dirs, proxies, and IPGEO) with Worker Pool, Per-Item, and Multi-Identity modes plus full cleanup on stop/error.",
+    outputHandles: { out: "All Done" },
+    params: {
+      dispatchMode: {
+        label: "Dispatch Mode",
+        options: {
+          worker_pool: "Worker Pool (N browsers consume item queue)",
+          per_item: "Per-Item Identity (fresh browser per item, destroyed after)",
+          multi_identity: "Multi-Identity (run same subgraph across N identities)",
+        },
+      },
+      items: { label: "Items Array", placeholder: "Bind upstream list variable, e.g. {{ extract.items }}" },
+      instanceCount: { label: "Concurrent Identity Count" },
+      concurrency: { label: "Max Concurrent Browsers (clamped by extension cap)" },
+      maxItems: { label: "Max Items Limit" },
+      identityStrategy: {
+        label: "Identity Allocation Strategy",
+        options: {
+          ephemeral_random: "Ephemeral random fingerprint per worker (isolated)",
+          vault_profiles: "Allocate from Profile Vault",
+          seed_list: "Rotate through fixed seed list",
+        },
+      },
+      profileNames: { label: "Profile Vault Names (comma or newline separated)", placeholder: "shop_us_01, shop_us_02" },
+      seeds: { label: "Fixed Seed List (10000-99999, comma or newline separated)", placeholder: "21001, 21002, 21003" },
+      platform: {
+        label: "Spoofed OS Platform",
+        options: {
+          inherit: "Inherit runtime default",
+          windows: "Windows",
+          macos: "macOS",
+          linux: "Linux",
+          rotate_os: "Rotate OS per slot (Win/Mac/Linux)",
+        },
+      },
+      proxyStrategy: {
+        label: "Swarm Proxy Allocation",
+        options: {
+          inherit: "Inherit outer session proxy",
+          rotate_pool: "Rotate from enabled proxy pool",
+          custom_list: "Use custom proxy URL list",
+          direct: "Force direct connection for all instances",
+        },
+      },
+      proxyGroupName: { label: "Restrict Proxy Group (optional)", placeholder: "Leave blank to rotate across all enabled proxies" },
+      proxyList: { label: "Proxy URL List (newline or comma separated)", placeholder: "http://127.0.0.1:7890, socks5://user:pass@host:1080" },
+      geoipMode: {
+        label: "IPGEO Alignment Policy",
+        options: {
+          auto: "Auto-align from exit IP",
+          inherit: "Inherit runtime default",
+          off: "Disable auto-alignment",
+        },
+      },
+      webrtcMode: {
+        label: "WebRTC Leak Protection",
+        options: {
+          align_proxy: "Auto-align exit IP (prevent leaks)",
+          inherit: "Inherit runtime default",
+          default: "Browser default",
+        },
+      },
+      viewportMode: {
+        label: "Viewport Spoofing Mode",
+        options: {
+          inherit: "Inherit runtime default",
+          native: "Cloak native viewport (anti-detection)",
+          custom: "Force configured dimensions",
+        },
+      },
+      rotateIdentityEvery: { label: "Rotate Identity Every N Items (0=never)" },
+      retryOnError: { label: "Retry on Error with Fresh Identity (count)" },
+      failFast: { label: "Abort Entire Swarm on First Failure" },
+      collectFrom: { label: "Collect Results Expression (optional)", placeholder: "e.g. detail_extract or compose1.value" },
+    },
+  },
+  "cloak.human_action": {
+    label: "Advanced Human Action",
+    description: "Open-source pure-Python human behavior node: Fitts Bézier clicking, natural browse warmup, log-normal typing with typo self-correction, and CDP-silent wait (requires CloakBrowser runtime).",
+    outputHandles: { out: "Done" },
+    params: {
+      action: {
+        label: "Human Action",
+        options: {
+          browse_warmup: "Natural Page Browse Warmup (browse_warmup)",
+          silent_wait: "CDP-Silent Random Wait (silent_wait)",
+          human_click: "Fitts Bézier Human Click (human_click)",
+          human_hover: "Smooth Natural Hover (human_hover)",
+          human_type: "Log-Normal Human Typing (human_type)",
+          human_scroll: "Platform-Aware Stepped Scroll (human_scroll)",
+        },
+      },
+      preset: {
+        label: "Humanize Intensity",
+        options: {
+          inherit: "Inherit session or package setting (defaults to standard)",
+          default: "Standard Humanize (default)",
+          careful: "Careful Slow Humanize (careful)",
+        },
+      },
+      locator: { label: "Target Element Locator" },
+      button: {
+        label: "Mouse Button",
+        options: {
+          left: "Left (left)",
+          right: "Right (right)",
+          middle: "Middle (middle)",
+        },
+      },
+      clickCount: { label: "Click Count" },
+      text: { label: "Text to Type", placeholder: "Supports {{ var }} interpolation" },
+      clearFirst: { label: "Clear Existing Content Before Typing" },
+      allowTypos: { label: "Simulate Rare Adjacent Typo & Backspace Correction" },
+      pressEnterAfter: { label: "Press Enter After Typing" },
+      minMs: { label: "Minimum Duration (ms)" },
+      maxMs: { label: "Maximum Duration (ms)" },
+      scrollRounds: { label: "Warmup Scroll Rounds" },
+      mouseWander: { label: "Include Natural Mouse Wanders During Warmup" },
+      deltaX: { label: "Horizontal Scroll Delta (px)" },
+      deltaY: { label: "Vertical Scroll Delta (px)" },
     },
   },
 };

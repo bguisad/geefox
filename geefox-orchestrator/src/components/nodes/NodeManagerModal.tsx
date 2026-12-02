@@ -14,15 +14,18 @@ import {
   Globe,
   HardDrive,
   Loader2,
+  Lock,
   Package,
   PackagePlus,
   PanelRight,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Settings2,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Wrench,
@@ -35,19 +38,24 @@ import { StudioSelect as Select } from "@/components/ui/StudioSelect";
 import { getNodeIcon } from "@/components/nodeVisuals";
 import { CustomNodeWizardModal } from "@/components/nodes/CustomNodeWizardModal";
 import {
+  createCloakProfile,
+  deleteCloakProfile,
   deleteConfigProfile,
   downloadInstalledPackageGfn,
+  fetchCloakProfiles,
   fetchCustomBundleV2,
   fetchNodeManagerPackages,
   inspectNodePackage,
   installNodePackage,
   removeCustomBundle,
   removeNodePackage,
+  resetCloakProfileSeed,
   saveConfigProfile,
   setNodeEnabled,
   setPackageEnabled,
   testConfigProfile,
   useNodeCatalog,
+  type CloakProfileRecord,
 } from "@/engine/nodePackages";
 import { useI18n, t, translateRuntimeMessage } from "@/i18n";
 import { localizeCategory, localizeNodeSpec } from "@/i18n/nodeSpecsI18n";
@@ -71,6 +79,7 @@ const PACKAGE_ICONS: Record<string, typeof Blocks> = {
   DatabaseZap,
   BrainCircuit,
   HardDrive,
+  ShieldCheck,
   Code2,
   Package,
 };
@@ -82,6 +91,7 @@ const STATUS_LABEL_KEYS: Record<string, string> = {
   config_invalid: "配置异常",
   disabled: "已停用",
   missing_dependency: "缺少依赖",
+  engine_missing: "缺少引擎",
 };
 
 function statusLabel(status: string) {
@@ -167,6 +177,229 @@ function KvConfigEditor({
       >
         <Plus size={12} /><span>{t("添加键值对")}</span>
       </StudioButton>
+    </div>
+  );
+}
+
+function formatVaultBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return "0 KB";
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function CloakProfileVaultPanel({
+  actuatorOnline,
+  onNotice,
+  onError,
+}: {
+  actuatorOnline: boolean;
+  onNotice: (msg: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const { t, formatDateTime, translateRuntimeMessage } = useI18n();
+  const [profiles, setProfiles] = useState<CloakProfileRecord[]>([]);
+  const [vaultDir, setVaultDir] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [busySlug, setBusySlug] = useState<string | null>(null);
+  const [newName, setNewName] = useState("");
+  const [newSeed, setNewSeed] = useState("");
+  const [newPlatform, setNewPlatform] = useState("inherit");
+  const [newNote, setNewNote] = useState("");
+  const [creating, setCreating] = useState(false);
+
+  const loadProfiles = async () => {
+    if (!actuatorOnline) return;
+    setLoading(true);
+    try {
+      const res = await fetchCloakProfiles();
+      setProfiles(res.profiles ?? []);
+      setVaultDir(res.vaultDir ?? "");
+    } catch (err) {
+      onError(err instanceof Error ? translateRuntimeMessage(err.message) : t("无法加载 Cloak 指纹档案库。"));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadProfiles();
+  }, [actuatorOnline]);
+
+  const handleCreate = async () => {
+    const cleanName = newName.trim();
+    if (!cleanName) {
+      onError(t("请填写指纹档案名称。"));
+      return;
+    }
+    let parsedSeed: number | undefined;
+    if (newSeed.trim()) {
+      const n = Number(newSeed.trim());
+      if (!Number.isInteger(n) || n < 10000 || n > 99999) {
+        onError(t("指纹种子必须是 10000 到 99999 之间的整数。"));
+        return;
+      }
+      parsedSeed = n;
+    }
+    setCreating(true);
+    onError("");
+    try {
+      const res = await createCloakProfile({
+        name: cleanName,
+        seed: parsedSeed,
+        platform: newPlatform,
+        note: newNote.trim(),
+      });
+      setProfiles(res.profiles ?? []);
+      setVaultDir(res.vaultDir ?? vaultDir);
+      setNewName("");
+      setNewSeed("");
+      setNewNote("");
+      onNotice(t("已创建指纹档案「{name}」(#{seed})", { name: res.profile.name, seed: res.profile.seed }));
+    } catch (err) {
+      onError(err instanceof Error ? translateRuntimeMessage(err.message) : t("创建指纹档案失败"));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleResetSeed = async (prof: CloakProfileRecord) => {
+    setBusySlug(prof.slug);
+    onError("");
+    try {
+      const res = await resetCloakProfileSeed(prof.slug);
+      setProfiles(res.profiles ?? []);
+      onNotice(t("已重置「{name}」的新指纹种子：#{seed}", { name: prof.name, seed: res.profile.seed }));
+    } catch (err) {
+      onError(err instanceof Error ? translateRuntimeMessage(err.message) : t("重置种子失败"));
+    } finally {
+      setBusySlug(null);
+    }
+  };
+
+  const handleDelete = async (prof: CloakProfileRecord) => {
+    setBusySlug(prof.slug);
+    onError("");
+    try {
+      const res = await deleteCloakProfile(prof.slug);
+      setProfiles(res.profiles ?? []);
+      onNotice(t("已删除指纹档案「{name}」", { name: prof.name }));
+    } catch (err) {
+      onError(err instanceof Error ? translateRuntimeMessage(err.message) : t("删除指纹档案失败"));
+    } finally {
+      setBusySlug(null);
+    }
+  };
+
+  return (
+    <div className="nm-vault-pane">
+      <div className="nm-config-desc">
+        <h4>{t("命名指纹档案库 (Profile Vault)")}</h4>
+        <p>{t("在「独立指纹档案作用域」或「切换指纹身份」中填写相同档案名，即可跨任务持久复用同一设备指纹种子与登录态目录。")}</p>
+      </div>
+
+      {vaultDir && (
+        <div className="nm-vault-meta">
+          <span>{t("本地存储目录")}</span>
+          <code>{vaultDir}</code>
+        </div>
+      )}
+
+      <div className="nm-vault-create">
+        <div className="nm-vault-create-grid">
+          <Input
+            size="small"
+            value={newName}
+            placeholder={t("输入档案名，例如：us_shop_01 或 美区店铺A")}
+            onChange={setNewName}
+          />
+          <Input
+            size="small"
+            value={newSeed}
+            placeholder={t("种子(可选)")}
+            onChange={setNewSeed}
+          />
+        </div>
+        <div className="nm-vault-create-grid">
+          <Input
+            size="small"
+            value={newNote}
+            placeholder={t("备注（可选，例如代理区域或用途）")}
+            onChange={setNewNote}
+          />
+          <Select size="small" value={newPlatform} onChange={setNewPlatform} getPopupContainer={() => document.body}>
+            <Select.Option value="inherit">{t("系统自动")}</Select.Option>
+            <Select.Option value="windows">Windows</Select.Option>
+            <Select.Option value="macos">macOS</Select.Option>
+            <Select.Option value="linux">Linux</Select.Option>
+          </Select>
+        </div>
+        <div className="flex justify-end">
+          <StudioButton
+            type="button"
+            className="studio-button primary-button nm-btn"
+            disabled={!actuatorOnline || creating}
+            onClick={() => void handleCreate()}
+          >
+            {creating ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
+            <span>{t("创建档案")}</span>
+          </StudioButton>
+        </div>
+      </div>
+
+      {loading && profiles.length === 0 ? (
+        <p className="text-[12px] text-[var(--muted)]">{t("正在读取档案列表…")}</p>
+      ) : profiles.length === 0 ? (
+        <div className="nm-empty">
+          <ShieldCheck size={22} />
+          <strong>{t("暂无命名指纹档案")}</strong>
+          <p>{t("上方新建档案，或在流程节点中直接输入新档案名，首次运行将自动创建。")}</p>
+        </div>
+      ) : (
+        <div className="nm-vault-list">
+          {profiles.map((prof) => (
+            <div key={prof.slug} className="nm-vault-row">
+              <div className="nm-vault-row-head">
+                <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                  <strong className="truncate">{prof.name}</strong>
+                  <code>#{prof.seed}</code>
+                  {prof.locked && (
+                    <span className="nm-card-perm-badge inline-flex items-center gap-1">
+                      <Lock size={10} /> {t("运行中")}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[11px] text-[var(--muted)]">{prof.platform === "inherit" ? t("自动平台") : prof.platform}</span>
+              </div>
+              <div className="nm-vault-row-meta">
+                <span>{t("标识")}: {prof.slug}</span>
+                <span>{t("占用")}: {formatVaultBytes(prof.sizeBytes)}</span>
+                <span>{prof.lastUsedAt ? t("最近使用: {time}", { time: formatDateTime(prof.lastUsedAt) }) : t("尚未使用")}</span>
+              </div>
+              {prof.note && <p className="text-[11.5px] text-[var(--muted)] m-0">{prof.note}</p>}
+              <div className="nm-vault-row-actions">
+                <StudioButton
+                  type="button"
+                  className="studio-button nm-btn"
+                  disabled={!actuatorOnline || Boolean(prof.locked) || busySlug === prof.slug}
+                  onClick={() => void handleResetSeed(prof)}
+                >
+                  <RefreshCw size={12} />
+                  <span>{t("重置种子")}</span>
+                </StudioButton>
+                <StudioButton
+                  type="button"
+                  className="studio-button nm-btn"
+                  disabled={!actuatorOnline || Boolean(prof.locked) || busySlug === prof.slug}
+                  onClick={() => void handleDelete(prof)}
+                >
+                  <Trash2 size={12} />
+                  <span>{t("删除")}</span>
+                </StudioButton>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -400,7 +633,7 @@ export function NodeManagerModal({
   const counts = useMemo(() => ({
     all: packages.length,
     needsConfigPkg: packages.filter((p) => p.status === "needs_config" || p.status === "partial").length,
-    invalidPkg: packages.filter((p) => p.status === "config_invalid" || p.status === "missing_dependency").length,
+    invalidPkg: packages.filter((p) => p.status === "config_invalid" || p.status === "missing_dependency" || p.status === "engine_missing").length,
     workflowIssues: workflowIssueTypes.size,
   }), [packages, workflowIssueTypes]);
 
@@ -413,7 +646,7 @@ export function NodeManagerModal({
       if (filter === "enabled" && !pkg.enabled) return false;
       if (filter === "needs_config" && pkg.status !== "needs_config" && pkg.status !== "partial") return false;
       if (filter === "disabled" && pkg.status !== "disabled") return false;
-      if (filter === "config_invalid" && pkg.status !== "config_invalid" && pkg.status !== "missing_dependency") return false;
+      if (filter === "config_invalid" && pkg.status !== "config_invalid" && pkg.status !== "missing_dependency" && pkg.status !== "engine_missing") return false;
       if (filter === "workflow_used" && !pkg.nodeTypes.some((nt) => workflowUsedTypes.has(nt))) return false;
       if (filter === "workflow_issues" && !pkg.nodeTypes.some((nt) => workflowIssueTypes.has(nt))) return false;
       if (!terms.length) return true;
@@ -449,7 +682,7 @@ export function NodeManagerModal({
       if (filter === "enabled" && st !== "available") return false;
       if (filter === "needs_config" && st !== "needs_config") return false;
       if (filter === "disabled" && st !== "disabled") return false;
-      if (filter === "config_invalid" && st !== "config_invalid" && st !== "missing_dependency") return false;
+      if (filter === "config_invalid" && st !== "config_invalid" && st !== "missing_dependency" && st !== "engine_missing") return false;
       if (filter === "workflow_used" && !workflowUsedTypes.has(node.type)) return false;
       if (filter === "workflow_issues" && !workflowIssueTypes.has(node.type)) return false;
       if (!terms.length) return true;
@@ -914,7 +1147,19 @@ export function NodeManagerModal({
 
                         <footer className="nm-card-footer" onClick={(e) => e.stopPropagation()}>
                           <div className="nm-card-btns">
-                            {hasAnyConfig ? (
+                            {pkg.status === "engine_missing" ? (
+                              <StudioButton
+                                type="button"
+                                className="studio-button nm-btn primary-button"
+                                onClick={() => {
+                                  closeNodeManager();
+                                  window.dispatchEvent(new CustomEvent("geefox:open-runtime", { detail: { runtimeId: "rt_cloakbrowser" } }));
+                                }}
+                              >
+                                <Download size={13} />
+                                <span>{t("安装引擎")}</span>
+                              </StudioButton>
+                            ) : hasAnyConfig ? (
                               <StudioButton
                                 type="button"
                                 className={`studio-button nm-btn ${needsAttention ? "primary-button" : ""}`}
@@ -971,12 +1216,20 @@ export function NodeManagerModal({
                           </div>
 
                           <div
-                            title={pkg.lockEnabled ? t("基础节点包不可停用") : pkg.status === "needs_config" ? t("请先完成配置") : undefined}
+                            title={
+                              pkg.lockEnabled
+                                ? t("基础节点包不可停用")
+                                : pkg.status === "engine_missing"
+                                  ? t("请先在运行环境安装 CloakBrowser 引擎")
+                                  : pkg.status === "needs_config"
+                                    ? t("请先完成配置")
+                                    : undefined
+                            }
                           >
                             <Switch
                               size="small"
                               aria-label={t("{name} 启用开关", { name: pkgName })}
-                              disabled={pkg.lockEnabled || busy || !actuatorOnline}
+                              disabled={pkg.lockEnabled || pkg.status === "engine_missing" || busy || !actuatorOnline}
                               checked={pkg.enabled}
                               onChange={(val) => void handleTogglePackage(pkg, val)}
                             />
@@ -1042,7 +1295,7 @@ export function NodeManagerModal({
                           <Switch
                             size="small"
                             aria-label={t("{name} 启用开关", { name: node.label })}
-                            disabled={pkgId === "builtin.core" || busy || !actuatorOnline}
+                            disabled={pkgId === "builtin.core" || st === "engine_missing" || busy || !actuatorOnline}
                             checked={Boolean(node.availability?.enabled ?? true)}
                             onChange={(val) => void handleToggleNode(node.type, pkgId, val)}
                           />
@@ -1062,7 +1315,14 @@ export function NodeManagerModal({
               ? (singleNodeEntry?.availability?.status ?? activeSingleNode.availability?.status ?? "available")
               : undefined;
             const singleNodeReason = singleNodeEntry?.availability?.reason ?? activeSingleNode?.availability?.reason;
-            const showSingleDetail = Boolean(activeSingleNode && (drawerTab === "nodes" || !activeConfigTarget));
+            const isCloakPackage = activePackage.id === "builtin.cloakbrowser";
+            const effectiveDrawerTab =
+              isCloakPackage && !activeSingleNode && drawerTab === "vault"
+                ? "vault"
+                : drawerTab === "config" && Boolean(activeConfigTarget)
+                  ? "config"
+                  : "nodes";
+            const showSingleDetail = Boolean(activeSingleNode && (effectiveDrawerTab === "nodes" || !activeConfigTarget));
             const SingleIcon = activeSingleNode ? getNodeIcon(activeSingleNode.type, activeSingleNode.category) : null;
             return (
             <aside className="nm-drawer" aria-label={activeSingleNode ? t("单节点详情与配置") : t("节点包详情与配置")}>
@@ -1116,9 +1376,9 @@ export function NodeManagerModal({
                 <StudioButton
                   type="button"
                   role="tab"
-                  aria-selected={drawerTab === "nodes" || !activeConfigTarget}
+                  aria-selected={effectiveDrawerTab === "nodes"}
                   className="nm-drawer-tab"
-                  data-active={drawerTab === "nodes" || !activeConfigTarget}
+                  data-active={effectiveDrawerTab === "nodes"}
                   onClick={() => setDrawerTab("nodes")}
                 >
                   <span>{activeSingleNode ? t("节点详情") : t("节点清单 ({count})", { count: activePackage.nodeCount })}</span>
@@ -1127,9 +1387,9 @@ export function NodeManagerModal({
                   <StudioButton
                     type="button"
                     role="tab"
-                    aria-selected={drawerTab === "config" && Boolean(activeConfigTarget)}
+                    aria-selected={effectiveDrawerTab === "config"}
                     className="nm-drawer-tab"
-                    data-active={drawerTab === "config" && Boolean(activeConfigTarget)}
+                    data-active={effectiveDrawerTab === "config"}
                     onClick={() => setDrawerTab("config")}
                   >
                     <span>{t("配置管理")}</span>
@@ -1140,9 +1400,52 @@ export function NodeManagerModal({
                     )}
                   </StudioButton>
                 )}
+                {isCloakPackage && !activeSingleNode && (
+                  <StudioButton
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveDrawerTab === "vault"}
+                    className="nm-drawer-tab"
+                    data-active={effectiveDrawerTab === "vault"}
+                    onClick={() => setDrawerTab("vault")}
+                  >
+                    <span>{t("档案库")}</span>
+                  </StudioButton>
+                )}
               </div>
 
               <div className="nm-drawer-content">
+                {isCloakPackage && activePackage.status === "engine_missing" && (
+                  <div className="nm-guide-box nm-guide-box-col mb-3" role="status">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle size={14} />
+                      <span>{t("尚未安装开源 CloakBrowser 引擎。安装后方可启用本扩展包，并在运行时手动切换至 CloakBrowser 引擎执行。")}</span>
+                    </div>
+                    <StudioButton
+                      type="button"
+                      className="studio-button primary-button nm-btn self-start"
+                      onClick={() => {
+                        closeNodeManager();
+                        window.dispatchEvent(new CustomEvent("geefox:open-runtime", { detail: { runtimeId: "rt_cloakbrowser" } }));
+                      }}
+                    >
+                      <Download size={12} />
+                      <span>{t("前往运行环境安装")}</span>
+                    </StudioButton>
+                  </div>
+                )}
+                {isCloakPackage && activePackage.engineStatus?.installed && !activePackage.engineStatus?.active && (
+                  <div className="nm-guide-box nm-guide-box-col mb-3" role="status">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle size={14} />
+                      <span>
+                        {t("当前默认运行环境为「{name}」；使用 cloak.* 节点的流程运行前，请手动将运行环境切换至 CloakBrowser。", {
+                          name: activePackage.engineStatus.runtimeName || "Chrome/Edge",
+                        })}
+                      </span>
+                    </div>
+                  </div>
+                )}
                 {showSingleDetail && activeSingleNode && (
                   <div className="nm-node-detail">
                     <div className="nm-detail-bar">
@@ -1153,7 +1456,7 @@ export function NodeManagerModal({
                         <Switch
                           size="small"
                           aria-label={t("启用 {name}", { name: activeSingleNode.label })}
-                          disabled={activePackage.id === "builtin.core" || busy || !actuatorOnline}
+                          disabled={activePackage.id === "builtin.core" || singleNodeStatus === "engine_missing" || busy || !actuatorOnline}
                           checked={Boolean(singleNodeEntry?.availability?.enabled ?? activeSingleNode.availability?.enabled ?? true)}
                           onChange={(val) => void handleToggleNode(activeSingleNode.type, activePackage.id, val)}
                         />
@@ -1161,9 +1464,22 @@ export function NodeManagerModal({
                     </div>
 
                     {singleNodeReason && singleNodeStatus !== "available" && (
-                      <div className="nm-guide-box" role="status">
-                        <AlertCircle size={14} />
-                        <span>{translatePkgText(singleNodeReason)}</span>
+                      <div className={singleNodeStatus === "engine_missing" ? "nm-guide-box nm-guide-box-col" : "nm-guide-box"} role="status">
+                        <div className="flex items-start gap-2">
+                          <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                          <span>{translatePkgText(singleNodeReason)}</span>
+                        </div>
+                        {singleNodeStatus === "engine_missing" && (
+                          <div className="flex justify-end">
+                            <StudioButton
+                              type="button"
+                              className="studio-button nm-btn nm-btn-primary"
+                              onClick={() => window.dispatchEvent(new CustomEvent("geefox:open-runtime"))}
+                            >
+                              <span>{t("前往运行环境安装")}</span>
+                            </StudioButton>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -1233,7 +1549,7 @@ export function NodeManagerModal({
                   </div>
                 )}
 
-                {drawerTab === "nodes" && !activeSingleNode && (
+                {effectiveDrawerTab === "nodes" && !activeSingleNode && (
                   <div className="nm-node-list">
                     {activePackage.nodeTypes.map((nt) => {
                       const spec = allNodes.find((n) => n.type === nt);
@@ -1268,7 +1584,7 @@ export function NodeManagerModal({
                             <Switch
                               size="small"
                               aria-label={t("启用 {name}", { name: nodeTitle })}
-                              disabled={activePackage.lockEnabled || busy || !actuatorOnline}
+                              disabled={activePackage.lockEnabled || st === "engine_missing" || busy || !actuatorOnline}
                               checked={Boolean(nc?.availability?.enabled ?? true)}
                               onChange={(val) => void handleToggleNode(nt, activePackage.id, val)}
                             />
@@ -1279,7 +1595,7 @@ export function NodeManagerModal({
                   </div>
                 )}
 
-                {drawerTab === "config" && activeConfigTarget && (
+                {effectiveDrawerTab === "config" && activeConfigTarget && (
                   <div className="nm-config-pane">
                     {guideMessage && (
                       <div className="nm-guide-box" role="status">
@@ -1412,12 +1728,24 @@ export function NodeManagerModal({
                             )}
 
                             {field.kind === "number" && (
-                              <InputNumber
-                                size="small"
-                                className="w-full"
-                                value={val === "" || val == null ? undefined : Number(val)}
-                                onChange={(nextNum) => setFormValues((prev) => ({ ...prev, [field.key]: nextNum ?? 0 }))}
-                              />
+                              <>
+                                <InputNumber
+                                  size="small"
+                                  className="w-full"
+                                  min={activePackage.id === "builtin.cloakbrowser" && field.key === "maxConcurrentInstances" ? 1 : undefined}
+                                  max={activePackage.id === "builtin.cloakbrowser" && field.key === "maxConcurrentInstances" ? 16 : undefined}
+                                  value={val === "" || val == null ? undefined : Number(val)}
+                                  onChange={(nextNum) => setFormValues((prev) => ({ ...prev, [field.key]: nextNum ?? 0 }))}
+                                />
+                                {activePackage.id === "builtin.cloakbrowser" && field.key === "maxConcurrentInstances" && Number(val ?? 4) > 4 && (
+                                  <div className="nm-ram-warn" role="status">
+                                    {t("当前并发上限为 {count}，预计需约 {gb} GB 可用内存（建议预留充足系统内存）。", {
+                                      count: Number(val),
+                                      gb: Math.ceil(Number(val) * 0.45),
+                                    })}
+                                  </div>
+                                )}
+                              </>
                             )}
 
                             {(field.kind === "string" || field.kind === "json") && (
@@ -1511,6 +1839,14 @@ export function NodeManagerModal({
                       </div>
                     </footer>
                   </div>
+                )}
+
+                {effectiveDrawerTab === "vault" && isCloakPackage && !activeSingleNode && (
+                  <CloakProfileVaultPanel
+                    actuatorOnline={actuatorOnline}
+                    onNotice={setNoticeMsg}
+                    onError={setErrorMsg}
+                  />
                 )}
               </div>
             </aside>

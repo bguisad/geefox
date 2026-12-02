@@ -13,6 +13,7 @@ import {
   Play,
   Plus,
   Shield,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
   X,
@@ -757,29 +758,41 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
                 <AlertTriangle size={15} />
                 <div>
                   <strong>
-                    {spec.availability.status === "needs_config"
-                      ? t("节点待配置")
-                      : spec.availability.status === "config_invalid"
-                        ? t("节点配置异常")
-                        : t("节点已停用")}
+                    {spec.availability.status === "engine_missing"
+                      ? t("缺少 CloakBrowser 引擎")
+                      : spec.availability.status === "needs_config"
+                        ? t("节点待配置")
+                        : spec.availability.status === "config_invalid"
+                          ? t("节点配置异常")
+                          : t("节点已停用")}
                   </strong>
                   <p>{spec.availability.reason ? translateRuntimeMessage(spec.availability.reason) : t("请先在节点管理器中完成配置并启用后使用。")}</p>
                 </div>
               </div>
-              <StudioButton
-                type="button"
-                className="studio-button primary-button"
-                onClick={() => openNodeManager({
-                  packageId: spec.managerPackageId || spec.packageId || undefined,
-                  nodeType: node.type,
-                  targetId: spec.configTargetId ?? undefined,
-                  openConfig: true,
-                  guideMessage: spec.availability?.reason,
-                  workflowContext: workflow,
-                })}
-              >
-                {t("去节点管理器配置")}
-              </StudioButton>
+              {spec.availability.status === "engine_missing" ? (
+                <StudioButton
+                  type="button"
+                  className="studio-button primary-button"
+                  onClick={() => window.dispatchEvent(new CustomEvent("geefox:open-runtime", { detail: { runtimeId: "rt_cloakbrowser" } }))}
+                >
+                  {t("前往运行环境安装")}
+                </StudioButton>
+              ) : (
+                <StudioButton
+                  type="button"
+                  className="studio-button primary-button"
+                  onClick={() => openNodeManager({
+                    packageId: spec.managerPackageId || spec.packageId || undefined,
+                    nodeType: node.type,
+                    targetId: spec.configTargetId ?? undefined,
+                    openConfig: true,
+                    guideMessage: spec.availability?.reason,
+                    workflowContext: workflow,
+                  })}
+                >
+                  {t("去节点管理器配置")}
+                </StudioButton>
+              )}
             </div>
           )}
           {spec?.packageId && (!spec.implementation || spec.implementation === "composite") && (
@@ -830,13 +843,80 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
               {params
                 .filter((param) => !isAdvancedParam(param))
                 .filter((param) => {
-                  if (node.type === "flow.start" || node.type === "net.http_request") {
+                  if (node.type === "flow.start") {
+                    return ![
+                      "proxyMode", "proxyProfileId", "proxyUrl", "syncProxyTimezone",
+                      "fingerprintMode", "fingerprintSeed", "fingerprintPlatform", "geoipMode", "webrtcMode", "viewportMode", "humanizePreset",
+                    ].includes(param.key);
+                  }
+                  if (node.type === "net.http_request" || node.type === "cloak.profile_scope") {
                     return !["proxyMode", "proxyProfileId", "proxyUrl", "syncProxyTimezone"].includes(param.key);
                   }
                   return true;
                 })
                 .map(renderParam)}
-              {(node.type === "flow.start" || node.type === "net.http_request") && (
+              {node.type === "flow.start" && (
+                <Disclosure
+                  key={`${node.id}:cloak-overrides`}
+                  className="inspector-advanced-cloak"
+                  label={<span className="inline-flex items-center gap-1.5"><ShieldCheck size={14} aria-hidden="true" /> {t("指纹与反检测覆盖（CloakBrowser）")}</span>}
+                >
+                  <div className="inspector-advanced-fields">
+                    {params
+                      .filter((p) => ["fingerprintMode", "fingerprintSeed", "fingerprintPlatform", "geoipMode", "webrtcMode", "viewportMode", "humanizePreset"].includes(p.key))
+                      .map(renderParam)}
+                  </div>
+                </Disclosure>
+              )}
+              {(node.type === "cloak.profile_scope" || node.type === "cloak.identity_switch" || (node.type === "cloak.swarm_pool" && node.config?.identityStrategy === "vault_profiles")) && (
+                <div className="inspector-custom-node-bar">
+                  <span className="inline-flex items-center gap-1.5"><ShieldCheck size={13} aria-hidden="true" /> {t("Cloak 持久指纹档案库")}</span>
+                  <StudioButton
+                    type="button"
+                    className="studio-button"
+                    onClick={() => openNodeManager({
+                      packageId: "builtin.cloakbrowser",
+                      nodeType: node.type,
+                      drawerTab: "vault",
+                      workflowContext: workflow,
+                    })}
+                  >
+                    {t("管理 Cloak 档案库")}
+                  </StudioButton>
+                </div>
+              )}
+              {node.type === "cloak.swarm_pool" && (() => {
+                const cloakPkg = catalog?.packages?.find((p) => p.id === "builtin.cloakbrowser");
+                const defaultProf = cloakPkg?.profiles?.find((p) => p.isDefault) ?? cloakPkg?.profiles?.[0];
+                const rawCap = Number(defaultProf?.values?.maxConcurrentInstances ?? 4);
+                const pkgCap = Number.isFinite(rawCap) && rawCap >= 1 ? Math.min(16, Math.round(rawCap)) : 4;
+                const reqConc = Number(node.config?.concurrency ?? 2);
+                if (!Number.isFinite(reqConc) || reqConc <= pkgCap) return null;
+                return (
+                  <div className="inspector-unavailable-banner" role="alert">
+                    <div className="inspector-unavailable-copy">
+                      <AlertTriangle size={15} />
+                      <div>
+                        <strong>{t("并发数超出扩展包上限")}</strong>
+                        <p>{t("节点并发数 ({req}) 超过扩展包全局上限 ({cap})，运行时将自动限制为 {cap}。", { req: reqConc, cap: pkgCap })}</p>
+                      </div>
+                    </div>
+                    <StudioButton
+                      type="button"
+                      className="studio-button"
+                      onClick={() => openNodeManager({
+                        packageId: "builtin.cloakbrowser",
+                        targetId: "builtin.cloakbrowser",
+                        openConfig: true,
+                        workflowContext: workflow,
+                      })}
+                    >
+                      {t("调整并发上限")}
+                    </StudioButton>
+                  </div>
+                );
+              })()}
+              {(node.type === "flow.start" || node.type === "net.http_request" || node.type === "cloak.profile_scope") && (
                 <ProxyConfigEditor
                   node={node}
                   onChangeConfig={(patch) => updateNodeConfig(node.id, patch)}

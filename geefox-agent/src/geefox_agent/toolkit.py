@@ -1253,6 +1253,13 @@ class ActuatorToolkit:
                         "autoSkipHumanCheckpoints": False,
                     },
                 )
+                status_code = getattr(resp, "status_code", None)
+                if status_code is not None and status_code >= 400:
+                    try:
+                        detail = resp.json().get("detail")
+                    except Exception:
+                        detail = getattr(resp, "text", None)
+                    raise RuntimeError(str(detail or f"试跑执行失败（HTTP {status_code}）"))
                 resp.raise_for_status()
                 run_res = resp.json()
         else:

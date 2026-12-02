@@ -171,7 +171,7 @@ export function ProxyConfigEditor({
   const { proxies, apiAvailable } = useAvailableProxies();
   const cfg = node.config || {};
 
-  if (node.type === "flow.start" || node.type === "net.http_request") {
+  if (node.type === "flow.start" || node.type === "net.http_request" || node.type === "cloak.profile_scope") {
     const mode = String(cfg.proxyMode || (cfg.proxyUrl ? "custom" : "inherit"));
     const profileId = String(cfg.proxyProfileId || "");
     const syncTz = Boolean(cfg.syncProxyTimezone);
@@ -182,7 +182,7 @@ export function ProxyConfigEditor({
       <div className="proxy-config-card">
         <div className="proxy-config-head">
           <Globe size={13} />
-          <span>{t("代理网络策略")}</span>
+          <span>{node.type === "cloak.profile_scope" ? t("作用域独立代理策略") : t("代理网络策略")}</span>
           {selectedProxy && mode === "profile" && (
             <span className="emit-badge is-ready">{selectedProxy.protocol.toUpperCase()}</span>
           )}
@@ -194,7 +194,15 @@ export function ProxyConfigEditor({
             onChange={(val: string) => onChangeConfig({ proxyMode: val })}
             getPopupContainer={() => document.body}
           >
-            {getFlowHttpProxyModes().map((opt) => (
+            {(node.type === "cloak.profile_scope"
+              ? [
+                  { value: "inherit", label: t("继承外层会话代理") },
+                  { value: "profile", label: t("选用已配置代理网络") },
+                  { value: "custom", label: t("自定义代理地址 / 变量") },
+                  { value: "direct", label: t("强制本作用域直连") },
+                ]
+              : getFlowHttpProxyModes()
+            ).map((opt) => (
               <Select.Option key={opt.value} value={opt.value}>
                 {opt.label}
               </Select.Option>
@@ -208,7 +216,13 @@ export function ProxyConfigEditor({
             proxies={proxies}
             apiAvailable={apiAvailable}
             onChange={(nextId) => onChangeConfig({ proxyProfileId: nextId || "" })}
-            label={node.type === "flow.start" ? t("起始代理配置") : t("节点代理配置")}
+            label={
+              node.type === "flow.start"
+                ? t("起始代理配置")
+                : node.type === "cloak.profile_scope"
+                  ? t("作用域代理配置")
+                  : t("节点代理配置")
+            }
           />
         )}
 
@@ -255,7 +269,8 @@ export function ProxyConfigEditor({
   const applyScope = String(cfg.applyScope || "all");
   const preserveBrowserState = cfg.preserveBrowserState !== false;
   const reopenCurrentUrl = Boolean(cfg.reopenCurrentUrl);
-  const syncTimezone = Boolean(cfg.syncTimezone);
+  const syncGeo = cfg.syncGeoFingerprint !== undefined ? Boolean(cfg.syncGeoFingerprint) : Boolean(cfg.syncTimezone);
+  const fpAction = String(cfg.fingerprintAction || "keep");
   const groups = Array.from(new Set((proxies ?? []).map((p) => p.groupName).filter(Boolean))) as string[];
   const needsBrowserOpts = applyScope === "all" || applyScope === "browser_only";
 
@@ -377,13 +392,38 @@ export function ProxyConfigEditor({
             />
           </div>
           <div className="emit-envelope-row">
-            <span>{t("同步新代理出口所在时区")}</span>
+            <span>{t("同步出口地理指纹 (时区 / 语言 / WebRTC)")}</span>
             <Switch
               size="small"
-              checked={syncTimezone}
-              onChange={(checked) => onChangeConfig({ syncTimezone: checked })}
+              checked={syncGeo}
+              onChange={(checked) => onChangeConfig({ syncGeoFingerprint: checked, syncTimezone: checked })}
             />
           </div>
+          <div className="emit-field mt-1">
+            <label>{t("CloakBrowser 指纹联动")}</label>
+            <Select
+              value={fpAction}
+              onChange={(val: string) => onChangeConfig({ fingerprintAction: val })}
+              getPopupContainer={() => document.body}
+            >
+              <Select.Option value="keep">{t("保持当前指纹种子（仅换代理与地理环境）")}</Select.Option>
+              <Select.Option value="rotate_random">{t("连带随机切换新指纹种子")}</Select.Option>
+              <Select.Option value="fixed">{t("切换到指定固定种子")}</Select.Option>
+            </Select>
+          </div>
+          {fpAction === "fixed" && (
+            renderParamByKey ? renderParamByKey("fingerprintSeed") : (
+              <div className="emit-field">
+                <label>{t("指定指纹种子 (10000-99999)")}</label>
+                <input
+                  type="text"
+                  value={String(cfg.fingerprintSeed || "")}
+                  placeholder={t("10000 - 99999，支持 {{ 变量 }}")}
+                  onChange={(e) => onChangeConfig({ fingerprintSeed: e.target.value })}
+                />
+              </div>
+            )
+          )}
         </div>
       )}
     </div>

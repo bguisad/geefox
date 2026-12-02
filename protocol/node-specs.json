@@ -63,6 +63,13 @@
       "description": "Redis/本地 TTL 缓存去重、本地文件安全读写、SQLite/MySQL/Postgres 与受控本地命令",
       "color": "#f59e0b",
       "icon": "HardDrive"
+    },
+    {
+      "key": "cloak",
+      "label": "指纹对抗",
+      "description": "CloakBrowser 专用底层指纹切换、环境自检与隔离档案作用域（需启用 CloakBrowser 引擎）",
+      "color": "#10b981",
+      "icon": "ShieldCheck"
     }
   ],
   "nodes": [
@@ -81,8 +88,15 @@
         "viewportWidth": 1440,
         "viewportHeight": 900,
         "userAgent": "",
-        "locale": "zh-CN",
-        "timezoneId": "Asia/Shanghai",
+        "locale": "",
+        "timezoneId": "",
+        "fingerprintMode": "inherit",
+        "fingerprintSeed": "",
+        "fingerprintPlatform": "inherit",
+        "geoipMode": "inherit",
+        "webrtcMode": "inherit",
+        "viewportMode": "inherit",
+        "humanizePreset": "inherit",
         "proxyMode": "inherit",
         "proxyProfileId": "",
         "syncProxyTimezone": false,
@@ -105,8 +119,78 @@
         { "key": "viewportWidth", "label": "视口宽度 (px)", "kind": "number", "default": 1440 },
         { "key": "viewportHeight", "label": "视口高度 (px)", "kind": "number", "default": 900 },
         { "key": "userAgent", "label": "自定义 User-Agent", "kind": "string", "placeholder": "留空使用真实浏览器默认 UA" },
-        { "key": "locale", "label": "语言区域 (Locale)", "kind": "string", "default": "zh-CN" },
-        { "key": "timezoneId", "label": "时区 (Timezone)", "kind": "string", "default": "Asia/Shanghai" },
+        { "key": "locale", "label": "语言区域 (Locale)", "kind": "string", "default": "", "placeholder": "留空跟随代理 IPGEO 或浏览器默认" },
+        { "key": "timezoneId", "label": "时区 (Timezone)", "kind": "string", "default": "", "placeholder": "留空跟随代理 IPGEO 或浏览器默认" },
+        {
+          "key": "fingerprintMode",
+          "label": "指纹生成策略 (CloakBrowser)",
+          "kind": "select",
+          "options": [
+            { "label": "跟随运行环境默认", "value": "inherit" },
+            { "label": "每次运行随机指纹", "value": "random_per_run" },
+            { "label": "持久设备指纹", "value": "profile_persistent" },
+            { "label": "固定指纹种子", "value": "fixed" }
+          ]
+        },
+        {
+          "key": "fingerprintSeed",
+          "label": "固定指纹种子 (10000-99999)",
+          "kind": "string",
+          "showWhen": { "fingerprintMode": ["fixed"] },
+          "placeholder": "10000 - 99999，支持 {{ 变量 }}"
+        },
+        {
+          "key": "fingerprintPlatform",
+          "label": "伪装操作系统平台",
+          "kind": "select",
+          "options": [
+            { "label": "跟随运行环境默认", "value": "inherit" },
+            { "label": "Windows", "value": "windows" },
+            { "label": "macOS", "value": "macos" },
+            { "label": "Linux", "value": "linux" }
+          ]
+        },
+        {
+          "key": "geoipMode",
+          "label": "IPGEO 时区语言对齐",
+          "kind": "select",
+          "options": [
+            { "label": "跟随运行环境默认", "value": "inherit" },
+            { "label": "自动按出口 IP 对齐时区与语言", "value": "auto" },
+            { "label": "关闭自动对齐", "value": "off" }
+          ]
+        },
+        {
+          "key": "webrtcMode",
+          "label": "WebRTC 防泄露策略",
+          "kind": "select",
+          "options": [
+            { "label": "跟随运行环境默认", "value": "inherit" },
+            { "label": "自动对齐出口 IP 防泄露", "value": "auto" },
+            { "label": "关闭强制替换", "value": "off" }
+          ]
+        },
+        {
+          "key": "viewportMode",
+          "label": "视口伪装模式",
+          "kind": "select",
+          "options": [
+            { "label": "跟随运行环境默认", "value": "inherit" },
+            { "label": "Cloak 原生视口（防穿帮）", "value": "native" },
+            { "label": "按上方宽高强制设置", "value": "custom" }
+          ]
+        },
+        {
+          "key": "humanizePreset",
+          "label": "拟人交互强度预设",
+          "kind": "select",
+          "options": [
+            { "label": "跟随运行环境默认", "value": "inherit" },
+            { "label": "关闭（最快采集速度）", "value": "off" },
+            { "label": "标准拟人 (default)", "value": "default" },
+            { "label": "谨慎拟人 (careful)", "value": "careful" }
+          ]
+        },
         {
           "key": "proxyMode",
           "label": "代理网络策略",
@@ -139,7 +223,8 @@
         "type": "object",
         "properties": [
           { "name": "startedAt", "type": "string" },
-          { "name": "viewport", "type": "object" }
+          { "name": "viewport", "type": "object" },
+          { "name": "fingerprint", "type": "object" }
         ]
       }
     },
@@ -357,13 +442,13 @@
         "clickCount": 1,
         "modifiers": [],
         "trial": false,
-        "modifiers": [],
         "scrollIntoView": true,
         "force": false,
         "dialogAction": "none",
         "dialogPromptText": "",
         "awaitResponsePattern": "",
-        "awaitNavigation": false
+        "awaitNavigation": false,
+        "humanize": "inherit"
       },
       "params": [
         { "key": "locator", "label": "目标元素定位器", "kind": "locator", "required": true },
@@ -397,7 +482,18 @@
         },
         { "key": "dialogPromptText", "label": "Prompt 弹窗输入文本", "kind": "string", "showWhen": { "dialogAction": ["accept"] } },
         { "key": "awaitResponsePattern", "label": "同步等待点击触发的接口响应 (可选)", "kind": "string", "placeholder": "**/api/search*" },
-        { "key": "awaitNavigation", "label": "等待页面跳转稳定", "kind": "boolean", "default": false }
+        { "key": "awaitNavigation", "label": "等待页面跳转稳定", "kind": "boolean", "default": false },
+        {
+          "key": "humanize",
+          "label": "拟人轨迹覆盖",
+          "kind": "select",
+          "options": [
+            { "label": "跟随会话全局设置", "value": "inherit" },
+            { "label": "关闭（直接快速点击）", "value": "off" },
+            { "label": "标准拟人轨迹 (default)", "value": "default" },
+            { "label": "谨慎慢速拟人 (careful)", "value": "careful" }
+          ]
+        }
       ],
       "outputSchema": {
         "type": "object",
@@ -425,7 +521,8 @@
         "key": "Enter",
         "clearFirst": true,
         "charDelayMs": 40,
-        "pressEnterAfter": false
+        "pressEnterAfter": false,
+        "humanize": "inherit"
       },
       "params": [
         { "key": "locator", "label": "目标元素定位器", "kind": "locator", "required": true },
@@ -444,7 +541,19 @@
         { "key": "clearFirst", "label": "输入前先清空原有内容", "kind": "boolean", "showWhen": { "mode": ["typeSequentially"] }, "default": true },
         { "key": "charDelayMs", "label": "单字符敲击间隔 (ms)", "kind": "number", "showWhen": { "mode": ["typeSequentially"] }, "default": 40 },
         { "key": "pressEnterAfter", "label": "输入完毕后自动按 Enter 提交", "kind": "boolean", "showWhen": { "mode": ["fill", "typeSequentially"] }, "default": false },
-        { "key": "key", "label": "按键名称", "kind": "string", "showWhen": { "mode": ["pressKey"] }, "placeholder": "Enter / Escape / Control+a / ArrowDown" }
+        { "key": "key", "label": "按键名称", "kind": "string", "showWhen": { "mode": ["pressKey"] }, "placeholder": "Enter / Escape / Control+a / ArrowDown" },
+        {
+          "key": "humanize",
+          "label": "拟人敲键覆盖",
+          "kind": "select",
+          "showWhen": { "mode": ["fill", "typeSequentially"] },
+          "options": [
+            { "label": "跟随会话全局设置", "value": "inherit" },
+            { "label": "关闭（默认速度）", "value": "off" },
+            { "label": "标准拟人敲键 (default)", "value": "default" },
+            { "label": "谨慎慢速敲键 (careful)", "value": "careful" }
+          ]
+        }
       ],
       "outputSchema": {
         "type": "object",
@@ -516,7 +625,8 @@
         "deltaX": 0,
         "deltaY": 800,
         "maxScrolls": 5,
-        "scrollPauseMs": 800
+        "scrollPauseMs": 800,
+        "humanize": "inherit"
       },
       "params": [
         {
@@ -536,7 +646,18 @@
         { "key": "deltaX", "label": "水平滚动距离 (px)", "kind": "number", "showWhen": { "action": ["scrollWindow"] }, "default": 0 },
         { "key": "deltaY", "label": "垂直滚动距离 (px)", "kind": "number", "showWhen": { "action": ["scrollWindow"] }, "default": 800 },
         { "key": "maxScrolls", "label": "最大连续滚动轮次", "kind": "number", "showWhen": { "action": ["scrollToBottomUntilIdle"] }, "default": 5 },
-        { "key": "scrollPauseMs", "label": "每轮滚动等待加载间隔 (ms)", "kind": "number", "showWhen": { "action": ["scrollToBottomUntilIdle"] }, "default": 800 }
+        { "key": "scrollPauseMs", "label": "每轮滚动等待加载间隔 (ms)", "kind": "number", "showWhen": { "action": ["scrollToBottomUntilIdle"] }, "default": 800 },
+        {
+          "key": "humanize",
+          "label": "拟人滚动与悬停覆盖",
+          "kind": "select",
+          "options": [
+            { "label": "跟随会话全局设置", "value": "inherit" },
+            { "label": "关闭（直接滚动/悬停）", "value": "off" },
+            { "label": "标准拟人分步 (default)", "value": "default" },
+            { "label": "谨慎慢速拟人 (careful)", "value": "careful" }
+          ]
+        }
       ],
       "outputSchema": {
         "type": "object",
@@ -634,7 +755,7 @@
       "keywords": ["画布", "坐标点击", "鼠标", "mouse.click", "mouse.move", "mouse.wheel", "canvas"],
       "hasInput": true,
       "outputHandles": [{ "id": "out", "label": "完成" }],
-      "defaultConfig": { "operation": "click", "x": 0, "y": 0, "button": "left", "deltaX": 0, "deltaY": 500 },
+      "defaultConfig": { "operation": "click", "x": 0, "y": 0, "button": "left", "deltaX": 0, "deltaY": 500, "humanize": "inherit" },
       "params": [
         { "key": "operation", "label": "鼠标动作", "kind": "select", "options": [
           { "label": "坐标点击", "value": "click" }, { "label": "移动指针", "value": "move" }, { "label": "滚动滚轮", "value": "wheel" }
@@ -645,7 +766,18 @@
           { "label": "左键", "value": "left" }, { "label": "右键", "value": "right" }, { "label": "中键", "value": "middle" }
         ] },
         { "key": "deltaX", "label": "水平滚动量（px）", "kind": "number", "showWhen": { "operation": ["wheel"] } },
-        { "key": "deltaY", "label": "垂直滚动量（px）", "kind": "number", "showWhen": { "operation": ["wheel"] } }
+        { "key": "deltaY", "label": "垂直滚动量（px）", "kind": "number", "showWhen": { "operation": ["wheel"] } },
+        {
+          "key": "humanize",
+          "label": "拟人轨迹覆盖",
+          "kind": "select",
+          "options": [
+            { "label": "跟随会话全局设置", "value": "inherit" },
+            { "label": "关闭（直达坐标）", "value": "off" },
+            { "label": "标准拟人轨迹 (default)", "value": "default" },
+            { "label": "谨慎慢速拟人 (careful)", "value": "careful" }
+          ]
+        }
       ],
       "outputSchema": { "type": "object", "properties": [
         { "name": "operation", "type": "string" }, { "name": "x", "type": "number" }, { "name": "y", "type": "number" },
@@ -1678,7 +1810,10 @@
         "applyScope": "all",
         "preserveBrowserState": true,
         "reopenCurrentUrl": false,
-        "syncTimezone": false
+        "syncTimezone": false,
+        "syncGeoFingerprint": true,
+        "fingerprintAction": "keep",
+        "fingerprintSeed": ""
       },
       "params": [
         {
@@ -1717,7 +1852,26 @@
         },
         { "key": "preserveBrowserState", "label": "保留当前登录态 (Cookies / LocalStorage)", "kind": "boolean", "default": true, "showWhen": { "applyScope": ["all", "browser_only"] } },
         { "key": "reopenCurrentUrl", "label": "切换后自动重开当前网页", "kind": "boolean", "default": false, "showWhen": { "applyScope": ["all", "browser_only"] } },
-        { "key": "syncTimezone", "label": "同步新代理出口所在时区", "kind": "boolean", "default": false, "showWhen": { "applyScope": ["all", "browser_only"] } }
+        { "key": "syncTimezone", "label": "同步新代理出口所在时区", "kind": "boolean", "default": false, "showWhen": { "applyScope": ["all", "browser_only"] } },
+        { "key": "syncGeoFingerprint", "label": "同步出口地理指纹 (IPGEO 时区 / 语言 / WebRTC)", "kind": "boolean", "default": true, "showWhen": { "applyScope": ["all", "browser_only"] } },
+        {
+          "key": "fingerprintAction",
+          "label": "CloakBrowser 指纹联动",
+          "kind": "select",
+          "showWhen": { "applyScope": ["all", "browser_only"] },
+          "options": [
+            { "label": "保持当前指纹种子（仅换代理与地理环境）", "value": "keep" },
+            { "label": "连带随机切换新指纹种子", "value": "rotate_random" },
+            { "label": "切换到指定固定种子", "value": "fixed" }
+          ]
+        },
+        {
+          "key": "fingerprintSeed",
+          "label": "指定指纹种子 (10000-99999)",
+          "kind": "string",
+          "showWhen": { "fingerprintAction": ["fixed"] },
+          "placeholder": "10000 - 99999，支持 {{ 变量 }}"
+        }
       ],
       "outputSchema": {
         "type": "object",
@@ -1730,7 +1884,11 @@
           { "name": "exitIp", "type": "string" },
           { "name": "countryCode", "type": "string" },
           { "name": "timezone", "type": "string" },
-          { "name": "contextRestarted", "type": "boolean" }
+          { "name": "contextRestarted", "type": "boolean" },
+          { "name": "fingerprintSeed", "type": "number" },
+          { "name": "locale", "type": "string" },
+          { "name": "webrtcIp", "type": "string" },
+          { "name": "processRestarted", "type": "boolean" }
         ]
       }
     },
@@ -2180,6 +2338,631 @@
           { "name": "stderr", "type": "string" },
           { "name": "durationMs", "type": "number" },
           { "name": "ok", "type": "boolean" }
+        ]
+      }
+    },
+    {
+      "type": "cloak.identity_switch",
+      "category": "cloak",
+      "label": "切换指纹身份 (CloakBrowser)",
+      "defaultSlug": "switch_identity",
+      "description": "在流程中切换 CloakBrowser 底层 C++ 指纹种子、硬件特征或切换至命名档案，并支持重新探测动态代理的 IPGEO 与 WebRTC IP。",
+      "keywords": ["cloak", "fingerprint", "identity", "seed", "webrtc", "geoip", "指纹", "切换身份", "种子", "伪装"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "完成" }],
+      "defaultConfig": {
+        "mode": "random",
+        "seed": "",
+        "profileName": "",
+        "platform": "inherit",
+        "hardwareConcurrency": 0,
+        "gpuVendor": "",
+        "gpuRenderer": "",
+        "geoipMode": "inherit",
+        "webrtcMode": "inherit",
+        "viewportMode": "inherit",
+        "refreshGeoip": true,
+        "preserveBrowserState": false,
+        "reopenCurrentUrl": false
+      },
+      "params": [
+        {
+          "key": "mode",
+          "label": "身份切换模式",
+          "kind": "select",
+          "options": [
+            { "label": "生成全新随机指纹身份", "value": "random" },
+            { "label": "切换到指定固定种子", "value": "fixed" },
+            { "label": "切换并绑定命名档案 (Profile Vault)", "value": "profile" },
+            { "label": "仅刷新代理 IPGEO 与 WebRTC 对齐", "value": "refresh_geoip" }
+          ]
+        },
+        { "key": "seed", "label": "目标指纹种子 (10000-99999)", "kind": "string", "showWhen": { "mode": ["fixed"] }, "placeholder": "10000 - 99999，支持 {{ 变量 }}" },
+        { "key": "profileName", "label": "命名指纹档案名 (不存在则自动创建)", "kind": "string", "required": true, "showWhen": { "mode": ["profile"] }, "placeholder": "例如：us_store_01 或 亚马逊美区A" },
+        {
+          "key": "platform",
+          "label": "目标操作系统平台",
+          "kind": "select",
+          "options": [
+            { "label": "保持当前 / 运行环境默认", "value": "inherit" },
+            { "label": "Windows", "value": "windows" },
+            { "label": "macOS", "value": "macos" },
+            { "label": "Linux", "value": "linux" }
+          ]
+        },
+        { "key": "hardwareConcurrency", "label": "CPU 逻辑核心数覆盖 (0=自动)", "kind": "number", "default": 0 },
+        { "key": "gpuVendor", "label": "GPU 厂商覆盖 (如 NVIDIA / Intel)", "kind": "string", "placeholder": "留空按种子自动生成" },
+        { "key": "gpuRenderer", "label": "GPU 渲染器字符串覆盖 (可选)", "kind": "string", "placeholder": "留空按种子自动生成" },
+        {
+          "key": "geoipMode",
+          "label": "IPGEO 对齐策略",
+          "kind": "select",
+          "options": [
+            { "label": "保持当前 / 运行环境默认", "value": "inherit" },
+            { "label": "自动按出口 IP 对齐时区与语言", "value": "auto" },
+            { "label": "关闭自动对齐", "value": "off" }
+          ]
+        },
+        {
+          "key": "webrtcMode",
+          "label": "WebRTC 策略",
+          "kind": "select",
+          "options": [
+            { "label": "保持当前 / 运行环境默认", "value": "inherit" },
+            { "label": "自动对齐出口 IP 防泄露", "value": "align_proxy" },
+            { "label": "浏览器默认", "value": "default" }
+          ]
+        },
+        {
+          "key": "viewportMode",
+          "label": "视口伪装模式",
+          "kind": "select",
+          "options": [
+            { "label": "保持当前 / 运行环境默认", "value": "inherit" },
+            { "label": "Cloak 原生视口（防穿帮）", "value": "native" },
+            { "label": "受控宽高视口", "value": "custom" }
+          ]
+        },
+        { "key": "refreshGeoip", "label": "强制重探最新代理出口 IP（动态隧道代理推荐）", "kind": "boolean", "default": true },
+        { "key": "preserveBrowserState", "label": "继承当前 Cookies / LocalStorage", "kind": "boolean", "default": false },
+        { "key": "reopenCurrentUrl", "label": "重启进程后自动重开当前网页", "kind": "boolean", "default": false }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "switched", "type": "boolean" },
+          { "name": "mode", "type": "string" },
+          { "name": "seed", "type": "number" },
+          { "name": "platform", "type": "string" },
+          { "name": "profileName", "type": "string" },
+          { "name": "timezone", "type": "string" },
+          { "name": "locale", "type": "string" },
+          { "name": "webrtcIp", "type": "string" },
+          { "name": "exitIp", "type": "string" },
+          { "name": "countryCode", "type": "string" },
+          { "name": "processRestarted", "type": "boolean" }
+        ]
+      }
+    },
+    {
+      "type": "cloak.fingerprint_probe",
+      "category": "cloak",
+      "label": "指纹自检探针 (CloakBrowser)",
+      "defaultSlug": "probe_fingerprint",
+      "description": "实时采集当前 CloakBrowser 页面的 WebDriver、UA、语言、时区、WebGL、Canvas 哈希、WebRTC ICE 与代理出口 IP，校验地理一致性并可按需阻断异常。",
+      "keywords": ["cloak", "probe", "fingerprint", "webrtc", "webgl", "canvas", "自检", "探针", "风控", "一致性"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "完成" }],
+      "defaultConfig": {
+        "checkExitIp": true,
+        "checkWebRtcLeak": true,
+        "failOnMismatch": false
+      },
+      "params": [
+        { "key": "checkExitIp", "label": "探测当前实际出口 IP 与 IPGEO 一致性", "kind": "boolean", "default": true },
+        { "key": "checkWebRtcLeak", "label": "检测浏览器 WebRTC ICE IP 泄露状态", "kind": "boolean", "default": true },
+        { "key": "failOnMismatch", "label": "检测到高危泄露或地区不一致时立即报错中断", "kind": "boolean", "default": false }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "seed", "type": "number" },
+          { "name": "platform", "type": "string" },
+          { "name": "webdriver", "type": "boolean" },
+          { "name": "userAgent", "type": "string" },
+          { "name": "languages", "type": "array", "items": { "type": "string" } },
+          { "name": "timezone", "type": "string" },
+          { "name": "hardwareConcurrency", "type": "number" },
+          { "name": "deviceMemory", "type": "number" },
+          { "name": "webglVendor", "type": "string" },
+          { "name": "webglRenderer", "type": "string" },
+          { "name": "canvasHash", "type": "string" },
+          { "name": "viewport", "type": "object" },
+          { "name": "webrtcLeakedIps", "type": "array", "items": { "type": "string" } },
+          { "name": "exitIp", "type": "string" },
+          { "name": "countryCode", "type": "string" },
+          { "name": "ipTimezone", "type": "string" },
+          { "name": "ipGeoConsistent", "type": "boolean" },
+          { "name": "warnings", "type": "array", "items": { "type": "string" } }
+        ]
+      }
+    },
+    {
+      "type": "cloak.profile_scope",
+      "category": "cloak",
+      "label": "独立指纹档案作用域 (容器)",
+      "defaultSlug": "cloak_scope",
+      "description": "在容器内拉起一个完全独立进程、独立缓存目录、可选绑定命名档案或随机指纹及独立代理的子 CloakBrowser 会话；内部可通过 {{ $cloak.* }} 读取当前身份，退出容器自动释放子进程。",
+      "keywords": ["cloak", "profile", "scope", "vault", "container", "指纹档案", "作用域", "隔离浏览器", "容器"],
+      "isContainer": true,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "完成" }],
+      "defaultConfig": {
+        "identityMode": "ephemeral_random",
+        "profileName": "",
+        "seed": "",
+        "platform": "inherit",
+        "geoipMode": "auto",
+        "webrtcMode": "align_proxy",
+        "viewportMode": "inherit",
+        "proxyMode": "inherit",
+        "proxyProfileId": "",
+        "proxyUrl": "",
+        "initialUrl": "",
+        "waitUntil": "domcontentloaded"
+      },
+      "params": [
+        {
+          "key": "identityMode",
+          "label": "独立身份来源",
+          "kind": "select",
+          "options": [
+            { "label": "临时随机独立指纹（退出即销毁）", "value": "ephemeral_random" },
+            { "label": "临时固定种子（退出销毁目录）", "value": "ephemeral_fixed" },
+            { "label": "持久命名指纹档案 (Profile Vault)", "value": "vault_profile" }
+          ]
+        },
+        { "key": "profileName", "label": "命名指纹档案名称", "kind": "string", "required": true, "showWhen": { "identityMode": ["vault_profile"] }, "placeholder": "例如：shop_account_us_01（不存在时自动创建）" },
+        { "key": "seed", "label": "固定指纹种子 (10000-99999)", "kind": "string", "showWhen": { "identityMode": ["ephemeral_fixed"] }, "placeholder": "10000 - 99999，支持 {{ 变量 }}" },
+        {
+          "key": "platform",
+          "label": "操作系统平台伪装",
+          "kind": "select",
+          "options": [
+            { "label": "跟随运行环境默认", "value": "inherit" },
+            { "label": "Windows", "value": "windows" },
+            { "label": "macOS", "value": "macos" },
+            { "label": "Linux", "value": "linux" }
+          ]
+        },
+        {
+          "key": "geoipMode",
+          "label": "IPGEO 对齐策略",
+          "kind": "select",
+          "options": [
+            { "label": "自动按出口 IP 对齐时区与语言", "value": "auto" },
+            { "label": "跟随运行环境默认", "value": "inherit" },
+            { "label": "关闭自动对齐", "value": "off" }
+          ]
+        },
+        {
+          "key": "webrtcMode",
+          "label": "WebRTC 防泄露策略",
+          "kind": "select",
+          "options": [
+            { "label": "自动对齐出口 IP 防泄露", "value": "align_proxy" },
+            { "label": "跟随运行环境默认", "value": "inherit" },
+            { "label": "浏览器默认", "value": "default" }
+          ]
+        },
+        {
+          "key": "viewportMode",
+          "label": "视口伪装模式",
+          "kind": "select",
+          "options": [
+            { "label": "跟随运行环境默认", "value": "inherit" },
+            { "label": "Cloak 原生视口（防穿帮）", "value": "native" },
+            { "label": "按配置宽高强制设置", "value": "custom" }
+          ]
+        },
+        {
+          "key": "proxyMode",
+          "label": "作用域独立代理策略",
+          "kind": "select",
+          "options": [
+            { "label": "继承外层会话代理", "value": "inherit" },
+            { "label": "选用已配置代理网络", "value": "profile" },
+            { "label": "自定义代理地址 / 变量", "value": "custom" },
+            { "label": "强制本作用域直连", "value": "direct" }
+          ]
+        },
+        { "key": "proxyProfileId", "label": "选用代理配置", "kind": "string", "showWhen": { "proxyMode": ["profile"] } },
+        { "key": "proxyUrl", "label": "自定义代理地址", "kind": "string", "showWhen": { "proxyMode": ["custom"] }, "placeholder": "http://127.0.0.1:7890 或 {{ item.proxy }}" },
+        { "key": "initialUrl", "label": "进入作用域时打开网址 (可选)", "kind": "string", "placeholder": "https://example.com（留空则由内部节点打开）" },
+        {
+          "key": "waitUntil",
+          "label": "初始页等待条件",
+          "kind": "select",
+          "options": [
+            { "label": "DOM 加载完成 (domcontentloaded)", "value": "domcontentloaded" },
+            { "label": "页面完全加载 (load)", "value": "load" },
+            { "label": "首包提交即就绪 (commit)", "value": "commit" }
+          ]
+        }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "identityMode", "type": "string" },
+          { "name": "profileName", "type": "string" },
+          { "name": "seed", "type": "number" },
+          { "name": "platform", "type": "string" },
+          { "name": "timezone", "type": "string" },
+          { "name": "locale", "type": "string" },
+          { "name": "webrtcIp", "type": "string" },
+          { "name": "exitIp", "type": "string" },
+          { "name": "finalUrl", "type": "string" },
+          { "name": "stepsExecuted", "type": "number" }
+        ]
+      }
+    },
+    {
+      "type": "cloak.swarm_pool",
+      "category": "cloak",
+      "label": "多指纹并发执行池 (容器)",
+      "defaultSlug": "swarm_pool",
+      "description": "并发编排容器：在单任务内按并发上限同时调度多个完全独立的 CloakBrowser 进程（独立指纹、独立缓存目录、独立代理与 IPGEO），支持 Worker 池、按条独立身份与多身份并行探针，停止/异常自动回收所有子进程。",
+      "keywords": ["cloak", "swarm", "pool", "concurrent", "worker", "fingerprint", "并发", "多开", "多指纹", "工作池"],
+      "isContainer": true,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "全部完成" }],
+      "defaultConfig": {
+        "dispatchMode": "worker_pool",
+        "items": null,
+        "instanceCount": 3,
+        "concurrency": 2,
+        "maxItems": 50,
+        "identityStrategy": "ephemeral_random",
+        "profileNames": "",
+        "seeds": "",
+        "platform": "inherit",
+        "proxyStrategy": "inherit",
+        "proxyGroupName": "",
+        "proxyList": "",
+        "geoipMode": "auto",
+        "webrtcMode": "align_proxy",
+        "viewportMode": "inherit",
+        "rotateIdentityEvery": 0,
+        "retryOnError": 0,
+        "failFast": false,
+        "collectFrom": ""
+      },
+      "params": [
+        {
+          "key": "dispatchMode",
+          "label": "并发调度模式",
+          "kind": "select",
+          "options": [
+            { "label": "Worker 并发池（N 个独立浏览器消费数据队列）", "value": "worker_pool" },
+            { "label": "每条数据独立指纹（单条新建并在完成后销毁）", "value": "per_item" },
+            { "label": "多身份并发（同一子流程用 N 个指纹同时跑）", "value": "multi_identity" }
+          ]
+        },
+        {
+          "key": "items",
+          "label": "待处理列表数据",
+          "kind": "any",
+          "showWhen": { "dispatchMode": ["worker_pool", "per_item"] },
+          "placeholder": "绑定上游列表变量，例如 {{ extract.items }}"
+        },
+        {
+          "key": "instanceCount",
+          "label": "并发指纹实例数",
+          "kind": "number",
+          "showWhen": { "dispatchMode": ["multi_identity"] },
+          "default": 3
+        },
+        {
+          "key": "concurrency",
+          "label": "同时运行浏览器数（受扩展包上限约束）",
+          "kind": "number",
+          "default": 2
+        },
+        {
+          "key": "maxItems",
+          "label": "最大处理条数上限",
+          "kind": "number",
+          "showWhen": { "dispatchMode": ["worker_pool", "per_item"] },
+          "default": 50
+        },
+        {
+          "key": "identityStrategy",
+          "label": "指纹身份分配策略",
+          "kind": "select",
+          "options": [
+            { "label": "每次分配全新随机指纹（临时隔离）", "value": "ephemeral_random" },
+            { "label": "从命名指纹档案库 (Profile Vault) 分配", "value": "vault_profiles" },
+            { "label": "按固定种子列表轮流分配", "value": "seed_list" }
+          ]
+        },
+        {
+          "key": "profileNames",
+          "label": "命名指纹档案列表（逗号或换行分隔）",
+          "kind": "string",
+          "showWhen": { "identityStrategy": ["vault_profiles"] },
+          "placeholder": "shop_us_01, shop_us_02"
+        },
+        {
+          "key": "seeds",
+          "label": "固定指纹种子列表（10000-99999，逗号或换行分隔）",
+          "kind": "string",
+          "showWhen": { "identityStrategy": ["seed_list"] },
+          "placeholder": "21001, 21002, 21003"
+        },
+        {
+          "key": "platform",
+          "label": "操作系统平台伪装",
+          "kind": "select",
+          "options": [
+            { "label": "跟随运行环境默认", "value": "inherit" },
+            { "label": "Windows", "value": "windows" },
+            { "label": "macOS", "value": "macos" },
+            { "label": "Linux", "value": "linux" },
+            { "label": "按槽位轮换操作系统 (Win/Mac/Linux)", "value": "rotate_os" }
+          ]
+        },
+        {
+          "key": "proxyStrategy",
+          "label": "多实例代理分配策略",
+          "kind": "select",
+          "options": [
+            { "label": "继承外层会话代理", "value": "inherit" },
+            { "label": "从启用代理池按槽位轮流分配", "value": "rotate_pool" },
+            { "label": "使用自定义代理 URL 列表", "value": "custom_list" },
+            { "label": "全部实例强制直连", "value": "direct" }
+          ]
+        },
+        {
+          "key": "proxyGroupName",
+          "label": "限定代理分组 (可选)",
+          "kind": "string",
+          "showWhen": { "proxyStrategy": ["rotate_pool"] },
+          "placeholder": "留空使用全部启用代理"
+        },
+        {
+          "key": "proxyList",
+          "label": "代理 URL 列表（每行或逗号分隔）",
+          "kind": "string",
+          "showWhen": { "proxyStrategy": ["custom_list"] },
+          "placeholder": "http://127.0.0.1:7890, socks5://user:pass@host:1080"
+        },
+        {
+          "key": "geoipMode",
+          "label": "IPGEO 对齐策略",
+          "kind": "select",
+          "options": [
+            { "label": "自动按出口 IP 对齐时区与语言", "value": "auto" },
+            { "label": "跟随运行环境默认", "value": "inherit" },
+            { "label": "关闭自动对齐", "value": "off" }
+          ]
+        },
+        {
+          "key": "webrtcMode",
+          "label": "WebRTC 防泄露策略",
+          "kind": "select",
+          "options": [
+            { "label": "自动对齐出口 IP 防泄露", "value": "align_proxy" },
+            { "label": "跟随运行环境默认", "value": "inherit" },
+            { "label": "浏览器默认", "value": "default" }
+          ]
+        },
+        {
+          "key": "viewportMode",
+          "label": "视口伪装模式",
+          "kind": "select",
+          "options": [
+            { "label": "跟随运行环境默认", "value": "inherit" },
+            { "label": "Cloak 原生视口（防穿帮）", "value": "native" },
+            { "label": "按配置宽高强制设置", "value": "custom" }
+          ]
+        },
+        {
+          "key": "rotateIdentityEvery",
+          "label": "每处理 N 条轮换一次指纹身份 (0=不轮换)",
+          "kind": "number",
+          "showWhen": { "dispatchMode": ["worker_pool"] },
+          "default": 0
+        },
+        {
+          "key": "retryOnError",
+          "label": "单条失败换新身份重试次数",
+          "kind": "number",
+          "default": 0
+        },
+        {
+          "key": "failFast",
+          "label": "任一失败立即中止整个并发池",
+          "kind": "boolean",
+          "default": false
+        },
+        {
+          "key": "collectFrom",
+          "label": "聚合收集结果表达式 (可选)",
+          "kind": "string",
+          "placeholder": "例如：detail_extract 或 compose1.value"
+        }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "dispatchMode", "type": "string" },
+          { "name": "concurrency", "type": "number" },
+          { "name": "totalTasks", "type": "number" },
+          { "name": "succeeded", "type": "number" },
+          { "name": "failed", "type": "number" },
+          { "name": "collected", "type": "array" },
+          { "name": "workers", "type": "array" },
+          { "name": "errors", "type": "array" }
+        ]
+      }
+    },
+    {
+      "type": "cloak.human_action",
+      "category": "cloak",
+      "label": "高阶拟人行为",
+      "defaultSlug": "human_action",
+      "description": "开源纯 Python 拟人行为节点：支持 Fitts 贝塞尔点击、自然阅读预热、对数正态敲键（含微误打纠正）与无 CDP 静默等待（需启用 CloakBrowser 引擎）。",
+      "keywords": ["cloak", "human", "humanize", "fitts", "warmup", "silent", "拟人", "预热", "静默等待"],
+      "isContainer": false,
+      "hasInput": true,
+      "outputHandles": [{ "id": "out", "label": "完成" }],
+      "defaultConfig": {
+        "action": "browse_warmup",
+        "preset": "inherit",
+        "locator": { "strategy": "css", "selector": "", "nth": "first" },
+        "button": "left",
+        "clickCount": 1,
+        "text": "",
+        "clearFirst": true,
+        "allowTypos": true,
+        "pressEnterAfter": false,
+        "minMs": 1200,
+        "maxMs": 2800,
+        "scrollRounds": 2,
+        "mouseWander": true,
+        "deltaX": 0,
+        "deltaY": 600
+      },
+      "params": [
+        {
+          "key": "action",
+          "label": "高阶拟人动作",
+          "kind": "select",
+          "options": [
+            { "label": "页面自然阅读预热 (browse_warmup)", "value": "browse_warmup" },
+            { "label": "无 CDP 静默随机等待 (silent_wait)", "value": "silent_wait" },
+            { "label": "Fitts 拟人贝塞尔点击 (human_click)", "value": "human_click" },
+            { "label": "自然平滑悬停 (human_hover)", "value": "human_hover" },
+            { "label": "对数正态拟人输入 (human_type)", "value": "human_type" },
+            { "label": "按平台微步模拟滚轮 (human_scroll)", "value": "human_scroll" }
+          ]
+        },
+        {
+          "key": "preset",
+          "label": "拟人行为强度",
+          "kind": "select",
+          "options": [
+            { "label": "跟随会话或扩展包设置（默认标准）", "value": "inherit" },
+            { "label": "标准拟人 (default)", "value": "default" },
+            { "label": "谨慎慢速拟人 (careful)", "value": "careful" }
+          ]
+        },
+        {
+          "key": "locator",
+          "label": "目标元素定位器",
+          "kind": "locator",
+          "showWhen": { "action": ["human_click", "human_hover", "human_type"] }
+        },
+        {
+          "key": "button",
+          "label": "鼠标按键",
+          "kind": "select",
+          "showWhen": { "action": ["human_click"] },
+          "options": [
+            { "label": "左键 (left)", "value": "left" },
+            { "label": "右键 (right)", "value": "right" },
+            { "label": "中键 (middle)", "value": "middle" }
+          ]
+        },
+        {
+          "key": "clickCount",
+          "label": "点击次数",
+          "kind": "number",
+          "showWhen": { "action": ["human_click"] },
+          "default": 1
+        },
+        {
+          "key": "text",
+          "label": "拟人输入文本内容",
+          "kind": "string",
+          "showWhen": { "action": ["human_type"] },
+          "placeholder": "支持 {{ 变量 }} 插值"
+        },
+        {
+          "key": "clearFirst",
+          "label": "输入前先清空原有内容",
+          "kind": "boolean",
+          "showWhen": { "action": ["human_type"] },
+          "default": true
+        },
+        {
+          "key": "allowTypos",
+          "label": "允许极低概率模拟误打并退格自纠正",
+          "kind": "boolean",
+          "showWhen": { "action": ["human_type"] },
+          "default": true
+        },
+        {
+          "key": "pressEnterAfter",
+          "label": "输入完成后按 Enter 提交",
+          "kind": "boolean",
+          "showWhen": { "action": ["human_type"] },
+          "default": false
+        },
+        {
+          "key": "minMs",
+          "label": "最短时长下限 (ms)",
+          "kind": "number",
+          "showWhen": { "action": ["browse_warmup", "silent_wait"] },
+          "default": 1200
+        },
+        {
+          "key": "maxMs",
+          "label": "最长时长上限 (ms)",
+          "kind": "number",
+          "showWhen": { "action": ["browse_warmup", "silent_wait"] },
+          "default": 2800
+        },
+        {
+          "key": "scrollRounds",
+          "label": "预热阅读滚动轮次",
+          "kind": "number",
+          "showWhen": { "action": ["browse_warmup"] },
+          "default": 2
+        },
+        {
+          "key": "mouseWander",
+          "label": "预热期间穿插自然鼠标浏览游走",
+          "kind": "boolean",
+          "showWhen": { "action": ["browse_warmup"] },
+          "default": true
+        },
+        {
+          "key": "deltaX",
+          "label": "水平滚动量 (px)",
+          "kind": "number",
+          "showWhen": { "action": ["human_scroll"] },
+          "default": 0
+        },
+        {
+          "key": "deltaY",
+          "label": "垂直滚动量 (px)",
+          "kind": "number",
+          "showWhen": { "action": ["human_scroll"] },
+          "default": 600
+        }
+      ],
+      "outputSchema": {
+        "type": "object",
+        "properties": [
+          { "name": "action", "type": "string" },
+          { "name": "preset", "type": "string" },
+          { "name": "platform", "type": "string" },
+          { "name": "elapsedMs", "type": "number" },
+          { "name": "cdpSilent", "type": "boolean" },
+          { "name": "details", "type": "object" }
         ]
       }
     }

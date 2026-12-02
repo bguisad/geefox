@@ -18,7 +18,13 @@ from geefox_actuator.models.ir import GFlowEdge, GFlowNode, GFlowWorkflow, Posit
 from geefox_actuator.protocol import get_node_spec_map
 
 _BRANCH_HANDLES = {"catch", "if_true", "else"}
-_CONTAINER_ENTRY_HANDLES = {"control.loop": "body", "page.tab_scope": "body", "control.try_catch": "try"}
+_CONTAINER_ENTRY_HANDLES = {
+    "control.loop": "body",
+    "page.tab_scope": "body",
+    "control.try_catch": "try",
+    "cloak.profile_scope": "body",
+    "cloak.swarm_pool": "body",
+}
 
 
 class ConnectionScopeError(ValueError):

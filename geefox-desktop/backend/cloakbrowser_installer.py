@@ -146,6 +146,9 @@ def _resolve_release(platform_tag: str, archive_name: str) -> tuple[str, str, st
             for rel in releases:
                 if not isinstance(rel, dict) or rel.get("draft"):
                     continue
+                tag_name = str(rel.get("tag_name") or "").strip().lower()
+                if tag_name.endswith("-pro"):
+                    continue
                 assets = rel.get("assets") or []
                 archive_asset = next((a for a in assets if a.get("name") == archive_name and a.get("browser_download_url")), None)
                 if not archive_asset:

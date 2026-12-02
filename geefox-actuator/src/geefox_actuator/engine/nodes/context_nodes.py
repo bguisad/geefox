@@ -36,6 +36,17 @@ def resolve_navigation_url(binding: Any, scope: ExecutionScope, base_url: str, *
     return url
 
 
+def _normalize_webrtc_mode(raw: Any) -> str:
+    val = str(raw or "inherit").strip().lower()
+    if val == "align_proxy":
+        return "auto"
+    if val == "default":
+        return "off"
+    if val in ("inherit", "auto", "custom", "off"):
+        return val
+    return "inherit"
+
+
 async def exec_flow_start(
     node: GFlowNode,
     session: BrowserSession,
@@ -48,8 +59,15 @@ async def exec_flow_start(
     vw = int(resolve_value(cfg.get("viewportWidth", 1440), scope) or 1440)
     vh = int(resolve_value(cfg.get("viewportHeight", 900), scope) or 900)
     ua = str(resolve_value(cfg.get("userAgent", ""), scope) or "").strip()
-    locale = str(resolve_value(cfg.get("locale", "zh-CN"), scope) or "zh-CN").strip()
-    tz = str(resolve_value(cfg.get("timezoneId", "Asia/Shanghai"), scope) or "Asia/Shanghai").strip()
+    locale = str(resolve_value(cfg.get("locale", ""), scope) or "").strip()
+    tz = str(resolve_value(cfg.get("timezoneId", ""), scope) or "").strip()
+    fp_mode = str(resolve_value(cfg.get("fingerprintMode", "inherit"), scope) or "inherit").strip()
+    fp_seed_raw = resolve_value(cfg.get("fingerprintSeed", ""), scope)
+    fp_platform = str(resolve_value(cfg.get("fingerprintPlatform", "inherit"), scope) or "inherit").strip()
+    geoip_mode = str(resolve_value(cfg.get("geoipMode", "inherit"), scope) or "inherit").strip()
+    webrtc_mode = _normalize_webrtc_mode(resolve_value(cfg.get("webrtcMode", "inherit"), scope))
+    viewport_mode = str(resolve_value(cfg.get("viewportMode", "inherit"), scope) or "inherit").strip()
+    humanize_preset = str(resolve_value(cfg.get("humanizePreset", "inherit"), scope) or "inherit").strip().lower()
     proxy_url = str(resolve_value(cfg.get("proxyUrl", ""), scope) or "").strip()
     raw_proxy_mode = resolve_value(cfg.get("proxyMode", "inherit"), scope)
     proxy_mode = str(raw_proxy_mode or "inherit").strip().lower()
@@ -95,6 +113,8 @@ async def exec_flow_start(
     if sync_proxy_tz and proxy_timezone:
         tz = proxy_timezone
 
+    is_cloak = getattr(getattr(session, "provider", None), "kind", "") == "cloakbrowser"
+
     if browser_mode == "none":
         session.active_http_proxy = proxy_spec
         session.active_browser_proxy = None
@@ -106,13 +126,54 @@ async def exec_flow_start(
             "browserMode": "none",
             "proxyMode": effective_mode,
             "proxyLabel": proxy_spec.display_label if proxy_spec else "direct",
+            "fingerprint": None,
         }
+
+    if humanize_preset in ("off", "default", "careful"):
+        session.humanize_preset = humanize_preset
+    else:
+        session.humanize_preset = None
 
     ctx_opts: dict[str, Any] = {
         "viewport": {"width": vw, "height": vh},
-        "locale": locale,
-        "timezone_id": tz,
     }
+    if is_cloak:
+        fp_override: dict[str, Any] = {}
+        if humanize_preset in ("off", "default", "careful"):
+            fp_override["humanizePreset"] = humanize_preset
+        if fp_mode != "inherit":
+            fp_override["seedMode"] = fp_mode
+        if fp_mode == "fixed" and fp_seed_raw not in (None, ""):
+            try:
+                fp_override["seed"] = int(fp_seed_raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"CloakBrowser 固定指纹种子必须是数字，当前为：{fp_seed_raw!r}") from exc
+        if fp_platform != "inherit":
+            fp_override["platform"] = fp_platform
+        if sync_proxy_tz and geoip_mode == "inherit":
+            fp_override["geoipMode"] = "auto"
+        elif geoip_mode != "inherit":
+            fp_override["geoipMode"] = geoip_mode
+        if webrtc_mode != "inherit":
+            fp_override["webrtcMode"] = webrtc_mode
+        if viewport_mode != "inherit":
+            fp_override["viewportMode"] = viewport_mode
+
+        geoip_wins = proxy_spec is not None and (
+            sync_proxy_tz or fp_override.get("geoipMode") == "auto"
+        )
+        if locale and not geoip_wins:
+            ctx_opts["locale"] = locale
+        if tz and not geoip_wins:
+            ctx_opts["timezone_id"] = tz
+        session.pending_fingerprint_config = fp_override or None
+    else:
+        fp_override = {}
+        if locale:
+            ctx_opts["locale"] = locale
+        if tz:
+            ctx_opts["timezone_id"] = tz
+
     if ua:
         ctx_opts["user_agent"] = ua
 
@@ -152,15 +213,45 @@ async def exec_flow_start(
     proxy_changed = (prev_browser_proxy != proxy_spec) or (
         prev_explicit_direct != (effective_mode == "direct")
     )
+
+    cloak_needs_restart = False
+    if is_cloak and session.is_started:
+        active_fp = session.active_fingerprint or {}
+        base_fp = getattr(session.provider, "fingerprint_config", None) or {}
+        effective_seed_mode = fp_override.get("seedMode") or active_fp.get("seedMode") or base_fp.get("seedMode")
+        if effective_seed_mode == "random_per_run":
+            cloak_needs_restart = True
+        elif fp_override.get("seed") is not None and fp_override.get("seed") != active_fp.get("seed"):
+            cloak_needs_restart = True
+        elif fp_override.get("platform") and fp_override.get("platform") not in ("inherit", "auto", active_fp.get("platform")):
+            cloak_needs_restart = True
+        elif fp_override.get("viewportMode") and fp_override.get("viewportMode") != active_fp.get("viewportMode"):
+            cloak_needs_restart = True
+        elif fp_override.get("geoipMode") and fp_override.get("geoipMode") != active_fp.get("geoipMode"):
+            cloak_needs_restart = True
+
     if session.is_started and proxy_changed:
-        await session.switch_proxy(
-            proxy_spec,
-            apply_scope="all",
+        switch_kwargs: dict[str, Any] = {
+            "apply_scope": "all",
+            "preserve_state": False,
+            "reopen_url": False,
+            "sync_timezone": sync_proxy_tz or (is_cloak and fp_override.get("geoipMode") == "auto"),
+        }
+        if is_cloak:
+            switch_kwargs["fingerprint_override"] = fp_override
+            switch_kwargs["force_geoip_refresh"] = bool(
+                sync_proxy_tz or fp_override.get("geoipMode") == "auto"
+            )
+        await session.switch_proxy(proxy_spec, **switch_kwargs)
+        session.explicit_direct_proxy = effective_mode == "direct"
+    elif session.is_started and is_cloak and cloak_needs_restart:
+        await session.recreate_cloak_identity(
+            fingerprint_override=fp_override,
+            force_geoip_refresh=bool(sync_proxy_tz or fp_override.get("geoipMode") == "auto"),
             preserve_state=False,
             reopen_url=False,
-            sync_timezone=sync_proxy_tz,
+            clear_bound_profile=True,
         )
-        session.explicit_direct_proxy = effective_mode == "direct"
     elif browser_mode == "eager" or session.is_started:
         await session.ensure_started(**ctx_opts)
 
@@ -170,6 +261,7 @@ async def exec_flow_start(
         "browserMode": browser_mode,
         "proxyMode": effective_mode,
         "proxyLabel": proxy_spec.display_label if proxy_spec else "direct",
+        "fingerprint": getattr(session, "active_fingerprint", None),
     }
 
 

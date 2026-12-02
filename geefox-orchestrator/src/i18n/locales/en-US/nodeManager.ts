@@ -579,4 +579,86 @@ export const ORCHESTRATOR_NODE_MANAGER_EN_US: Record<string, string> = {
   "令牌": "Token",
   "证书": "Certificate",
   "代理地址": "Proxy URL",
+
+  // CloakBrowser extension package & Profile Vault
+  "缺少引擎": "Engine Missing",
+  "CloakBrowser 深度指纹扩展包": "CloakBrowser Deep Fingerprint Extension",
+  "深度集成开源 CloakBrowser C++ 指纹对抗、IPGEO/WebRTC 对齐、轻量化命名档案库 (Profile Vault) 及环境自检探针（需先安装并手动切换至 CloakBrowser 引擎）。":
+    "Deep integration with open-source CloakBrowser C++ fingerprint spoofing, IPGEO/WebRTC alignment, Profile Vault, and probe diagnostics (requires installing and manually switching to the CloakBrowser runtime).",
+  "CloakBrowser 深度指纹与并发全局配置": "CloakBrowser Fingerprint & Concurrency Config",
+  "配置扩展包单任务并发实例上限（默认 4，最高 16）、默认 IPGEO/WebRTC 策略及本地命名指纹档案库存储路径。":
+    "Configure per-task concurrent instance limit (default 4, max 16), default IPGEO/WebRTC policies, and the local Profile Vault storage directory.",
+  "单任务并发实例上限 (默认 4，最高 16)": "Max Concurrent Instances per Task (default 4, max 16)",
+  "默认 IPGEO 对齐策略": "Default IPGEO Alignment",
+  "自动按出口 IP 对齐时区与语言": "Auto-align timezone & locale from exit IP",
+  "关闭自动对齐": "Disable auto-alignment",
+  "默认 WebRTC 防泄露策略": "Default WebRTC Leak Protection",
+  "自动对齐出口 IP 防泄露": "Auto-align exit IP (prevent leaks)",
+  "使用浏览器默认策略": "Use browser default policy",
+  "默认视口伪装策略": "Default Viewport Mode",
+  "Cloak 原生视口（防穿帮）": "Cloak native viewport (anti-detection)",
+  "受控固定宽高视口": "Managed fixed dimensions",
+  "默认拟人交互强度": "Default Humanize Preset",
+  "关闭 (off)": "Off (off)",
+  "标准拟人 (default)": "Standard (default)",
+  "高精度慢速 (careful)": "Careful / Slow (careful)",
+  "命名指纹档案库目录 (留空默认使用数据目录下的 cloak-profiles)": "Profile Vault Directory (blank uses <data_dir>/cloak-profiles)",
+  "留空默认 <data_dir>/cloak-profiles": "Leave blank for <data_dir>/cloak-profiles",
+  "作用域结束后自动清理临时隔离目录": "Auto-clean ephemeral directories when scope exits",
+  "配置已保存，但尚未安装开源 CloakBrowser 引擎，请前往「运行环境 -> CloakBrowser」安装后再启用此扩展包。":
+    "Config saved, but open-source CloakBrowser is not installed yet. Install it in Runtime -> CloakBrowser before enabling this package.",
+  "未检测到开源 CloakBrowser 引擎，请前往「运行环境 -> CloakBrowser」安装后再启用。":
+    "Open-source CloakBrowser binary not detected. Install it in Runtime -> CloakBrowser first.",
+  "尚未安装开源 CloakBrowser 引擎，请前往「运行环境 -> CloakBrowser」安装后再启用此扩展包。":
+    "Open-source CloakBrowser is not installed yet. Install it in Runtime -> CloakBrowser before enabling this package.",
+  "未检测到开源 CloakBrowser 引擎，请前往「运行环境 -> CloakBrowser」下载或指定可执行文件。":
+    "Open-source CloakBrowser binary not found. Download or configure its executable in Runtime -> CloakBrowser.",
+  "单任务并发实例上限必须为整数（1 到 16）。": "Max concurrent instances must be an integer between 1 and 16.",
+  "单任务并发实例上限必须在 1 到 16 之间。": "Max concurrent instances must be between 1 and 16.",
+  "安装引擎": "Install Engine",
+  "前往运行环境安装": "Install in Runtime",
+  "档案库": "Profile Vault",
+  "尚未安装开源 CloakBrowser 引擎。安装后方可启用本扩展包，并在运行时手动切换至 CloakBrowser 引擎执行。":
+    "Open-source CloakBrowser is not installed yet. Install it first to enable this extension and switch runtimes manually when executing.",
+  "当前默认运行环境为「{name}」；使用 cloak.* 节点的流程运行前，请手动将运行环境切换至 CloakBrowser。":
+    "Active default runtime is \"{name}\". Before running flows with cloak.* nodes, switch the runtime to CloakBrowser manually.",
+  "请先在运行环境安装 CloakBrowser 引擎": "Install the CloakBrowser engine in Runtime first",
+  "当前并发上限为 {count}，预计需约 {gb} GB 可用内存（建议预留充足系统内存）。":
+    "Concurrency cap is set to {count} (~{gb} GB RAM estimated; ensure sufficient system memory).",
+  "命名指纹档案库 (Profile Vault)": "Named Profile Vault",
+  "在「独立指纹档案作用域」或「切换指纹身份」中填写相同档案名，即可跨任务持久复用同一设备指纹种子与登录态目录。":
+    "Reference the same profile name in Cloak Profile Scope or Switch Identity to reuse a persistent device seed and storage directory across runs.",
+  "本地存储目录": "Storage Directory",
+  "输入档案名，例如：us_shop_01 或 美区店铺A": "Profile name, e.g. us_shop_01 or store_us_a",
+  "种子(可选)": "Seed (optional)",
+  "自动平台": "Auto OS",
+  "备注（可选，例如代理区域或用途）": "Note (optional, e.g. proxy region or account purpose)",
+  "创建档案": "Create Profile",
+  "正在读取档案列表…": "Loading profile vault…",
+  "暂无命名指纹档案": "No named profiles yet",
+  "上方新建档案，或在流程节点中直接输入新档案名，首次运行将自动创建。":
+    "Create one above or enter a new profile name directly in a workflow node; it will be initialized on first run.",
+  "标识": "Slug",
+  "占用": "In Use",
+  "系统自动": "System Auto",
+  "最近使用: {time}": "Last used: {time}",
+  "尚未使用": "Never used",
+  "重置种子": "Reset Seed",
+  "请填写指纹档案名称。": "Please enter a profile name.",
+  "指纹种子必须是 10000 到 99999 之间的整数。": "Fingerprint seed must be an integer between 10000 and 99999.",
+  "已创建指纹档案「{name}」(#{seed})": "Created profile \"{name}\" (#{seed})",
+  "创建指纹档案失败": "Failed to create profile",
+  "已重置「{name}」的新指纹种子：#{seed}": "Reset fingerprint seed for \"{name}\": #{seed}",
+  "重置种子失败": "Failed to reset seed",
+  "已删除指纹档案「{name}」": "Deleted profile \"{name}\"",
+  "删除指纹档案失败": "Failed to delete profile",
+  "无法加载 Cloak 指纹档案库。": "Failed to load Cloak profile vault.",
+  "「多指纹并发执行池」选择命名指纹档案策略时，请至少填写 1 个档案名称。":
+    "Please enter at least one profile name when using Profile Vault strategy in Multi-Identity Swarm Pool.",
+  "「多指纹并发执行池」选择固定种子列表策略时，请至少填写 1 个有效种子 (10000-99999)。":
+    "Please provide at least one valid seed (10000-99999) when using Seed List strategy in Multi-Identity Swarm Pool.",
+  "当前执行环境未注入代理管理器，无法按代理池分配多实例代理。":
+    "Proxy manager is unavailable; cannot allocate proxies from the pool.",
+  "使用自定义代理列表策略时，请至少填写 1 条代理 URL。":
+    "Please provide at least one proxy URL when using Custom Proxy List strategy.",
 };

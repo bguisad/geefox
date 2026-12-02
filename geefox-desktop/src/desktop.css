@@ -2324,6 +2324,43 @@ textarea.desktop-field-input {
   background: color-mix(in srgb, var(--danger) 10%, var(--surface));
   color: var(--danger);
 }
+.desktop-cloak-engine-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 16;
+  max-width: min(680px, calc(100% - 140px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--warning) 48%, var(--line));
+  background: color-mix(in srgb, var(--warning) 12%, var(--surface));
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px color-mix(in srgb, #000 18%, transparent);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg);
+}
+.desktop-cloak-engine-banner svg {
+  flex-shrink: 0;
+  color: var(--warning);
+}
+.desktop-cloak-task-hint {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--line));
+  background: color-mix(in srgb, var(--warning) 10%, var(--surface));
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
 .desktop-storage-warning {
   display: flex;
   align-items: center;

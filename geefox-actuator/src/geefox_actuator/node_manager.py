@@ -17,12 +17,13 @@ import sqlite3
 import sys
 from tempfile import NamedTemporaryFile
 import time
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 import uuid
 
 import httpx
 
+from geefox_actuator.browser.profile_vault import CloakProfileVault
 from geefox_actuator.models.events import utc_now_iso
 from geefox_actuator.protocol import load_node_specs
 
@@ -186,6 +187,26 @@ BUILTIN_PACKAGES: list[dict[str, Any]] = [
         "permissions": ["filesystem", "network", "subprocess"],
         "registryMeta": None,
     },
+    {
+        "id": "builtin.cloakbrowser",
+        "name": "CloakBrowser 深度指纹扩展包",
+        "description": "深度集成开源 CloakBrowser C++ 指纹对抗、IPGEO/WebRTC 对齐、轻量化命名档案库 (Profile Vault) 及环境自检探针（需先安装并手动切换至 CloakBrowser 引擎）。",
+        "version": "1.0.0",
+        "source": "builtin_extension",
+        "author": "GeeFox",
+        "icon": "ShieldCheck",
+        "themeColor": "#10b981",
+        "removable": False,
+        "lockEnabled": False,
+        "requiresConfig": False,
+        "configScope": "package",
+        "configTargetId": "builtin.cloakbrowser",
+        "defaultEnabled": False,
+        "requiredRuntimeKind": "cloakbrowser",
+        "formatVersion": 2,
+        "permissions": ["browser", "network", "filesystem"],
+        "registryMeta": None,
+    },
 ]
 
 BUILTIN_PACKAGE_MAP: dict[str, dict[str, Any]] = {pkg["id"]: pkg for pkg in BUILTIN_PACKAGES}
@@ -201,6 +222,11 @@ NODE_PACKAGE_BINDINGS: dict[str, tuple[str, bool, str, str | None]] = {
     "io.file": ("builtin.storage_system", True, "node", "io.file"),
     "io.database": ("builtin.storage_system", True, "node", "io.database"),
     "system.shell": ("builtin.storage_system", True, "node", "system.shell"),
+    "cloak.identity_switch": ("builtin.cloakbrowser", False, "package", "builtin.cloakbrowser"),
+    "cloak.fingerprint_probe": ("builtin.cloakbrowser", False, "package", "builtin.cloakbrowser"),
+    "cloak.profile_scope": ("builtin.cloakbrowser", False, "package", "builtin.cloakbrowser"),
+    "cloak.swarm_pool": ("builtin.cloakbrowser", False, "package", "builtin.cloakbrowser"),
+    "cloak.human_action": ("builtin.cloakbrowser", False, "package", "builtin.cloakbrowser"),
 }
 
 
@@ -619,6 +645,77 @@ CONFIG_SCHEMAS: dict[str, dict[str, Any]] = {
             {"key": "maxTimeoutSeconds", "label": "单次执行超时上限 (秒)", "kind": "number", "default": 30},
         ],
     },
+    "builtin.cloakbrowser": {
+        "targetId": "builtin.cloakbrowser",
+        "title": "CloakBrowser 深度指纹与并发全局配置",
+        "description": "配置扩展包单任务并发实例上限（默认 4，最高 16）、默认 IPGEO/WebRTC 策略及本地命名指纹档案库存储路径。",
+        "supportsProfiles": True,
+        "allowNodeOverride": False,
+        "testable": True,
+        "fields": [
+            {
+                "key": "maxConcurrentInstances",
+                "label": "单任务并发实例上限 (默认 4，最高 16)",
+                "kind": "number",
+                "required": True,
+                "default": 4,
+            },
+            {
+                "key": "defaultGeoipMode",
+                "label": "默认 IPGEO 对齐策略",
+                "kind": "select",
+                "default": "auto",
+                "options": [
+                    {"label": "自动按出口 IP 对齐时区与语言", "value": "auto"},
+                    {"label": "关闭自动对齐", "value": "off"},
+                ],
+            },
+            {
+                "key": "defaultWebrtcMode",
+                "label": "默认 WebRTC 防泄露策略",
+                "kind": "select",
+                "default": "align_proxy",
+                "options": [
+                    {"label": "自动对齐出口 IP 防泄露", "value": "align_proxy"},
+                    {"label": "使用浏览器默认策略", "value": "default"},
+                ],
+            },
+            {
+                "key": "defaultViewportMode",
+                "label": "默认视口伪装策略",
+                "kind": "select",
+                "default": "native",
+                "options": [
+                    {"label": "Cloak 原生视口（防穿帮）", "value": "native"},
+                    {"label": "受控固定宽高视口", "value": "custom"},
+                ],
+            },
+            {
+                "key": "defaultHumanizePreset",
+                "label": "默认拟人交互强度",
+                "kind": "select",
+                "default": "off",
+                "options": [
+                    {"label": "关闭 (off)", "value": "off"},
+                    {"label": "标准拟人 (default)", "value": "default"},
+                    {"label": "高精度慢速 (careful)", "value": "careful"},
+                ],
+            },
+            {
+                "key": "profileVaultDir",
+                "label": "命名指纹档案库目录 (留空默认使用数据目录下的 cloak-profiles)",
+                "kind": "string",
+                "default": "",
+                "placeholder": "留空默认 <data_dir>/cloak-profiles",
+            },
+            {
+                "key": "autoCleanupEphemeral",
+                "label": "作用域结束后自动清理临时隔离目录",
+                "kind": "boolean",
+                "default": True,
+            },
+        ],
+    },
 }
 
 
@@ -653,6 +750,104 @@ class NodeManagerStore:
         self._custom_packages: dict[str, dict[str, Any]] = {}
         self._custom_node_bindings: dict[str, tuple[str, bool, str, str | None]] = {}
         self._custom_probes: dict[str, tuple[Any, Any]] = {}
+        self._runtime_status_provider: Callable[[], dict[str, Any]] | None = None
+
+    def set_runtime_status_provider(self, provider: Callable[[], dict[str, Any]] | None) -> None:
+        self._runtime_status_provider = provider
+
+    @staticmethod
+    def _detect_default_cloakbrowser_installed() -> bool:
+        override = os.getenv("GEEFOX_CLOAKBROWSER_INSTALLED")
+        if override is not None and override.strip() != "":
+            return override.strip().lower() in ("1", "true", "yes", "on")
+        home = Path.home()
+        local_app = Path(os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local")))
+        exe_names = ("chrome.exe", "chromium.exe", "cloakbrowser.exe") if sys.platform == "win32" else ("chrome", "chromium", "cloakbrowser")
+        if sys.platform == "darwin":
+            exe_names += ("Chromium.app/Contents/MacOS/Chromium",)
+        env_bin = os.environ.get("GEEFOX_CLOAKBROWSER_PATH") or os.environ.get("CLOAKBROWSER_BINARY_PATH")
+        if env_bin and Path(env_bin).expanduser().is_file():
+            return True
+        cloak_dirs = [
+            home / ".cloakbrowser",
+            home / ".cache" / "cloakbrowser",
+            local_app / "cloakbrowser",
+            home / ".geefox-desktop" / "browsers" / "cloakbrowser",
+        ]
+        cache_dir = os.environ.get("CLOAKBROWSER_CACHE_DIR")
+        if cache_dir:
+            cloak_dirs.insert(0, Path(cache_dir))
+        for base in cloak_dirs:
+            for name in exe_names:
+                if (base / name).is_file():
+                    return True
+            try:
+                for child in base.iterdir():
+                    if (
+                        child.is_dir()
+                        and not child.name.startswith(".")
+                        and ".partial-" not in child.name
+                        and ".stale-" not in child.name
+                        and not child.name.lower().endswith("-pro")
+                    ):
+                        for name in exe_names:
+                            if (child / name).is_file() or (child / "bin" / name).is_file():
+                                return True
+            except OSError:
+                continue
+        return False
+
+    def get_runtime_status(self) -> dict[str, Any]:
+        if self._runtime_status_provider is not None:
+            raw = self._runtime_status_provider() or {}
+            return {
+                "cloakbrowserInstalled": bool(raw.get("cloakbrowserInstalled")),
+                "cloakbrowserActive": bool(raw.get("cloakbrowserActive")),
+                "activeRuntimeId": raw.get("activeRuntimeId"),
+                "activeRuntimeName": raw.get("activeRuntimeName"),
+            }
+        installed = self._detect_default_cloakbrowser_installed()
+        return {
+            "cloakbrowserInstalled": installed,
+            "cloakbrowserActive": installed,
+            "activeRuntimeId": "rt_cloakbrowser" if installed else None,
+            "activeRuntimeName": "CloakBrowser" if installed else None,
+        }
+
+    @property
+    def vault_base_dir(self) -> Path:
+        return self.root.parent.parent if self.root.parent.name == "artifacts" else self.root.parent
+
+    def get_cloak_settings(self) -> dict[str, Any]:
+        schema = CONFIG_SCHEMAS["builtin.cloakbrowser"]
+        settings: dict[str, Any] = {
+            f["key"]: deepcopy(f["default"])
+            for f in schema.get("fields", [])
+            if "default" in f
+        }
+        profiles = self._raw_profiles("builtin.cloakbrowser")
+        if profiles:
+            selected = next((p for p in profiles if p.get("isDefault")), profiles[0])
+            vals = self._decrypt_profile_values("builtin.cloakbrowser", selected)
+            for k, v in vals.items():
+                if v is not None:
+                    settings[k] = v
+        try:
+            cap = int(settings.get("maxConcurrentInstances") or 4)
+        except (TypeError, ValueError):
+            cap = 4
+        settings["maxConcurrentInstances"] = max(1, min(16, cap))
+        return settings
+
+    def get_cloak_vault(self) -> CloakProfileVault:
+        settings = self.get_cloak_settings()
+        raw_dir = str(settings.get("profileVaultDir") or "").strip()
+        if raw_dir:
+            p = Path(raw_dir).expanduser()
+            vault_dir = p if p.is_absolute() else (self.vault_base_dir / p)
+        else:
+            vault_dir = self.vault_base_dir / "cloak-profiles"
+        return CloakProfileVault(vault_dir)
 
     def get_config_schema(self, target_id: str | None) -> dict[str, Any] | None:
         if not target_id:
@@ -893,6 +1088,14 @@ class NodeManagerStore:
             agent_cfg = self.read_agent_llm_settings()
             if not str(agent_cfg.get("apiKey") or "").strip():
                 missing.append("agentLlmApiKey")
+        if target_id == "builtin.cloakbrowser":
+            raw_cap = values.get("maxConcurrentInstances", 4)
+            try:
+                cap = int(raw_cap)
+            except (TypeError, ValueError):
+                cap = -1
+            if cap < 1 or cap > 16:
+                missing.append("maxConcurrentInstances")
         return list(dict.fromkeys(missing))
 
     def mask_profile(self, target_id: str, raw_profile: dict[str, Any]) -> dict[str, Any]:
@@ -995,6 +1198,15 @@ class NodeManagerStore:
 
         if not profiles:
             is_default = True
+        if target_id == "builtin.cloakbrowser":
+            raw_cap = plain_values.get("maxConcurrentInstances", 4)
+            try:
+                cap = int(raw_cap)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("单任务并发实例上限必须为整数（1 到 16）。") from exc
+            if cap < 1 or cap > 16:
+                raise ValueError("单任务并发实例上限必须在 1 到 16 之间。")
+            plain_values["maxConcurrentInstances"] = cap
         if is_default:
             for item in profiles:
                 item["isDefault"] = False
@@ -1025,6 +1237,11 @@ class NodeManagerStore:
             if missing:
                 self._save_state()
                 raise ValueError(f"配置已保存，但仍缺少必填项 ({', '.join(missing)})，尚不能启用。")
+            pkg_meta = BUILTIN_PACKAGE_MAP.get(target_id)
+            if pkg_meta and pkg_meta.get("requiredRuntimeKind") == "cloakbrowser":
+                if not self.get_runtime_status().get("cloakbrowserInstalled"):
+                    self._save_state()
+                    raise ValueError("配置已保存，但尚未安装开源 CloakBrowser 引擎，请前往「运行环境 -> CloakBrowser」安装后再启用此扩展包。")
             if target_id in BUILTIN_PACKAGE_MAP or target_id in self._custom_packages:
                 self._state["packageEnabled"][target_id] = True
             else:
@@ -1091,6 +1308,8 @@ class NodeManagerStore:
         pkg = BUILTIN_PACKAGE_MAP.get(package_id)
         if pkg is None:
             return True
+        if pkg.get("requiredRuntimeKind") == "cloakbrowser" and not self.get_runtime_status().get("cloakbrowserInstalled"):
+            return False
         if pkg["id"] in self._state["packageEnabled"]:
             return bool(self._state["packageEnabled"][pkg["id"]])
         return bool(pkg.get("defaultEnabled", True))
@@ -1163,6 +1382,19 @@ class NodeManagerStore:
                 }
 
         pkg_id, requires_cfg, scope, target_id = self.node_binding(node_type)
+        pkg_meta = BUILTIN_PACKAGE_MAP.get(pkg_id)
+        if pkg_meta and pkg_meta.get("requiredRuntimeKind") == "cloakbrowser":
+            rt_status = self.get_runtime_status()
+            if not rt_status.get("cloakbrowserInstalled"):
+                return {
+                    "status": "engine_missing",
+                    "usable": False,
+                    "enabled": False,
+                    "configured": True,
+                    "missingFields": ["cloakbrowser_binary"],
+                    "reason": "未检测到开源 CloakBrowser 引擎，请前往「运行环境 -> CloakBrowser」安装后再启用。",
+                    "configTarget": {"packageId": pkg_id, "nodeType": node_type, "targetId": target_id},
+                }
         pkg_enabled = self.is_package_enabled(pkg_id)
         node_enabled = self.is_node_enabled(node_type)
 
@@ -1261,6 +1493,9 @@ class NodeManagerStore:
                 return
             raise ValueError(f"未知节点包：{package_id}")
         if enabled:
+            if pkg.get("requiredRuntimeKind") == "cloakbrowser":
+                if not self.get_runtime_status().get("cloakbrowserInstalled"):
+                    raise ValueError("尚未安装开源 CloakBrowser 引擎，请前往「运行环境 -> CloakBrowser」安装后再启用此扩展包。")
             if pkg.get("requiresConfig") and pkg.get("configTargetId"):
                 target_id = str(pkg["configTargetId"])
                 if not any(p["valid"] for p in self.list_masked_profiles(target_id)):
@@ -1563,6 +1798,28 @@ class NodeManagerStore:
             note = f"；未找到：{', '.join(missing_cmds)}" if missing_cmds else ""
             return f"白名单命令可用：{', '.join(found)}{note}"
 
+        if target_id == "builtin.cloakbrowser":
+            try:
+                cap = int(values.get("maxConcurrentInstances", 4))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("单任务并发实例上限必须为整数（1 到 16）。") from exc
+            if cap < 1 or cap > 16:
+                raise ValueError("单任务并发实例上限必须在 1 到 16 之间。")
+            rt_status = self.get_runtime_status()
+            if not rt_status.get("cloakbrowserInstalled"):
+                raise ValueError("未检测到开源 CloakBrowser 引擎，请前往「运行环境 -> CloakBrowser」下载或指定可执行文件。")
+            raw_dir = str(values.get("profileVaultDir") or "").strip()
+            vault_dir = (
+                (Path(raw_dir).expanduser() if Path(raw_dir).expanduser().is_absolute() else (self.vault_base_dir / raw_dir))
+                if raw_dir
+                else (self.vault_base_dir / "cloak-profiles")
+            ).resolve()
+            vault_dir.mkdir(parents=True, exist_ok=True)
+            probe_file = vault_dir / f".geefox_vault_probe_{uuid.uuid4().hex[:6]}"
+            probe_file.write_text("ok", encoding="utf-8")
+            probe_file.unlink(missing_ok=True)
+            return f"CloakBrowser 引擎就绪 · 并发上限 {cap} · 档案库可写：{vault_dir}"
+
         if target_id in self._custom_probes:
             from geefox_actuator.engine.custom_nodes import probe_custom_config  # noqa: PLC0415
 
@@ -1699,7 +1956,20 @@ class NodeManagerStore:
             }
 
             statuses = {n["availability"]["status"] for n in pkg_nodes}
-            if not pkg["enabled"]:
+            req_kind = pkg.get("requiredRuntimeKind")
+            if req_kind:
+                rt_status = self.get_runtime_status()
+                pkg["requiredRuntimeKind"] = req_kind
+                pkg["engineStatus"] = {
+                    "installed": bool(rt_status.get("cloakbrowserInstalled")),
+                    "active": bool(rt_status.get("cloakbrowserActive")),
+                    "runtimeId": rt_status.get("activeRuntimeId"),
+                    "runtimeName": rt_status.get("activeRuntimeName"),
+                }
+            if "engine_missing" in statuses:
+                pkg["enabled"] = False
+                pkg_status = "engine_missing"
+            elif not pkg["enabled"]:
                 pkg_status = "needs_config" if pkg.get("requiresConfig") and statuses == {"needs_config"} else "disabled"
                 if statuses & {"needs_config"} and not pkg.get("requiresConfig") and not any(
                     self.node_binding(n["type"])[1] and any(p["valid"] for p in self.list_masked_profiles(str(self.node_binding(n["type"])[3])))

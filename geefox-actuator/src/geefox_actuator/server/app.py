@@ -63,6 +63,17 @@ class ProfileTestRequest(BaseModel):
     profileId: str | None = None
 
 
+class CloakProfileCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    seed: int | None = None
+    platform: str = "inherit"
+    note: str = ""
+
+
+class CloakProfileResetSeedRequest(BaseModel):
+    seed: int | None = None
+
+
 class HumanCheckpointResolveRequest(BaseModel):
     action: Literal["resume", "cancel"] = "resume"
     userInputs: dict[str, Any] = Field(default_factory=dict)
@@ -344,6 +355,60 @@ def create_actuator_app(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {**result, "catalog": registry.catalog(node_manager)}
+
+    @app.get("/node-manager/cloak/profiles")
+    async def list_cloak_profiles() -> dict[str, Any]:
+        vault = node_manager.get_cloak_vault()
+        profiles = await asyncio.to_thread(vault.list_profiles)
+        return {"vaultDir": str(vault.vault_dir), "profiles": profiles}
+
+    @app.post("/node-manager/cloak/profiles", status_code=201)
+    async def create_cloak_profile(req: CloakProfileCreateRequest) -> dict[str, Any]:
+        vault = node_manager.get_cloak_vault()
+        try:
+            profile = await asyncio.to_thread(
+                vault.create_profile,
+                req.name,
+                seed=req.seed,
+                platform=req.platform,
+                note=req.note,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        profiles = await asyncio.to_thread(vault.list_profiles)
+        return {"profile": profile, "vaultDir": str(vault.vault_dir), "profiles": profiles}
+
+    @app.post("/node-manager/cloak/profiles/{slug}/reset-seed")
+    async def reset_cloak_profile_seed(slug: str, req: CloakProfileResetSeedRequest | None = None) -> dict[str, Any]:
+        vault = node_manager.get_cloak_vault()
+        try:
+            profile = await asyncio.to_thread(
+                vault.reset_seed,
+                slug,
+                seed=req.seed if req is not None else None,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        profiles = await asyncio.to_thread(vault.list_profiles)
+        return {"profile": profile, "vaultDir": str(vault.vault_dir), "profiles": profiles}
+
+    @app.delete("/node-manager/cloak/profiles/{slug}")
+    async def delete_cloak_profile(slug: str) -> dict[str, Any]:
+        vault = node_manager.get_cloak_vault()
+        try:
+            await asyncio.to_thread(vault.delete_profile, slug)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        profiles = await asyncio.to_thread(vault.list_profiles)
+        return {"deleted": True, "vaultDir": str(vault.vault_dir), "profiles": profiles}
 
     @app.post("/human-checkpoints/{checkpoint_id}/resolve")
     async def resolve_human_checkpoint(checkpoint_id: str, req: HumanCheckpointResolveRequest) -> dict[str, Any]:

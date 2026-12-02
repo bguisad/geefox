@@ -23,6 +23,7 @@ const nodeColors: Record<string, string> = {
   context: "#3263e8", interact: "#245dce", wait: "#a96120",
   extract: "#128077", control: "#6554c8", data: "#7851d3",
   network: "#0284c7", ai_doc: "#7c3aed", storage: "#d97706",
+  cloak: "#10b981",
 };
 export const nodeCardHeight = (branches: number) => branches > 1 ? NODE_CARD_HEIGHT + 8 + BRANCH_ROW_HEIGHT * branches : NODE_CARD_HEIGHT;
 export const branchPortY = (index: number) => NODE_CARD_HEIGHT + 4 + BRANCH_ROW_HEIGHT * (index + 0.5);
@@ -62,7 +63,10 @@ function summarizeNodeConfig(node: GFlowNode, locale: AppLocale): React.ReactNod
     const blocked = Array.isArray(cfg.blockResources) && cfg.blockResources.length > 0
       ? ` · ${t("屏蔽 {count} 类资源", { count: cfg.blockResources.length })}`
       : "";
-    return `${cfg.viewportWidth || 1440}×${cfg.viewportHeight || 900}${blocked}`;
+    const fpTag = cfg.fingerprintMode && cfg.fingerprintMode !== "inherit"
+      ? ` · ${cfg.fingerprintMode === "random_per_run" ? t("随机指纹") : cfg.fingerprintMode === "profile_persistent" ? t("持久指纹") : t("固定种子")}`
+      : "";
+    return `${cfg.viewportWidth || 1440}×${cfg.viewportHeight || 900}${blocked}${fpTag}`;
   }
   if (node.type === "page.navigate") {
     if (cfg.action && cfg.action !== "goto") return t("动作: {action}", { action: cfg.action });
@@ -143,6 +147,33 @@ function summarizeNodeConfig(node: GFlowNode, locale: AppLocale): React.ReactNod
   if (node.type === "system.shell") {
     return <>{t("系统命令")} · {displayBinding(cfg.command) ?? t("未填写命令")}</>;
   }
+  if (node.type === "cloak.identity_switch") {
+    if (cfg.mode === "fixed") return <>{t("固定指纹")} · #{displayBinding(cfg.seed) ?? t("待填")}</>;
+    if (cfg.mode === "profile") return <>{t("命名档案")} · {displayBinding(cfg.profileName) ?? t("待选")}</>;
+    if (cfg.mode === "refresh_geoip") return t("刷新代理 IPGEO 与 WebRTC");
+    return t("切换随机指纹身份");
+  }
+  if (node.type === "cloak.fingerprint_probe") {
+    const parts: string[] = [];
+    if (cfg.checkExitIp !== false) parts.push(t("出口 IP"));
+    if (cfg.checkWebRtcLeak !== false) parts.push(t("WebRTC"));
+    if (cfg.failOnMismatch) parts.push(t("严格校验"));
+    return parts.length ? `${t("环境自检")} · ${parts.join(" · ")}` : t("采集当前指纹特征");
+  }
+  if (node.type === "cloak.human_action") {
+    const act = String(cfg.action || "browse_warmup");
+    if (act === "silent_wait") {
+      return `${t("无 CDP 静默等待")} · ${cfg.minMs ?? 800}~${cfg.maxMs ?? 2200}ms`;
+    }
+    if (act === "browse_warmup") {
+      return `${t("浏览预热")} · ${cfg.minMs ?? 1500}~${cfg.maxMs ?? 3200}ms`;
+    }
+    if (act === "human_click") return <>{t("拟人点击")} · {cfg.locator?.selector || t("待选元素")}</>;
+    if (act === "human_hover") return <>{t("拟人悬停")} · {cfg.locator?.selector || t("待选元素")}</>;
+    if (act === "human_type") return <>{t("拟人输入")} · {displayBinding(cfg.text) ?? t("待填文本")}</>;
+    if (act === "human_scroll") return `${t("拟人滚动")} · (${cfg.deltaX ?? 0}, ${cfg.deltaY ?? 600})`;
+    return `${t("高阶拟人行为")} · ${act}`;
+  }
   if (cfg.locator?.selector) {
     return `${cfg.locator.strategy || "css"}: ${cfg.locator.selector}`;
   }
@@ -161,6 +192,10 @@ function formatSampleBadge(sample: any): string {
   if (sample === undefined || sample === null) return t("完成");
   if (Array.isArray(sample)) return t("{count} 条", { count: sample.length });
   if (typeof sample === "object") {
+    if (typeof sample.succeeded === "number" && typeof sample.totalTasks === "number") {
+      return t("{succeeded}/{total} 成功", { succeeded: sample.succeeded, total: sample.totalTasks });
+    }
+    if (sample.seed != null && sample.identityMode) return `#${sample.seed}`;
     if (Array.isArray(sample.items)) return t("{count} 条", { count: sample.items.length });
     if (typeof sample.emittedCount === "number") return t("已输出 {count} 条", { count: sample.emittedCount });
     if (typeof sample.totalInState === "number") return t("累计 {count} 条", { count: sample.totalInState });
@@ -190,7 +225,9 @@ export const ActionNodeCard = memo(({ node: gNode, selected }: CardProps) => {
     ? t("待配置")
     : spec?.availability?.status === "config_invalid"
       ? t("配置异常")
-      : t("已停用");
+      : spec?.availability?.status === "engine_missing"
+        ? t("缺少引擎")
+        : t("已停用");
   const handles = spec?.outputHandles || [{ id: "out", label: t("输出") }];
   const summary = status === "error" ? (errorMsg ? translateRuntimeMessage(errorMsg) : t("执行失败")) : summarizeNodeConfig(gNode, locale);
 
@@ -235,7 +272,7 @@ export const ActionNodeCard = memo(({ node: gNode, selected }: CardProps) => {
 });
 
 export const ContainerNodeCard = memo(({ node: gNode, selected }: CardProps) => {
-  const { t, locale } = useI18n();
+  const { t, locale, translateRuntimeMessage } = useI18n();
   const rawSpec = NODE_SPEC_MAP[gNode.type];
   const spec = rawSpec ? localizeNodeSpec(rawSpec, locale) : undefined;
   const cat = spec ? CATEGORY_MAP[spec.category] : undefined;
@@ -249,6 +286,12 @@ export const ContainerNodeCard = memo(({ node: gNode, selected }: CardProps) => 
   const collapsed = useWorkflowStore((s) => s.collapsedContainers.has(gNode.id));
   const count = useWorkflowStore((s) => s.workflow.nodes.filter((node) => node.parentId === gNode.id).length);
   const iteration = useWorkflowStore((s) => s.loopIterations[gNode.id]);
+  const unavailable = !gNode.disabled && spec?.availability?.usable === false;
+  const unavailLabel = spec?.availability?.status === "engine_missing"
+    ? t("缺少引擎")
+    : spec?.availability?.status === "needs_config"
+      ? t("待配置")
+      : t("已停用");
 
   const resize = useRef<{ x: number; y: number; scale: number; width: number; height: number;
     minWidth: number; minHeight: number; draggable: HTMLElement | null } | null>(null);
@@ -275,6 +318,37 @@ export const ContainerNodeCard = memo(({ node: gNode, selected }: CardProps) => 
         : <>{t("新标签页")} · {displayBinding(gNode.config?.url) || t("空白页")}</>;
   } else if (gNode.type === "control.try_catch") {
     subtitle = t("异常保护作用域：内部任意节点报错自动转入右侧 Catch 分支");
+  } else if (gNode.type === "cloak.profile_scope") {
+    const idMode = String(gNode.config?.identityMode || "ephemeral_random");
+    const identityLabel = idMode === "vault_profile"
+      ? <>{t("命名档案")} · {displayBinding(gNode.config?.profileName) ?? t("未命名")}</>
+      : idMode === "ephemeral_fixed"
+        ? <>{t("固定种子")} · #{displayBinding(gNode.config?.seed) ?? t("待填")}</>
+        : t("临时随机指纹");
+    const pxMode = String(gNode.config?.proxyMode || "inherit");
+    const pxTag = pxMode === "direct"
+      ? t("直连")
+      : pxMode === "profile"
+        ? t("指定代理")
+        : pxMode === "custom"
+          ? t("自定义代理")
+          : null;
+    subtitle = <>{identityLabel}{pxTag ? ` · ${pxTag}` : ""} · {variableTag("$cloak")}</>;
+  } else if (gNode.type === "cloak.swarm_pool") {
+    const dMode = String(gNode.config?.dispatchMode || "worker_pool");
+    const dLabel = dMode === "per_item"
+      ? t("每条独立指纹")
+      : dMode === "multi_identity"
+        ? t("多身份并发")
+        : t("Worker 池");
+    const conc = Number(gNode.config?.concurrency || 2);
+    const idStrat = String(gNode.config?.identityStrategy || "ephemeral_random");
+    const idLabel = idStrat === "vault_profiles"
+      ? t("档案库")
+      : idStrat === "seed_list"
+        ? t("种子列表")
+        : t("随机指纹");
+    subtitle = <>{dLabel} · {t("并发 {count}", { count: conc })} · {idLabel} · {variableTag("$cloak")} · {variableTag("$swarm")}</>;
   }
 
   const handleQuickAddChild = (e: React.MouseEvent) => {
@@ -337,6 +411,11 @@ export const ContainerNodeCard = memo(({ node: gNode, selected }: CardProps) => 
             )}
             {status === "running" && <span className="text-blue-300">{iteration ? t("第 {count} 轮", { count: iteration }) : t("运行中")}</span>}
             {status === "error" && <span className="text-rose-300">{t("执行失败")}</span>}
+            {unavailable && (
+              <span className="flow-card-unavailable-badge" data-tooltip={spec?.availability?.reason ? translateRuntimeMessage(spec.availability.reason) : unavailLabel}>
+                <AlertTriangle size={12} /> {unavailLabel}
+              </span>
+            )}
           </div>
           <div className="flow-container-summary truncate" data-tooltip={!collapsed && typeof subtitle === "string" ? subtitle : undefined}>
             {collapsed ? t("{count} 个步骤", { count }) : typeof subtitle === "string" ? templateSummary(subtitle) : subtitle}

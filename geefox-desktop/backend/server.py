@@ -48,7 +48,13 @@ from pydantic import BaseModel, Field, ValidationError
 import uvicorn
 
 from backend.cloakbrowser_installer import CloakBrowserInstaller
-from backend.runtime_providers import DesktopBrowserPool, DesktopChromiumProvider, bind_desktop_runtime_hook, create_provider_from_profile
+from backend.runtime_providers import (
+    DesktopBrowserPool,
+    DesktopChromiumProvider,
+    bind_desktop_runtime_hook,
+    cleanup_stale_ephemeral_profiles,
+    create_provider_from_profile,
+)
 from backend.scheduler import (
     DesktopScheduler,
     _parse_dt,
@@ -64,6 +70,8 @@ from backend.store import DesktopStore, MAX_TASK_PARALLELISM
 from backend.task_queue import DesktopTaskQueue, TaskExecution, own_task_queue
 from backend.updater import DesktopUpdaterService
 from backend.windows_sidecars import contain_sidecar
+from geefox_actuator.browser.fingerprint import reset_profile_seed
+from geefox_actuator.browser.geoip import GeoIpDbManager
 from geefox_actuator.browser.proxy import (
     ProxyResolverContext,
     ProxySpec,
@@ -74,10 +82,12 @@ from geefox_actuator.browser.proxy import (
 from geefox_actuator.browser.session import BrowserSession
 from geefox_actuator.engine.kernel import ActuatorRunner
 from geefox_actuator.engine.nodes.cache_nodes import delete_cache_refs, derive_cache_refs_from_workflow
+from geefox_actuator.engine.nodes.cloak_nodes import ensure_cloak_engine
 from geefox_actuator.engine.output_sinks import OutputEmitContext, deliver_to_profile, test_output_target
 from geefox_actuator.models.events import ActuatorEvent, StepTrace
 from geefox_actuator.models.ir import GFlowWorkflow
 from geefox_actuator.node_packages import NodeRegistry, validate_output
+from geefox_actuator.protocol import get_node_spec_map
 from geefox_actuator.server.app import create_actuator_app
 from geefox_actuator.server.sessions import SessionActivity, SessionHub
 
@@ -104,6 +114,7 @@ class RuntimeUpdateRequest(BaseModel):
     tabIsolation: str | None = None
     headless: bool | None = None
     proxyUrl: str | None = None
+    fingerprintConfig: dict[str, Any] | None = None
 
 
 class RuntimeProbeRequest(BaseModel):
@@ -426,7 +437,7 @@ def bind_editor_runtime(hub: SessionHub, store: DesktopStore, browsers: DesktopB
             sid = captured.session_id
             session = hub.sessions[sid]
             if _editor_run.get():
-                selected = create_provider_from_profile(store.get_runtime(), pool=browsers)
+                selected = create_provider_from_profile(store.get_runtime(), pool=browsers, data_dir=store.data_dir)
                 selected.validate()
                 if not isinstance(session.provider, DesktopChromiumProvider) or not session.provider.can_reuse_for(selected):
                     old_generation = session.generation
@@ -453,10 +464,14 @@ class DesktopTaskRunner(ActuatorRunner):
         super().__init__(**kwargs)
         self.execution = execution
 
+    async def _wait_if_paused(self) -> None:
+        await self.execution.wait_until_running()
+
     async def _exec_node_with_policy(self, node, *args, **kwargs):
         await self.execution.wait_until_running()
         # Built-in containers reach the same gate at their child nodes. An installed package runs as one step.
-        if node.type in {"control.loop", "control.try_catch", "page.tab_scope"} and node.type not in self.node_packages:
+        spec = get_node_spec_map().get(node.type)
+        if bool(spec and spec.get("isContainer")) and node.type not in self.node_packages:
             return await super()._exec_node_with_policy(node, *args, **kwargs)
         self.execution.active_steps += 1
         try:
@@ -486,7 +501,7 @@ async def execute_desktop_task(
         runtime = {**runtime, "headless": execution.request["headless"]}
     workflow_snapshot = record["workflowSnapshot"]
     workflow = GFlowWorkflow.model_validate(workflow_snapshot)
-    provider = create_provider_from_profile(runtime, pool=browsers)
+    provider = create_provider_from_profile(runtime, pool=browsers, data_dir=store.data_dir)
     provider.validate()
     enabled_nodes = {node.id for node in workflow.nodes if not node.disabled}
     total_steps = len(enabled_nodes)
@@ -678,10 +693,12 @@ def create_desktop_router(
     scheduler: DesktopScheduler | None = None,
     node_manager: Any = None,
     updater_service: DesktopUpdaterService | None = None,
+    geoip_manager: GeoIpDbManager | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/desktop", tags=["desktop"])
     installer = cloak_installer if cloak_installer is not None else CloakBrowserInstaller()
     updater = updater_service if updater_service is not None else DesktopUpdaterService(store.data_dir)
+    geoip_mgr = geoip_manager if geoip_manager is not None else GeoIpDbManager(store.data_dir)
 
     @router.get("/health")
     async def desktop_health(request: Request) -> dict[str, str]:
@@ -886,7 +903,8 @@ def create_desktop_router(
                 if field.required and isinstance(value, str) and not value.strip():
                     value = None
                 validate_output(value, field, field.name)
-            provider = create_provider_from_profile(runtime, pool=browsers)
+            provider = create_provider_from_profile(runtime, pool=browsers, data_dir=store.data_dir)
+            ensure_cloak_engine(workflow, provider.kind, node_manager=node_manager)
             provider.validate()
             pm, pid, pname = _resolve_dispatch_proxy(store, req.proxyMode, req.proxyId)
         except ValidationError as exc:
@@ -1274,6 +1292,36 @@ def create_desktop_router(
     async def cancel_runtime_install(runtime_id: str) -> dict[str, Any]:
         _require_cloak_runtime(runtime_id)
         return installer.cancel()
+
+    @router.post("/runtimes/{runtime_id}/reset-seed")
+    async def reset_runtime_persistent_seed(runtime_id: str) -> dict[str, Any]:
+        if runtime_id != "rt_cloakbrowser":
+            raise HTTPException(status_code=400, detail="仅 CloakBrowser 支持持久设备指纹种子管理。")
+        rt = store.get_runtime(runtime_id)
+        udd = str(rt.get("userDataDir") or "").strip()
+        if not udd:
+            raise HTTPException(status_code=422, detail="请先配置 CloakBrowser 的浏览器数据目录。")
+        seed = await asyncio.to_thread(reset_profile_seed, Path(udd).expanduser())
+        return {"seed": seed, "runtime": store.get_runtime(runtime_id)}
+
+    @router.get("/geoip/status")
+    async def get_geoip_status() -> dict[str, Any]:
+        return geoip_mgr.snapshot()
+
+    @router.post("/geoip/download")
+    async def start_geoip_download() -> dict[str, Any]:
+        return geoip_mgr.start_download()
+
+    @router.delete("/geoip/download")
+    async def cancel_geoip_download() -> dict[str, Any]:
+        return geoip_mgr.cancel()
+
+    @router.delete("/geoip/database")
+    async def delete_geoip_database() -> dict[str, Any]:
+        try:
+            return geoip_mgr.delete()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.post("/shutdown")
     async def shutdown_desktop_backend(request: Request) -> dict[str, Any]:
@@ -1923,9 +1971,11 @@ def create_desktop_app(
 
     if report_boot_stage is not None:
         report_boot_stage("actuator")
+    cleanup_stale_ephemeral_profiles(resolved_data)
     browsers = DesktopBrowserPool()
     cloak_installer = CloakBrowserInstaller()
     updater_service = DesktopUpdaterService(resolved_data)
+    geoip_manager = GeoIpDbManager(resolved_data)
 
     core_app = create_actuator_app(
         artifact_dir=str(resolved_data / "artifacts"),
@@ -1944,6 +1994,29 @@ def create_desktop_app(
     bind_editor_runtime(hub, store, browsers)
     registry = core_app.state.registry
     node_manager = core_app.state.node_manager
+
+    def _runtime_status_for_node_manager() -> dict[str, Any]:
+        env_override = os.getenv("GEEFOX_CLOAKBROWSER_INSTALLED")
+        try:
+            cloak_rt = store.get_runtime("rt_cloakbrowser")
+        except KeyError:
+            cloak_rt = {}
+        active_rt = store.get_runtime()
+        if env_override is not None and env_override.strip() != "":
+            installed = env_override.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            installed = bool(
+                (cloak_rt.get("installation") or {}).get("installed")
+                or cloak_rt.get("connectionMode") == "connect"
+            )
+        return {
+            "cloakbrowserInstalled": installed,
+            "cloakbrowserActive": active_rt.get("kind") == "cloakbrowser",
+            "activeRuntimeId": active_rt.get("id"),
+            "activeRuntimeName": active_rt.get("name"),
+        }
+
+    node_manager.set_runtime_status_provider(_runtime_status_for_node_manager)
     queue = DesktopTaskQueue(store, lambda execution: execute_desktop_task(execution, store, hub, registry, browsers, node_manager=node_manager))
     scheduler = DesktopScheduler(store, queue, browsers)
     core_lifespan = core_app.router.lifespan_context
@@ -1951,7 +2024,7 @@ def create_desktop_app(
     @asynccontextmanager
     async def desktop_lifespan(app: FastAPI):
         with own_task_queue(store.data_dir):
-            bind_desktop_runtime_hook(store.get_runtime, browsers)
+            bind_desktop_runtime_hook(store.get_runtime, browsers, data_dir=store.data_dir)
             store.recover_interrupted_tasks()
             async with core_lifespan(app):
                 queue.start()
@@ -1960,9 +2033,11 @@ def create_desktop_app(
                     yield
                 finally:
                     cloak_installer.cancel()
+                    geoip_manager.cancel()
                     await updater_service.cancel_download()
                     await scheduler.close()
                     await queue.close()
+                    await browsers.close_all()
 
     core_app.router.lifespan_context = desktop_lifespan
     desktop_router = create_desktop_router(
@@ -1973,6 +2048,7 @@ def create_desktop_app(
         scheduler=scheduler,
         node_manager=node_manager,
         updater_service=updater_service,
+        geoip_manager=geoip_manager,
     )
     core_app.include_router(desktop_router)
     core_app.state.desktop_store = store
@@ -2054,7 +2130,10 @@ def create_desktop_app(
                 elif path.startswith("/ws/actuator/"):
                     scope = dict(scope)
                     scope["path"] = "/ws/" + path[len("/ws/actuator/"):]
-                if scope["type"] == "http" and scope.get("method") == "POST" and scope["path"] == "/runs/stream":
+                if scope["type"] == "http" and scope.get("method") == "POST" and (
+                    scope["path"] == "/runs/stream"
+                    or (scope["path"].startswith("/sessions/") and scope["path"].endswith("/step"))
+                ):
                     token = _editor_run.set(True)
                     try:
                         await self.app_inner(scope, receive, send)

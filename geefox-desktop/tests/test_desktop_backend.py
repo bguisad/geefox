@@ -2354,3 +2354,538 @@ def test_export_xlsx_splits_sheets_by_dataset(tmp_path: Path) -> None:
         assert ord_rows[0][0] == "orderId"
         assert ord_rows[1][0] == "ORD-1"
 
+
+def test_cloakbrowser_fingerprint_config_reset_seed_and_geoip_endpoints(tmp_path: Path, monkeypatch) -> None:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from geefox_actuator.browser.geoip import close_cached_mmdb_readers
+    import struct
+
+    cloak_exe = tmp_path / "cloak.exe"
+    cloak_exe.touch()
+    paths = {"local-chrome": [], "local-edge": [], "cloakbrowser": [cloak_exe]}
+    monkeypatch.setattr(runtime_providers, "_candidate_paths", paths.__getitem__)
+    monkeypatch.setattr("geefox_actuator.browser.geoip.Path.home", lambda: tmp_path / "home")
+
+    # Minimal valid MMDB payload for /desktop/geoip/download endpoint test
+    def _enc_val(v):
+        if isinstance(v, str):
+            b = v.encode("utf-8")
+            return bytes([(2 << 5) | len(b)]) + b
+        if isinstance(v, int):
+            b = b"" if v == 0 else v.to_bytes((v.bit_length() + 7) // 8, "big")
+            return bytes([(5 << 5) | len(b)]) + b
+        if isinstance(v, dict):
+            return bytes([(7 << 5) | len(v)]) + b"".join(_enc_val(str(k)) + _enc_val(val) for k, val in v.items())
+        raise TypeError(v)
+
+    valid_mmdb = (b"\x00" * 16) + b"\xab\xcd\xefMaxMind.com" + _enc_val({
+        "node_count": 0,
+        "record_size": 24,
+        "ip_version": 6,
+        "binary_format_major_version": 2,
+        "binary_format_minor_version": 0,
+        "database_type": "GeoLite2-City",
+        "build_epoch": 1700000000,
+    })
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(valid_mmdb)))
+            self.end_headers()
+            self.wfile.write(valid_mmdb)
+
+        def log_message(self, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("GEEFOX_GEOIP_DB_URL", f"http://127.0.0.1:{server.server_port}/GeoLite2-City.mmdb")
+
+    try:
+        app = create_desktop_app(data_dir=tmp_path / "data", dist_dir=tmp_path / "dist-web")
+        store: DesktopStore = app.state.desktop_store
+        with TestClient(app) as client:
+            boot = client.get("/desktop/bootstrap").json()
+            cloak = next(r for r in boot["runtimes"] if r["id"] == "rt_cloakbrowser")
+            assert cloak["fingerprintConfig"]["seedMode"] == "random_per_run"
+            assert cloak["fingerprintConfig"]["geoipMode"] == "proxy_only"
+            assert cloak["fingerprintConfig"]["viewportMode"] == "native"
+            assert cloak["persistentSeed"] is None
+
+            # Reject reset-seed for non-Cloak runtime
+            assert client.post("/desktop/runtimes/rt_local_chrome/reset-seed").status_code == 400
+
+            # Reset persistent seed populates .cloakbrowser-seed
+            reset1 = client.post("/desktop/runtimes/rt_cloakbrowser/reset-seed")
+            assert reset1.status_code == 200
+            seed1 = reset1.json()["seed"]
+            assert 10000 <= seed1 <= 99999
+            assert reset1.json()["runtime"]["persistentSeed"] == seed1
+
+            reset2 = client.post("/desktop/runtimes/rt_cloakbrowser/reset-seed")
+            assert reset2.status_code == 200
+            assert reset2.json()["seed"] != seed1
+
+            # Seed dummy probe, verify unchanged fingerprintConfig save preserves probe and modified resets it
+            probe_payload = {"status": "online", "mode": "launch", "checkedAt": "2026-12-01T00:00:00Z", "webdriver": False}
+            with sqlite3.connect(store.db_path) as conn:
+                conn.execute(
+                    "UPDATE runtime_profiles SET last_probe_json = ? WHERE id = 'rt_cloakbrowser'",
+                    (json.dumps(probe_payload),),
+                )
+            same_fp = client.put("/desktop/runtimes/rt_cloakbrowser", json={"fingerprintConfig": cloak["fingerprintConfig"]})
+            assert same_fp.status_code == 200
+            assert same_fp.json()["probe"] == probe_payload
+
+            changed_fp = client.put(
+                "/desktop/runtimes/rt_cloakbrowser",
+                json={"fingerprintConfig": {**cloak["fingerprintConfig"], "seedMode": "fixed", "seed": 23456, "geoipMode": "auto"}},
+            )
+            assert changed_fp.status_code == 200
+            assert changed_fp.json()["probe"] == {}
+            assert changed_fp.json()["fingerprintConfig"]["seed"] == 23456
+            assert changed_fp.json()["fingerprintConfig"]["geoipMode"] == "auto"
+
+            # GeoIP status -> download -> verify installed -> delete
+            g0 = client.get("/desktop/geoip/status").json()
+            assert g0["mode"] == "online" and g0["installed"] is False
+            client.post("/desktop/geoip/download").raise_for_status()
+            wait_until(lambda: client.get("/desktop/geoip/status").json()["state"] != "downloading", timeout=5)
+            g1 = client.get("/desktop/geoip/status").json()
+            assert g1["state"] == "completed" and g1["installed"] is True and g1["mode"] == "offline_mmdb"
+            g2 = client.delete("/desktop/geoip/database").json()
+            assert g2["installed"] is False and g2["mode"] == "online"
+    finally:
+        close_cached_mmdb_readers()
+        server.shutdown()
+        server.server_close()
+
+
+def test_cloakbrowser_provider_isolated_pool_and_launch_flags(tmp_path: Path, monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+    from geefox_actuator.browser.fingerprint import CLOAK_IGNORE_DEFAULT_ARGS
+    from geefox_actuator.browser.geoip import GeoIpResult
+
+    fake_exe = tmp_path / "cloak.exe"
+    fake_exe.touch()
+    data_dir = tmp_path / "data"
+    stale_dir = data_dir / "ephemeral-profiles" / "stale-crash-dir"
+    stale_dir.mkdir(parents=True)
+    (stale_dir / "marker.txt").write_text("stale", encoding="utf-8")
+    assert runtime_providers.cleanup_stale_ephemeral_profiles(data_dir) == 1
+    assert not stale_dir.exists()
+
+    launched_calls: list[dict] = []
+    new_context_calls: list[dict] = []
+
+    class FakeContext:
+        def __init__(self, browser=None):
+            self.browser = browser
+
+        async def close(self):
+            return None
+
+        async def storage_state(self, indexed_db=True):
+            return {"cookies": [], "origins": []}
+
+        def on(self, _evt, _cb):
+            return None
+
+    class FakeBrowser:
+        def __init__(self):
+            self._connected = True
+
+        def is_connected(self):
+            return self._connected
+
+        async def new_context(self, **kwargs):
+            new_context_calls.append(kwargs)
+            return FakeContext(self)
+
+    class FakePersistentContext(FakeContext):
+        def __init__(self, browser):
+            super().__init__(browser)
+
+    class FakeChromium:
+        async def launch_persistent_context(self, user_data_dir, **kwargs):
+            launched_calls.append({"dir": Path(user_data_dir), **kwargs})
+            return FakePersistentContext(FakeBrowser())
+
+    class FakePlaywright:
+        chromium = FakeChromium()
+
+        async def stop(self):
+            return None
+
+    class FakeAsyncPlaywright:
+        async def start(self):
+            return FakePlaywright()
+
+    monkeypatch.setattr(runtime_providers, "async_playwright", lambda: FakeAsyncPlaywright())
+    monkeypatch.setattr(
+        runtime_providers,
+        "resolve_geoip",
+        AsyncMock(return_value=GeoIpResult(
+            exit_ip="203.0.113.88", country_code="JP", timezone="Asia/Tokyo", locale="ja-JP", source="online",
+        )),
+    )
+
+    pool = runtime_providers.DesktopBrowserPool()
+    profile_dict = {
+        "kind": "cloakbrowser",
+        "connectionMode": "launch",
+        "executablePath": str(fake_exe),
+        "userDataDir": str(data_dir / "profiles" / "cloak-profile-01"),
+        "headless": False,
+        "fingerprintConfig": {"seedMode": "random_per_run", "geoipMode": "auto", "webrtcMode": "auto", "viewportMode": "native"},
+    }
+
+    async def _run():
+        p1 = create_provider_from_profile(profile_dict, pool=pool, data_dir=data_dir)
+        p2 = create_provider_from_profile(profile_dict, pool=pool, data_dir=data_dir)
+        ctx1 = await p1.new_context(viewport={"width": 1440, "height": 900}, locale="en-US", timezone_id="America/New_York")
+        ctx2 = await p2.new_context()
+        assert len(launched_calls) == 2
+        assert launched_calls[0]["dir"] != launched_calls[1]["dir"]
+        assert launched_calls[0]["dir"].parent.name == "ephemeral-profiles"
+        for call in launched_calls:
+            assert call["ignore_default_args"] == list(CLOAK_IGNORE_DEFAULT_ARGS)
+            assert any(a.startswith("--fingerprint=") for a in call["args"])
+            assert "--fingerprint-webrtc-ip=203.0.113.88" in call["args"]
+            assert "--ignore-gpu-blocklist" in call["args"]
+        # First call respected explicit locale/timezone override, stripped from browser.new_context, native no_viewport=True
+        assert "--fingerprint-timezone=America/New_York" in launched_calls[0]["args"]
+        assert "--fingerprint-locale=en-US" in launched_calls[0]["args"]
+        assert "timezone_id" not in new_context_calls[0]
+        assert "locale" not in new_context_calls[0]
+        assert new_context_calls[0]["no_viewport"] is True
+        # Second call derived Tokyo / ja-JP from GeoIP
+        assert "--fingerprint-timezone=Asia/Tokyo" in launched_calls[1]["args"]
+        assert "--fingerprint-locale=ja-JP" in launched_calls[1]["args"]
+
+        first_eph_dir = p1._directory
+        assert first_eph_dir is not None and first_eph_dir.exists()
+        # Process-level recreate_browser removes first ephemeral dir and launches a 3rd process
+        await p1.recreate_browser(ctx1)
+        assert not first_eph_dir.exists()
+        assert len(launched_calls) == 3
+
+        await p1.close()
+        await p2.close()
+        assert not any((data_dir / "ephemeral-profiles").iterdir())
+
+    asyncio.run(_run())
+
+
+def test_cloakbrowser_discovery_skips_pro_locked_binaries(tmp_path: Path, monkeypatch) -> None:
+    cache_root = tmp_path / "cloak-cache"
+    oss_bin = cache_root / "chromium-146.0.7680.177.5" / ("chrome.exe" if sys.platform == "win32" else "chrome")
+    pro_bin = cache_root / "chromium-151.0.7922.108.3-pro" / ("chrome.exe" if sys.platform == "win32" else "chrome")
+    oss_bin.parent.mkdir(parents=True)
+    pro_bin.parent.mkdir(parents=True)
+    oss_bin.touch()
+    pro_bin.touch()
+
+    monkeypatch.setenv("CLOAKBROWSER_CACHE_DIR", str(cache_root))
+    monkeypatch.delenv("GEEFOX_CLOAKBROWSER_PATH", raising=False)
+    monkeypatch.delenv("CLOAKBROWSER_BINARY_PATH", raising=False)
+
+    detected = runtime_providers.detect_executable_path("cloakbrowser")
+    assert detected is not None and Path(detected) == oss_bin
+
+
+def test_desktop_cloak_extension_gate_vault_and_task_intercept(tmp_path: Path, monkeypatch) -> None:
+    from geefox_actuator.engine.nodes.cloak_nodes import CLOAK_ENGINE_REQUIRED_CODE
+    from geefox_actuator.protocol import get_node_spec_map
+
+    monkeypatch.setattr(DesktopChromiumProvider, "validate", lambda self: None)
+    monkeypatch.setenv("GEEFOX_CLOAKBROWSER_INSTALLED", "0")
+
+    app = create_desktop_app(data_dir=tmp_path)
+    with TestClient(app) as client:
+        store: DesktopStore = app.state.desktop_store
+        store.set_default_runtime("rt_local_chrome")
+
+        # 1. With CloakBrowser absent, builtin.cloakbrowser reports engine_missing & toggle returns 409
+        pkgs_missing = {p["id"]: p for p in client.get("/node-manager/packages").json()["packages"]}
+        assert pkgs_missing["builtin.cloakbrowser"]["status"] == "engine_missing"
+        assert pkgs_missing["builtin.cloakbrowser"]["enabled"] is False
+        assert pkgs_missing["builtin.cloakbrowser"]["engineStatus"]["installed"] is False
+        assert client.patch("/node-manager/packages/builtin.cloakbrowser/enabled", json={"enabled": True}).status_code == 409
+
+        # 2. Once CloakBrowser is installed, enabling succeeds & engineStatus.active tracks active runtime
+        monkeypatch.setenv("GEEFOX_CLOAKBROWSER_INSTALLED", "1")
+        pkgs_installed = {p["id"]: p for p in client.get("/node-manager/packages").json()["packages"]}
+        assert pkgs_installed["builtin.cloakbrowser"]["engineStatus"]["installed"] is True
+        assert pkgs_installed["builtin.cloakbrowser"]["engineStatus"]["active"] is False
+
+        assert client.patch("/node-manager/packages/builtin.cloakbrowser/enabled", json={"enabled": True}).status_code == 200
+        store.set_default_runtime("rt_cloakbrowser")
+        pkgs_active = {p["id"]: p for p in client.get("/node-manager/packages").json()["packages"]}
+        assert pkgs_active["builtin.cloakbrowser"]["engineStatus"]["active"] is True
+
+        # Restore default runtime to non-Cloak Chrome before saving rule
+        store.set_default_runtime("rt_local_chrome")
+
+        wf_cloak = {
+            "version": "1.0",
+            "id": "rule_cloak_gate",
+            "name": "Cloak Gate Flow",
+            "description": "",
+            "inputs": [],
+            "stateSchema": [],
+            "nodes": [
+                {
+                    "id": "n_start",
+                    "slug": "start",
+                    "type": "flow.start",
+                    "label": "Start",
+                    "position": {"x": 80, "y": 80},
+                    "parentId": None,
+                    "disabled": False,
+                    "config": {"browserMode": "lazy"},
+                    "policy": {"timeoutMs": 15000, "retryCount": 0, "retryBackoffMs": 500, "onError": "fail"},
+                },
+                {
+                    "id": "n_probe",
+                    "slug": "probe",
+                    "type": "cloak.fingerprint_probe",
+                    "label": "Fingerprint Probe",
+                    "position": {"x": 320, "y": 80},
+                    "parentId": None,
+                    "disabled": False,
+                    "config": {"checkExitIp": False, "checkWebRtcLeak": False, "failOnMismatch": False},
+                    "policy": {"timeoutMs": 15000, "retryCount": 0, "retryBackoffMs": 500, "onError": "fail"},
+                },
+            ],
+            "edges": [{"id": "e1", "source": "n_start", "target": "n_probe"}],
+        }
+        assert client.post("/desktop/rules", json={"workflow": wf_cloak}).status_code == 200
+
+        # 3. /desktop/tasks/run hard-intercepts non-Cloak runtime with HTTP 422 [CLOAK_ENGINE_REQUIRED]
+        run_default_blocked = client.post("/desktop/tasks/run", json={"ruleId": "rule_cloak_gate", "headless": True})
+        assert run_default_blocked.status_code == 422
+        assert CLOAK_ENGINE_REQUIRED_CODE in run_default_blocked.json()["detail"]
+
+        run_explicit_blocked = client.post(
+            "/desktop/tasks/run",
+            json={"ruleId": "rule_cloak_gate", "runtimeId": "rt_local_chrome", "headless": True},
+        )
+        assert run_explicit_blocked.status_code == 422
+        assert CLOAK_ENGINE_REQUIRED_CODE in run_explicit_blocked.json()["detail"]
+
+        # Verify 0 tasks were queued and default runtime / rule were NOT auto-mutated
+        assert store.task_page(page=1, page_size=20)["total"] == 0
+        assert store.get_runtime()["id"] == "rt_local_chrome"
+
+    # 4. DesktopTaskRunner container detection recognizes cloak.profile_scope via protocol spec map
+    spec_map = get_node_spec_map()
+    assert bool(spec_map.get("cloak.profile_scope", {}).get("isContainer")) is True
+    assert bool(spec_map.get("cloak.swarm_pool", {}).get("isContainer")) is True
+
+
+def test_desktop_cloak_swarm_pause_resume_stop_and_zero_ephemeral_leaks(tmp_path: Path, monkeypatch) -> None:
+    from geefox_actuator.browser.geoip import GeoIpResult
+    from backend.server import DesktopTaskRunner
+    from backend.task_queue import TaskExecution
+
+    data_dir = tmp_path / "desktop_swarm"
+    fake_exe = tmp_path / ("chrome.exe" if sys.platform == "win32" else "chrome")
+    fake_exe.write_text("stub", encoding="utf-8")
+
+    class FakePage:
+        def __init__(self, context):
+            self.context = context
+            self.url = "about:blank"
+            self._closed = False
+
+        def is_closed(self):
+            return self._closed
+
+        async def close(self):
+            self._closed = True
+
+        def on(self, *_args, **_kwargs):
+            return None
+
+        def once(self, *_args, **_kwargs):
+            return None
+
+        def remove_listener(self, *_args, **_kwargs):
+            return None
+
+        async def screenshot(self, **_kwargs):
+            return b""
+
+    class FakeContext:
+        def __init__(self, browser=None):
+            self.browser = browser
+            self.pages = []
+
+        async def new_page(self):
+            p = FakePage(self)
+            self.pages.append(p)
+            return p
+
+        async def close(self):
+            for p in self.pages:
+                p._closed = True
+
+        async def storage_state(self, indexed_db=True):
+            return {"cookies": [], "origins": []}
+
+        def on(self, _evt, _cb):
+            return None
+
+    class FakeBrowser:
+        def is_connected(self):
+            return True
+
+        async def new_context(self, **_kwargs):
+            return FakeContext(self)
+
+    class FakePersistentContext(FakeContext):
+        pass
+
+    class FakeChromium:
+        async def launch_persistent_context(self, user_data_dir, **kwargs):
+            Path(user_data_dir).mkdir(parents=True, exist_ok=True)
+            (Path(user_data_dir) / "swarm.lock").write_text("ok", encoding="utf-8")
+            return FakePersistentContext(FakeBrowser())
+
+    class FakePlaywright:
+        chromium = FakeChromium()
+
+        async def stop(self):
+            return None
+
+    class FakeAsyncPlaywright:
+        async def start(self):
+            return FakePlaywright()
+
+    monkeypatch.setattr(runtime_providers, "async_playwright", lambda: FakeAsyncPlaywright())
+    monkeypatch.setattr(
+        runtime_providers,
+        "resolve_geoip",
+        AsyncMock(return_value=GeoIpResult(exit_ip="", country_code="", timezone="", locale="", source="none")),
+    )
+
+    pool = runtime_providers.DesktopBrowserPool()
+    provider = create_provider_from_profile(
+        {
+            "kind": "cloakbrowser",
+            "connectionMode": "launch",
+            "executablePath": str(fake_exe),
+            "userDataDir": str(data_dir / "profiles" / "cloak-profile-01"),
+            "headless": True,
+            "fingerprintConfig": {"seedMode": "random_per_run", "geoipMode": "off", "webrtcMode": "off"},
+        },
+        pool=pool,
+        data_dir=data_dir,
+    )
+
+    from geefox_actuator.node_manager import NodeManagerStore
+
+    nm = NodeManagerStore(data_dir / "nm")
+    nm.set_runtime_status_provider(lambda: {"cloakbrowserInstalled": True, "cloakbrowserActive": True})
+    nm.set_package_enabled("builtin.cloakbrowser", True)
+
+    async def _scenario() -> None:
+        # 1) Pause & Resume inside DesktopTaskRunner running cloak.swarm_pool
+        wf_pause = {
+            "id": "wf_desk_pause",
+            "name": "Desktop Pause",
+            "nodes": [
+                {"id": "start", "slug": "start", "type": "flow.start", "label": "Start", "config": {"browserMode": "lazy"}},
+                {
+                    "id": "swarm1",
+                    "slug": "swarm1",
+                    "type": "cloak.swarm_pool",
+                    "label": "Swarm",
+                    "config": {"dispatchMode": "worker_pool", "items": [1, 2, 3, 4], "concurrency": 2},
+                },
+                {
+                    "id": "py1",
+                    "slug": "py1",
+                    "type": "code.script",
+                    "label": "Step",
+                    "parentId": "swarm1",
+                    "config": {
+                        "runtime": "purePython",
+                        "code": "import asyncio\nasync def run(ctx):\n    await asyncio.sleep(0.05)\n    return {'v': ctx.vars['$swarm']['item']}\n",
+                    },
+                },
+            ],
+            "edges": [{"id": "e1", "source": "start", "target": "swarm1"}],
+        }
+        exec_p = TaskExecution(record={"runId": "r_pause"}, request={})
+        exec_p.can_run.set()
+        pause_ack = asyncio.Event()
+        exec_p.on_pause_reached = pause_ack.set
+        runner_p = DesktopTaskRunner(exec_p, node_manager=nm, capture_step_frames=False)
+        sess_p = BrowserSession(provider=provider, artifact_dir=data_dir / "art_p")
+        task_p = asyncio.create_task(runner_p.run(wf_pause, session=sess_p))
+
+        await asyncio.sleep(0.03)
+        exec_p.can_run.clear()
+        exec_p.acknowledge_pause()
+        await asyncio.wait_for(pause_ack.wait(), timeout=3.0)
+        assert exec_p.active_steps == 0
+        exec_p.can_run.set()
+
+        res_p = await asyncio.wait_for(task_p, timeout=5.0)
+        assert res_p.status == "completed", res_p.error
+        await sess_p.close()
+        assert len(pool._isolated) == 0
+        eph_root = data_dir / "ephemeral-profiles"
+        assert not (eph_root.exists() and any(eph_root.iterdir()))
+
+        # 2) Stop / Cancel mid-run leaves zero _isolated and zero ephemeral-profiles dirs
+        wf_stop = {
+            "id": "wf_desk_stop",
+            "name": "Desktop Stop",
+            "nodes": [
+                {"id": "start", "slug": "start", "type": "flow.start", "label": "Start", "config": {"browserMode": "lazy"}},
+                {
+                    "id": "swarm1",
+                    "slug": "swarm1",
+                    "type": "cloak.swarm_pool",
+                    "label": "Swarm",
+                    "config": {"dispatchMode": "multi_identity", "instanceCount": 3, "concurrency": 3},
+                },
+                {
+                    "id": "py1",
+                    "slug": "py1",
+                    "type": "code.script",
+                    "label": "Hang",
+                    "parentId": "swarm1",
+                    "config": {
+                        "runtime": "purePython",
+                        "code": "import asyncio\nasync def run(ctx):\n    await asyncio.sleep(10)\n    return {'ok': True}\n",
+                    },
+                },
+            ],
+            "edges": [{"id": "e1", "source": "start", "target": "swarm1"}],
+        }
+        exec_s = TaskExecution(record={"runId": "r_stop"}, request={})
+        exec_s.can_run.set()
+        runner_s = DesktopTaskRunner(exec_s, node_manager=nm, capture_step_frames=False)
+        sess_s = BrowserSession(provider=provider, artifact_dir=data_dir / "art_s")
+        task_s = asyncio.create_task(runner_s.run(wf_stop, session=sess_s))
+        while len(pool._isolated) < 3:
+            await asyncio.sleep(0.01)
+        runner_s.request_stop()
+        task_s.cancel()
+        res_s = await asyncio.wait_for(task_s, timeout=5.0)
+        assert res_s.status == "stopped"
+        await sess_s.close()
+        assert len(pool._isolated) == 0
+        assert not (eph_root.exists() and any(eph_root.iterdir()))
+
+    asyncio.run(_scenario())
+
+
+
+

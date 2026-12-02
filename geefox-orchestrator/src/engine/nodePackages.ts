@@ -236,3 +236,66 @@ export function findPackageForTarget(packages: NodePackageMeta[] | undefined, ta
   if (!packages?.length || !target) return undefined;
   return packages.find((p) => p.id === target || p.nodeTypes.includes(target));
 }
+
+export interface CloakProfileRecord {
+  slug: string;
+  name: string;
+  seed: number;
+  platform: string;
+  note?: string;
+  path: string;
+  createdAt?: string | null;
+  lastUsedAt?: string | null;
+  sizeBytes?: number;
+  locked?: boolean;
+}
+
+export interface CloakProfileListResponse {
+  vaultDir: string;
+  profiles: CloakProfileRecord[];
+}
+
+export async function fetchCloakProfiles(signal?: AbortSignal): Promise<CloakProfileListResponse> {
+  const response = await checkedResponse(await fetch(`${API}/node-manager/cloak/profiles`, {
+    signal,
+    cache: "no-store",
+  }));
+  return response.json();
+}
+
+export async function createCloakProfile(payload: {
+  name: string;
+  seed?: number | null;
+  platform?: string;
+  note?: string;
+}): Promise<CloakProfileListResponse & { profile: CloakProfileRecord }> {
+  const response = await checkedResponse(await fetch(`${API}/node-manager/cloak/profiles`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  }));
+  return response.json();
+}
+
+export async function resetCloakProfileSeed(
+  slug: string,
+  seed?: number | null,
+): Promise<CloakProfileListResponse & { profile: CloakProfileRecord }> {
+  const response = await checkedResponse(await fetch(
+    `${API}/node-manager/cloak/profiles/${encodeURIComponent(slug)}/reset-seed`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(seed != null ? { seed } : {}),
+    },
+  ));
+  return response.json();
+}
+
+export async function deleteCloakProfile(slug: string): Promise<CloakProfileListResponse> {
+  const response = await checkedResponse(await fetch(
+    `${API}/node-manager/cloak/profiles/${encodeURIComponent(slug)}`,
+    { method: "DELETE" },
+  ));
+  return response.json();
+}
