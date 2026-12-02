@@ -246,3 +246,6 @@ GeeFox Desktop 是一款开箱即用的跨平台桌面应用，将 **可视化�
 
 商业授权与合作咨询：`feedback@geefox.org` · [https://geefox.org](https://geefox.org)  
 Copyright (c) 2026 Yansong Zhu (朱岩松). All rights reserved.
+
+## 推广致谢
+[Linux.do](https://linux.do/)
