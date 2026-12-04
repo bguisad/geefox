@@ -552,7 +552,7 @@ class ActuatorToolkit:
         if self._local_session is not None:
             return False
         try:
-            async with httpx.AsyncClient(timeout=2.5) as client:
+            async with httpx.AsyncClient(timeout=2.5, trust_env=False) as client:
                 resp = await client.put(self._lease_url(self.session_id))
                 resp.raise_for_status()
         except httpx.HTTPError:
@@ -568,7 +568,7 @@ class ActuatorToolkit:
         return f"{self.actuator_url}/sessions/{session_id}/leases/{self._lease_id}"
 
     async def _renew_leases(self) -> None:
-        async with httpx.AsyncClient(timeout=3.0) as client:
+        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
             while True:
                 await asyncio.sleep(12)
                 await asyncio.gather(*(client.put(self._lease_url(sid)) for sid in self._remote_leases),
@@ -586,7 +586,7 @@ class ActuatorToolkit:
                 await self._lease_task
             self._lease_task = None
         if self._remote_leases:
-            async with httpx.AsyncClient(timeout=3.0) as client:
+            async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
                 await asyncio.gather(*(client.delete(self._lease_url(sid)) for sid in self._remote_leases),
                                      return_exceptions=True)
             self._remote_leases.clear()
@@ -764,7 +764,7 @@ class ActuatorToolkit:
                 "preserveBrowserState": True,
                 "reopenCurrentUrl": reopen,
             }
-            async with httpx.AsyncClient(timeout=25.0) as client:
+            async with httpx.AsyncClient(timeout=25.0, trust_env=False) as client:
                 resp = await client.put(f"{self.actuator_url}/sessions/{self.session_id}/proxy", json=body)
                 if not resp.is_success:
                     try:
@@ -828,7 +828,7 @@ class ActuatorToolkit:
 
         async def _attempt_recon(payload: dict[str, Any]) -> dict[str, Any]:
             if is_remote:
-                async with httpx.AsyncClient(timeout=45.0) as client:
+                async with httpx.AsyncClient(timeout=45.0, trust_env=False) as client:
                     resp = await client.post(f"{self.actuator_url}/sessions/{self.session_id}/recon", json=payload)
                     if not resp.is_success:
                         try:
@@ -902,7 +902,7 @@ class ActuatorToolkit:
                     last_proxy_err = cand_exc
             if succeeded_report is None:
                 with suppress(Exception):
-                    async with httpx.AsyncClient(timeout=10.0) as client:
+                    async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
                         await client.put(
                             f"{self.actuator_url}/sessions/{self.session_id}/proxy",
                             json={"mode": "direct"},
@@ -994,7 +994,7 @@ class ActuatorToolkit:
 
         mini_wf = {"version": "1.0", "id": "probe_wf", "name": "Probe", "nodes": [step_node], "edges": []}
         if await self._use_remote_actuator():
-            async with httpx.AsyncClient(timeout=35.0) as client:
+            async with httpx.AsyncClient(timeout=35.0, trust_env=False) as client:
                 await client.post(
                     f"{self.actuator_url}/sessions/{self.session_id}/step",
                     json={"workflow": mini_wf, "nodeId": "_probe"},
@@ -1018,7 +1018,7 @@ class ActuatorToolkit:
             "nth": "all",
         }
         if await self._use_remote_actuator():
-            async with httpx.AsyncClient(timeout=20.0) as client:
+            async with httpx.AsyncClient(timeout=20.0, trust_env=False) as client:
                 resp = await client.post(
                     f"{self.actuator_url}/sessions/{self.session_id}/test-locator",
                     json={"locator": loc, "captureScreenshot": True},
@@ -1088,7 +1088,7 @@ class ActuatorToolkit:
             trace, recovery = await runner.replay_single_step(self.graph.workflow, node_id, sess, checkpoint)
             raw = trace.model_dump()
         else:
-            async with httpx.AsyncClient(timeout=55.0) as client:
+            async with httpx.AsyncClient(timeout=55.0, trust_env=False) as client:
                 resp = await client.post(
                     f"{self.actuator_url}/sessions/{self.session_id}/replay-step",
                     json={"workflow": self.graph.snapshot_dict(), "nodeId": node_id, "checkpointId": checkpoint_id},
@@ -1240,7 +1240,7 @@ class ActuatorToolkit:
 
         if await self._use_remote_actuator():
             self._debug_runner = None
-            async with httpx.AsyncClient(timeout=run_timeout) as client:
+            async with httpx.AsyncClient(timeout=run_timeout, trust_env=False) as client:
                 resp = await client.post(
                     f"{self.actuator_url}/runs",
                     json={

@@ -230,7 +230,7 @@ class CanvasGraphBuilder:
             raise ValueError("A non-empty node ID is required.")
 
         by_id = {n.id: n for n in self.workflow.nodes}
-        existing = by_id.get(node_id) or next((n for n in self.workflow.nodes if n.slug == clean_slug), None)
+        existing = by_id.get(node_id)
         if existing and existing.type == node_type and existing.packageDigest and existing.packageDigest != spec.get("digest"):
             raise ValueError(f"节点「{existing.label}」需要重新安装原始版本 {node_type}。")
         base_config = existing.config if existing and existing.type == node_type else copy.deepcopy(spec.get("defaultConfig", {}))

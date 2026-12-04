@@ -378,3 +378,43 @@ def test_geoip_db_manager_download_validate_and_delete(tmp_path: Path) -> None:
         close_cached_mmdb_readers()
         server.shutdown()
         server.server_close()
+
+
+def test_resolve_geoip_uses_proxy_spec_and_socks4_bridge(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    monkeypatch.setattr("geefox_actuator.browser.geoip.Path.home", lambda: tmp_path / "home")
+
+    http_spec = ProxySpec(protocol="http", host="2001:db8::1", port=8080, username="u@1", password="p:1")
+    assert http_spec.as_url() == "http://u%401:p%3A1@[2001:db8::1]:8080"
+
+    seen_urls: list[str | None] = []
+
+    async def fake_online_geoip(proxy_url: str | None = None, *, timeout_seconds: float = 5.0) -> GeoIpResult:
+        seen_urls.append(proxy_url)
+        return GeoIpResult(exit_ip="198.51.100.77", country_code="US", timezone="America/New_York", locale="en-US", source="online")
+
+    @asynccontextmanager
+    async def fake_httpx_proxy_url(spec: ProxySpec | None):
+        if spec and spec.protocol == "socks4":
+            yield "http://127.0.0.1:49999"
+        else:
+            yield spec.as_url() if spec else None
+
+    monkeypatch.setattr("geefox_actuator.browser.geoip._resolve_online_geoip", fake_online_geoip)
+    monkeypatch.setattr("geefox_actuator.browser.geoip.httpx_proxy_url", fake_httpx_proxy_url)
+
+    async def _run() -> None:
+        res_http = await resolve_geoip(http_spec, data_dir=tmp_path, force_refresh=True)
+        assert res_http.exit_ip == "198.51.100.77"
+        socks4_spec = ProxySpec(protocol="socks4", host="127.0.0.1", port=1080)
+        res_s4 = await resolve_geoip(socks4_spec, data_dir=tmp_path, force_refresh=True)
+        assert res_s4.country_code == "US"
+
+    asyncio.run(_run())
+    assert seen_urls == [
+        "http://u%401:p%3A1@[2001:db8::1]:8080",
+        "http://127.0.0.1:49999",
+    ]
+

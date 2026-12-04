@@ -60,6 +60,10 @@ class ProxySpec:
     def display_label(self) -> str:
         return self.name or f"{self.protocol.upper()} {self.host}:{self.port}"
 
+    def as_url(self) -> str:
+        """Return an httpx-compatible proxy URL for non-SOCKS4 transports."""
+        return proxy_spec_to_httpx_url(self)
+
     def to_summary_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,

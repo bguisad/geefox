@@ -879,7 +879,117 @@ def test_swarm_stop_and_cancel_zero_orphaned_ephemeral_dirs(tmp_path: Path) -> N
         assert res2.status == "stopped"
         assert prov2.tracker.active_sessions == 0
         eph2 = data2 / "ephemeral-profiles"
-        assert not (eph2.exists() and any(eph2.iterdir()))
+        assert len(eph2_check := list(eph2.iterdir())) == 0 if eph2.exists() else True
         await sess2.close()
+
+    asyncio.run(_run())
+
+
+def test_swarm_worker_launch_failure_retries_records_errors_and_honors_failfast(tmp_path: Path) -> None:
+    nm = _setup_cloak_nm(tmp_path, cap=4)
+
+    class _FlakyLaunchProvider(_SwarmFakeProvider):
+        def __init__(self, data_dir: Path, *, fail_times: int, **kwargs: Any) -> None:
+            super().__init__(data_dir, **kwargs)
+            self.fail_times = fail_times
+            if not hasattr(self.tracker, "launch_attempts"):
+                self.tracker.launch_attempts = 0  # type: ignore[attr-defined]
+
+        def spawn_isolated(self, **kwargs: Any) -> _FlakyLaunchProvider:
+            self.tracker.spawn_calls.append(dict(kwargs))
+            merged = merge_fingerprint_configs(self.fingerprint_config, kwargs.get("fingerprint_config"))
+            child = _FlakyLaunchProvider(
+                self.data_dir,
+                fail_times=self.fail_times,
+                tracker=self.tracker,
+                fingerprint_config=merged,
+                user_data_dir=kwargs.get("user_data_dir"),
+                force_ephemeral=bool(kwargs.get("force_ephemeral", True)),
+                default_profile_name=kwargs.get("profile_name"),
+            )
+            self.tracker.child_providers.append(child)
+            return child
+
+        async def new_context(self, **context_kwargs: Any) -> _SwarmFakeContext:
+            self.tracker.launch_attempts += 1  # type: ignore[attr-defined]
+            attempt_no = int(self.tracker.launch_attempts)  # type: ignore[attr-defined]
+            if attempt_no <= self.fail_times:
+                raise RuntimeError(f"proxy bootstrap failed attempt {attempt_no}")
+            return await super().new_context(**context_kwargs)
+
+    def _make_wf(dispatch_mode: str, *, retry_on_error: int, fail_fast: bool) -> GFlowWorkflow:
+        return GFlowWorkflow.model_validate(
+            {
+                "id": f"wf_launch_{dispatch_mode}_{retry_on_error}_{fail_fast}",
+                "name": "Launch Failure Accounting",
+                "nodes": [
+                    {"id": "start", "slug": "start", "type": "flow.start", "label": "Start", "config": {"browserMode": "lazy"}},
+                    {
+                        "id": "swarm1",
+                        "slug": "swarm1",
+                        "type": "cloak.swarm_pool",
+                        "label": "Swarm",
+                        "config": {
+                            "dispatchMode": dispatch_mode,
+                            "items": ["only_one"],
+                            "concurrency": 1,
+                            "retryOnError": retry_on_error,
+                            "failFast": fail_fast,
+                            "collectFrom": "py1",
+                        },
+                    },
+                    {
+                        "id": "py1",
+                        "slug": "py1",
+                        "type": "code.script",
+                        "label": "Run",
+                        "parentId": "swarm1",
+                        "config": {
+                            "runtime": "purePython",
+                            "code": "async def run(ctx):\n    return {'ok': True, 'attempt': ctx.vars['$swarm']['attempt']}\n",
+                        },
+                    },
+                ],
+                "edges": [{"id": "e1", "source": "start", "target": "swarm1"}],
+            }
+        )
+
+    async def _run() -> None:
+        runner = ActuatorRunner(node_manager=nm, capture_step_frames=False)
+
+        for mode in ("worker_pool", "per_item"):
+            # 1) Retry succeeds on 2nd attempt after initial _open_worker_session failure
+            prov_rec = _FlakyLaunchProvider(tmp_path / f"rec_{mode}", fail_times=1)
+            sess_rec = BrowserSession(provider=prov_rec, artifact_dir=tmp_path / f"art_rec_{mode}")
+            res_rec = await runner.run(_make_wf(mode, retry_on_error=1, fail_fast=False), session=sess_rec)
+            assert res_rec.status == "completed", res_rec.error
+            out_rec = res_rec.nodeOutputs["swarm1"]
+            assert out_rec["succeeded"] == 1
+            assert out_rec["failed"] == 0
+            assert out_rec["errors"] == []
+            assert out_rec["collected"] == [{"ok": True, "attempt": 2}]
+            await sess_rec.close()
+
+            # 2) Permanent _open_worker_session failure with failFast=False increments failed & errors
+            prov_err = _FlakyLaunchProvider(tmp_path / f"err_{mode}", fail_times=5)
+            sess_err = BrowserSession(provider=prov_err, artifact_dir=tmp_path / f"art_err_{mode}")
+            res_err = await runner.run(_make_wf(mode, retry_on_error=0, fail_fast=False), session=sess_err)
+            assert res_err.status == "completed", res_err.error
+            out_err = res_err.nodeOutputs["swarm1"]
+            assert out_err["succeeded"] == 0
+            assert out_err["failed"] == 1
+            assert len(out_err["errors"]) == 1
+            assert "proxy bootstrap failed attempt 1" in out_err["errors"][0]["error"]
+            assert prov_err.tracker.active_sessions == 0
+            await sess_err.close()
+
+            # 3) _open_worker_session failure with failFast=True fails the workflow
+            prov_ff = _FlakyLaunchProvider(tmp_path / f"ff_{mode}", fail_times=5)
+            sess_ff = BrowserSession(provider=prov_ff, artifact_dir=tmp_path / f"art_ff_{mode}")
+            res_ff = await runner.run(_make_wf(mode, retry_on_error=0, fail_fast=True), session=sess_ff)
+            assert res_ff.status == "failed"
+            assert "proxy bootstrap failed attempt 1" in (res_ff.error or "")
+            assert prov_ff.tracker.active_sessions == 0
+            await sess_ff.close()
 
     asyncio.run(_run())

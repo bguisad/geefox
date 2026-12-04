@@ -431,6 +431,8 @@ export function BrowserPreview() {
 
   useEffect(() => () => {
     window.clearTimeout(scrollTimer.current);
+    scrollTimer.current = undefined;
+    pendingScroll.current = null;
     clearPointerRelay();
     queuedActions.current = queuedActions.current.filter(isPointerRelease);
   }, [clearPointerRelay, sessionId]);

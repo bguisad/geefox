@@ -1735,7 +1735,7 @@ class ActuatorRunner:
                 elif unwrapped is not None:
                     collected_by_index[item_idx] = [unwrapped]
 
-        async def _emit_progress(worker_sess: BrowserSession, slot: int, item_idx: int) -> None:
+        async def _emit_progress(worker_sess: BrowserSession | None, slot: int, item_idx: int) -> None:
             nonlocal completed_count
             async with progress_lock:
                 completed_count += 1
@@ -1744,7 +1744,7 @@ class ActuatorRunner:
                 ActuatorEvent(
                     event="loop.iteration",
                     runId=run_id,
-                    sessionId=worker_sess.session_id,
+                    sessionId=worker_sess.session_id if worker_sess is not None else session.session_id,
                     nodeId=node.id,
                     slug=node.slug,
                     output={"index": idx_now, "total": len(task_items), "slot": slot, "itemIndex": item_idx},
@@ -1800,29 +1800,31 @@ class ActuatorRunner:
                         item_done = False
                         while not item_done and not self._stop_requested and not abort_event.is_set():
                             await self._wait_if_paused()
-                            if (
-                                worker_sess is None
-                                or (rotate_every > 0 and session_processed >= rotate_every)
-                            ):
-                                if session_stack is not None:
-                                    await session_stack.aclose()
-                                    session_stack = None
-                                    worker_sess = None
-                                    session_processed = 0
-                                    rotation_epoch += 1
-                                session_stack = AsyncExitStack()
-                                await session_stack.__aenter__()
-                                seq_idx = slot + rotation_epoch * effective_concurrency
-                                worker_sess, identity_meta = await _open_worker_session(
-                                    session_stack, slot, seq_idx, exclude_seeds=exclude_seeds
-                                )
-                                last_meta = dict(identity_meta)
-                                if identity_meta.get("seed") is not None:
-                                    exclude_seeds.add(int(identity_meta["seed"]))
-
                             attempt += 1
                             target_traces = traces if is_step_debug else slot_traces
                             try:
+                                if (
+                                    worker_sess is None
+                                    or (rotate_every > 0 and session_processed >= rotate_every)
+                                ):
+                                    if session_stack is not None:
+                                        with suppress(BaseException):
+                                            await session_stack.aclose()
+                                        session_stack = None
+                                        worker_sess = None
+                                        identity_meta = {}
+                                        session_processed = 0
+                                        rotation_epoch += 1
+                                    session_stack = AsyncExitStack()
+                                    await session_stack.__aenter__()
+                                    seq_idx = slot + rotation_epoch * effective_concurrency
+                                    worker_sess, identity_meta = await _open_worker_session(
+                                        session_stack, slot, seq_idx, exclude_seeds=exclude_seeds
+                                    )
+                                    last_meta = dict(identity_meta)
+                                    if identity_meta.get("seed") is not None:
+                                        exclude_seeds.add(int(identity_meta["seed"]))
+
                                 assert worker_sess is not None
                                 await _run_item_once(
                                     worker_sess,
@@ -1847,14 +1849,24 @@ class ActuatorRunner:
                                 last_err_msg = str(exc)
                                 if attempt <= retry_on_error:
                                     if session_stack is not None:
-                                        await session_stack.aclose()
+                                        with suppress(BaseException):
+                                            await session_stack.aclose()
                                         session_stack = None
                                         worker_sess = None
+                                        identity_meta = {}
                                         session_processed = 0
                                         rotation_epoch += 1
                                     continue
+                                if worker_sess is None and session_stack is not None:
+                                    with suppress(BaseException):
+                                        await session_stack.aclose()
+                                    session_stack = None
+                                    identity_meta = {}
+                                    session_processed = 0
+                                    rotation_epoch += 1
                                 slot_processed += 1
-                                session_processed += 1
+                                if worker_sess is not None:
+                                    session_processed += 1
                                 slot_failed += 1
                                 async with progress_lock:
                                     failed_count += 1
@@ -1868,8 +1880,7 @@ class ActuatorRunner:
                                         }
                                     )
                                 _trigger_abort(exc)
-                                if worker_sess is not None:
-                                    await _emit_progress(worker_sess, slot, item_idx)
+                                await _emit_progress(worker_sess, slot, item_idx)
                                 item_done = True
                 finally:
                     if session_stack is not None:
@@ -1937,15 +1948,17 @@ class ActuatorRunner:
                             await self._wait_if_paused()
                             attempts_used += 1
                             seq_idx = item_idx + (attempts_used - 1) * max(1, len(task_items))
-                            async with AsyncExitStack() as stack:
-                                worker_sess, identity_meta = await _open_worker_session(
-                                    stack, slot, seq_idx, exclude_seeds=exclude_seeds
-                                )
-                                last_meta = dict(identity_meta)
-                                if identity_meta.get("seed") is not None:
-                                    exclude_seeds.add(int(identity_meta["seed"]))
-                                target_traces = traces if is_step_debug else item_traces
-                                try:
+                            worker_sess: BrowserSession | None = None
+                            identity_meta: dict[str, Any] = {}
+                            target_traces = traces if is_step_debug else item_traces
+                            try:
+                                async with AsyncExitStack() as stack:
+                                    worker_sess, identity_meta = await _open_worker_session(
+                                        stack, slot, seq_idx, exclude_seeds=exclude_seeds
+                                    )
+                                    last_meta = dict(identity_meta)
+                                    if identity_meta.get("seed") is not None:
+                                        exclude_seeds.add(int(identity_meta["seed"]))
                                     await _run_item_once(
                                         worker_sess,
                                         identity_meta,
@@ -1961,26 +1974,26 @@ class ActuatorRunner:
                                         succeeded_count += 1
                                     await _emit_progress(worker_sess, slot, item_idx)
                                     break
-                                except (asyncio.CancelledError, StepReached):
-                                    raise
-                                except Exception as exc:
-                                    last_err_msg = str(exc)
-                                    if attempts_used <= retry_on_error:
-                                        continue
-                                    async with progress_lock:
-                                        failed_count += 1
-                                        error_records.append(
-                                            {
-                                                "index": item_idx,
-                                                "workerId": worker_id,
-                                                "slot": slot,
-                                                "seed": identity_meta.get("seed"),
-                                                "error": str(exc),
-                                            }
-                                        )
-                                    _trigger_abort(exc)
-                                    await _emit_progress(worker_sess, slot, item_idx)
-                                    break
+                            except (asyncio.CancelledError, StepReached):
+                                raise
+                            except Exception as exc:
+                                last_err_msg = str(exc)
+                                if attempts_used <= retry_on_error:
+                                    continue
+                                async with progress_lock:
+                                    failed_count += 1
+                                    error_records.append(
+                                        {
+                                            "index": item_idx,
+                                            "workerId": worker_id,
+                                            "slot": slot,
+                                            "seed": identity_meta.get("seed"),
+                                            "error": str(exc),
+                                        }
+                                    )
+                                _trigger_abort(exc)
+                                await _emit_progress(worker_sess, slot, item_idx)
+                                break
                     finally:
                         slot_pool.put_nowait(slot)
                         summary = {
@@ -2027,6 +2040,21 @@ class ActuatorRunner:
             for res_item in results:
                 if isinstance(res_item, StepReached):
                     raise res_item
+            for res_item in results:
+                if isinstance(res_item, Exception) and not isinstance(res_item, asyncio.CancelledError):
+                    async with progress_lock:
+                        failed_count += 1
+                        error_records.append(
+                            {
+                                "index": -1,
+                                "workerId": "swarm_task",
+                                "slot": -1,
+                                "seed": None,
+                                "error": str(res_item),
+                            }
+                        )
+                    if first_fatal_error is None:
+                        first_fatal_error = res_item
         finally:
             for t in tasks:
                 if not t.done():

@@ -394,3 +394,63 @@ def test_agent_preference_combinations(
         asyncio.run(_run())
     finally:
         srv.stop()
+
+
+def test_build_agent_system_prompt_includes_step4_when_auto_quality_enabled() -> None:
+    from geefox_agent.agent import build_agent_system_prompt
+
+    wf = {"id": "wf_step4", "name": "Step4", "nodes": [], "edges": [], "inputs": [], "stateSchema": []}
+    prompt_on = build_agent_system_prompt(wf, auto_quality_test=True)
+    assert "{quality_step_rules}" not in prompt_on
+    assert "4. **真机试跑闭环验证与自愈**：" in prompt_on
+    assert "actuator_review_output" in prompt_on
+
+    prompt_off = build_agent_system_prompt(wf, auto_quality_test=False)
+    assert "4. **按用户偏好跳过自动测试" in prompt_off
+
+
+def test_all_actuator_httpx_clients_disable_trust_env() -> None:
+    import ast
+
+    for rel_path in (
+        REPO_ROOT / "geefox-agent" / "src" / "geefox_agent" / "agent.py",
+        REPO_ROOT / "geefox-agent" / "src" / "geefox_agent" / "toolkit.py",
+    ):
+        tree = ast.parse(rel_path.read_text(encoding="utf-8"), filename=str(rel_path))
+        found = 0
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if isinstance(func, ast.Attribute) and func.attr == "AsyncClient":
+                found += 1
+                kw = {k.arg: k.value for k in node.keywords if k.arg}
+                assert "trust_env" in kw, f"{rel_path.name}:{node.lineno} missing trust_env=False"
+                assert isinstance(kw["trust_env"], ast.Constant) and kw["trust_env"].value is False, (
+                    f"{rel_path.name}:{node.lineno} expected trust_env=False"
+                )
+        assert found > 0
+
+
+def test_graph_builder_upsert_node_slug_collision_does_not_overwrite_distinct_node() -> None:
+    builder = CanvasGraphBuilder({"id": "wf_slug", "name": "SlugTest", "nodes": [], "edges": []})
+    n1, _ = builder.upsert_node("node_alpha", "data.transform", label="第一个")
+    n2, _ = builder.upsert_node("node_beta", "data.transform", label="第二个", slug=n1["slug"])
+
+    assert n1["id"] == "node_alpha"
+    assert n2["id"] == "node_beta"
+    assert n1["slug"] != n2["slug"]
+    assert n2["slug"] == f"{n1['slug']}_2"
+
+    # Non-ASCII IDs falling back to defaultSlug must also create separate nodes instead of colliding
+    c1, _ = builder.upsert_node("步骤一", "data.transform", label="中文一")
+    c2, _ = builder.upsert_node("步骤二", "data.transform", label="中文二")
+    assert len({c1["id"], c2["id"], n1["id"], n2["id"]}) == 4
+    assert c1["slug"] != c2["slug"]
+
+    # Same node_id updates in place
+    updated, _ = builder.upsert_node("node_alpha", "data.transform", label="第一个已更新")
+    assert updated["id"] == "node_alpha"
+    assert updated["slug"] == n1["slug"]
+    assert updated["label"] == "第一个已更新"
+

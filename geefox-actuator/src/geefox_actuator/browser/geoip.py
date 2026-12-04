@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import ipaddress
@@ -18,6 +19,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from geefox_actuator.browser.mmdb import MMDBReader, validate_mmdb_file
+from geefox_actuator.browser.proxy import ProxySpec, httpx_proxy_url
 
 logger = logging.getLogger(__name__)
 
@@ -399,35 +401,40 @@ async def resolve_geoip(
             source="proxy_cache",
         )
 
-    effective_proxy_url = str(proxy_url or "").strip() or None
-    if effective_proxy_url is None and proxy_spec is not None and hasattr(proxy_spec, "as_url"):
-        effective_proxy_url = proxy_spec.as_url()
-
+    explicit_proxy_url = str(proxy_url or "").strip() or None
     deadline = time.monotonic() + max(0.5, timeout_seconds)
     discovered_ip: str | None = None
 
-    db_path = find_offline_geoip_db(data_dir)
-    if db_path is not None:
-        discovered_ip = await resolve_exit_ip(
-            effective_proxy_url, timeout_seconds=max(0.5, deadline - time.monotonic())
-        )
-        if discovered_ip:
-            cc, tz = await asyncio.to_thread(_lookup_offline_mmdb, db_path, discovered_ip)
-            if cc or tz:
-                return GeoIpResult(
-                    exit_ip=discovered_ip,
-                    country_code=cc,
-                    timezone=tz,
-                    locale=country_to_locale(cc),
-                    source="offline_mmdb",
-                )
+    async with AsyncExitStack() as stack:
+        effective_proxy_url = explicit_proxy_url
+        if effective_proxy_url is None and proxy_spec is not None:
+            if isinstance(proxy_spec, ProxySpec):
+                effective_proxy_url = await stack.enter_async_context(httpx_proxy_url(proxy_spec))
+            elif hasattr(proxy_spec, "as_url"):
+                effective_proxy_url = str(proxy_spec.as_url() or "").strip() or None
 
-    remaining = max(0.5, deadline - time.monotonic())
-    online_res = await _resolve_online_geoip(effective_proxy_url, timeout_seconds=remaining)
-    if online_res.exit_ip or online_res.timezone or online_res.country_code:
-        if not online_res.exit_ip and discovered_ip:
-            online_res.exit_ip = discovered_ip
-        return online_res
+        db_path = find_offline_geoip_db(data_dir)
+        if db_path is not None:
+            discovered_ip = await resolve_exit_ip(
+                effective_proxy_url, timeout_seconds=max(0.5, deadline - time.monotonic())
+            )
+            if discovered_ip:
+                cc, tz = await asyncio.to_thread(_lookup_offline_mmdb, db_path, discovered_ip)
+                if cc or tz:
+                    return GeoIpResult(
+                        exit_ip=discovered_ip,
+                        country_code=cc,
+                        timezone=tz,
+                        locale=country_to_locale(cc),
+                        source="offline_mmdb",
+                    )
+
+        remaining = max(0.5, deadline - time.monotonic())
+        online_res = await _resolve_online_geoip(effective_proxy_url, timeout_seconds=remaining)
+        if online_res.exit_ip or online_res.timezone or online_res.country_code:
+            if not online_res.exit_ip and discovered_ip:
+                online_res.exit_ip = discovered_ip
+            return online_res
 
     if discovered_ip:
         return GeoIpResult(exit_ip=discovered_ip, source="online")

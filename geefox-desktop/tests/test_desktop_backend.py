@@ -2887,5 +2887,162 @@ def test_desktop_cloak_swarm_pause_resume_stop_and_zero_ephemeral_leaks(tmp_path
     asyncio.run(_scenario())
 
 
+def test_db_connection_exit_propagates_commit_error_and_preserves_original_error_on_rollback_fail() -> None:
+    from backend.db_adapter import DBConnection
+
+    class _FakeRawConn:
+        def __init__(self, *, commit_exc=None, rollback_exc=None) -> None:
+            self.commit_exc = commit_exc
+            self.rollback_exc = rollback_exc
+            self.rolled_back = False
+
+        def commit(self) -> None:
+            if self.commit_exc is not None:
+                raise self.commit_exc
+
+        def rollback(self) -> None:
+            self.rolled_back = True
+            if self.rollback_exc is not None:
+                raise self.rollback_exc
+
+    with pytest.raises(RuntimeError, match="disk I/O error"):
+        with DBConnection(_FakeRawConn(commit_exc=RuntimeError("disk I/O error")), engine="sqlite"):
+            pass
+
+    raw_rb = _FakeRawConn(rollback_exc=RuntimeError("rollback boom"))
+    with pytest.raises(ValueError, match="original failure"):
+        with DBConnection(raw_rb, engine="sqlite"):
+            raise ValueError("original failure")
+    assert raw_rb.rolled_back is True
+
+
+def test_mysql_remote_connection_uses_verified_ssl_context(monkeypatch) -> None:
+    import ssl
+    import types
+    from backend.db_adapter import _open_remote_connection
+
+    captured_kwargs: dict[str, object] = {}
+
+    def _fake_connect(**kwargs):
+        captured_kwargs.update(kwargs)
+        return SimpleNamespace(close=lambda: None)
+
+    fake_pymysql = types.ModuleType("pymysql")
+    fake_pymysql.connect = _fake_connect  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pymysql", fake_pymysql)
+
+    _open_remote_connection(
+        {
+            "engine": "mysql",
+            "host": "db.example.com",
+            "port": 3306,
+            "database": "geefox",
+            "username": "gf",
+            "password": "pw",
+            "ssl": True,
+        }
+    )
+    ssl_ctx = captured_kwargs.get("ssl")
+    assert isinstance(ssl_ctx, ssl.SSLContext)
+    assert ssl_ctx.verify_mode == ssl.CERT_REQUIRED
+    assert ssl_ctx.check_hostname is True
+
+
+def test_desktop_scheduler_loop_survives_transient_error_and_isolates_failing_schedule(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
+    from backend.scheduler import DesktopScheduler
+
+    class _FakeQueue:
+        def __init__(self) -> None:
+            self.accepting = True
+            self.kicked = 0
+
+        def kick(self) -> None:
+            self.kicked += 1
+
+    store = DesktopStore(tmp_path / "sched_resilience")
+    queue = _FakeQueue()
+    sched = DesktopScheduler(store=store, queue=queue, browsers=SimpleNamespace(), max_sleep_sec=1.0)  # type: ignore[arg-type]
+
+    # 1. _loop recovers from a transient exception in _dispatch_due_once instead of terminating permanently
+    calls = 0
+    recovered_event: asyncio.Event | None = None
+
+    def _flaky_dispatch(*, now=None, kick: bool = True) -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("transient db blip")
+        if recovered_event is not None:
+            recovered_event.set()
+        sched._stopping = True
+        return 0
+
+    sched._dispatch_due_once = _flaky_dispatch  # type: ignore[method-assign]
+
+    async def _run_loop_recovery() -> None:
+        nonlocal recovered_event
+        recovered_event = asyncio.Event()
+        sched._stopping = False
+        task = asyncio.create_task(sched._loop())
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        sched._wakeup.set()
+        await asyncio.wait_for(recovered_event.wait(), timeout=3.0)
+        await asyncio.wait_for(task, timeout=3.0)
+
+    asyncio.run(_run_loop_recovery())
+    assert calls >= 2
+
+    # 2. _dispatch_due_once isolates an unexpected error on one schedule so others still dispatch
+    class _StubStore:
+        def __init__(self) -> None:
+            self.enqueued: list[str] = []
+
+        def scheduler_settings(self) -> dict:
+            return {"detectSleepWakeMisfire": False}
+
+        def list_due_schedules(self, _now_iso: str) -> list[dict]:
+            return [
+                {
+                    "id": "sch_bad",
+                    "name": "Bad",
+                    "ruleId": "r_bad",
+                    "mode": "interval",
+                    "config": {"every": 5, "unit": "minutes"},
+                    "overlapPolicy": "queue",
+                },
+                {
+                    "id": "sch_good",
+                    "name": "Good",
+                    "ruleId": "r_good",
+                    "mode": "interval",
+                    "config": {"every": 5, "unit": "minutes"},
+                    "overlapPolicy": "queue",
+                },
+            ]
+
+        def has_active_run_for_schedule(self, _sid: str) -> bool:
+            return False
+
+        def get_earliest_next_run_at(self):
+            return None
+
+    stub_store = _StubStore()
+    sched2 = DesktopScheduler(store=stub_store, queue=queue, browsers=SimpleNamespace(), max_sleep_sec=1.0)  # type: ignore[arg-type]
+
+    def _enqueue_side_effect(sch: dict, *, advance_schedule: bool, now=None, kick: bool = False):
+        if sch["id"] == "sch_bad":
+            raise RuntimeError("corrupted rule payload")
+        stub_store.enqueued.append(sch["id"])
+        return {"runId": "run_ok"}
+
+    sched2._enqueue_schedule_run = _enqueue_side_effect  # type: ignore[method-assign]
+    dispatched = sched2._dispatch_due_once(now=datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc), kick=False)
+    assert dispatched == 1
+    assert stub_store.enqueued == ["sch_good"]
+
+
+
 
 

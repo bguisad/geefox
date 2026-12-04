@@ -1034,22 +1034,34 @@ class DesktopScheduler:
                     catchup_idx += 1
 
     async def _loop(self) -> None:
-        try:
-            while not self._stopping:
-                self._wakeup.clear()
+        consecutive_errors = 0
+        while not self._stopping:
+            self._wakeup.clear()
+            try:
                 async with self._dispatch_lock:
                     dispatched = await asyncio.to_thread(self._dispatch_due_once, kick=False)
                     if dispatched > 0:
                         self.queue.kick()
-                wait_sec = self._compute_wait_seconds()
-                try:
-                    await asyncio.wait_for(self._wakeup.wait(), timeout=wait_sec)
-                except asyncio.TimeoutError:
-                    continue
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("DesktopScheduler loop crashed unexpectedly")
+                wait_sec = await asyncio.to_thread(self._compute_wait_seconds)
+                consecutive_errors = 0
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                consecutive_errors += 1
+                wait_sec = min(30.0, float(2 ** min(consecutive_errors, 5)))
+                log.exception(
+                    "DesktopScheduler loop tick failed (consecutive=%d); retrying in %.1fs",
+                    consecutive_errors,
+                    wait_sec,
+                )
+            if self._stopping:
+                break
+            try:
+                await asyncio.wait_for(self._wakeup.wait(), timeout=wait_sec)
+            except asyncio.CancelledError:
+                raise
+            except asyncio.TimeoutError:
+                continue
 
     def _compute_wait_seconds(self) -> float:
         wait_sec = self.max_sleep_sec
@@ -1125,6 +1137,8 @@ class DesktopScheduler:
                 dispatched += 1
             except ValueError as exc:
                 log.warning("Scheduled catchup dispatch failed for %s: %s", sch["id"], exc)
+            except Exception:
+                log.exception("Unexpected error during scheduled catchup dispatch for %s", sch["id"])
         return dispatched
 
     def _dispatch_due_once(self, *, now: datetime | None = None, kick: bool = True) -> int:
@@ -1183,6 +1197,8 @@ class DesktopScheduler:
                     dispatched += 1
                 except ValueError as exc:
                     log.warning("Scheduled dispatch failed for %s: %s", sch["id"], exc)
+                except Exception:
+                    log.exception("Unexpected error during scheduled dispatch for %s", sch["id"])
 
             if added_immediate_catchup:
                 dispatched += self._drain_ready_catchups(ref=ref, now_mono=_py_time.monotonic())

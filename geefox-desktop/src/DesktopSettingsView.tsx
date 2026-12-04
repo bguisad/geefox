@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { InputNumber, Modal, Switch, Tabs } from "@arco-design/web-react";
 import { AlertTriangle, CheckCircle2, Database, Download, ExternalLink, FolderOpen, Globe, LoaderCircle, Monitor, Moon, PanelLeft, PanelTop, RefreshCw, Save, Settings2, Sparkles, Sun, Wifi, XCircle } from "lucide-react";
 import { StudioButton } from "@/components/ui/StudioButton";
@@ -114,6 +114,11 @@ export default function DesktopSettingsView({
   const systemResolvedLocale = resolveLocale("system");
   const [tab, setTab] = useState<"general" | "editor" | "task" | "storage" | "agent" | "about">(() => initialTab?.tab ?? "general");
   const [storageDraft, setStorageDraft] = useState<StorageConfigDraft>(() => storageDraftFromStatus(storageStatus));
+  const storageDirtyRef = useRef(false);
+  const updateStorageDraft = (updater: (prev: StorageConfigDraft) => StorageConfigDraft) => {
+    storageDirtyRef.current = true;
+    setStorageDraft(updater);
+  };
   const [storageMigrate, setStorageMigrate] = useState(true);
   const [storageBusy, setStorageBusy] = useState<"test" | "apply" | null>(null);
   const [storageConfirmOpen, setStorageConfirmOpen] = useState(false);
@@ -380,14 +385,14 @@ export default function DesktopSettingsView({
   };
 
   useEffect(() => {
-    if (storageStatus) {
+    if (storageStatus && !storageDirtyRef.current) {
       setStorageDraft(storageDraftFromStatus(storageStatus));
     }
   }, [storageStatus]);
 
   const handleEnginePick = (nextEngine: StorageEngine) => {
     setStorageTestResult(null);
-    setStorageDraft((prev) => ({
+    updateStorageDraft((prev) => ({
       ...prev,
       engine: nextEngine,
       port: nextEngine === "postgresql" && (prev.port === 3306 || !prev.port)
@@ -432,6 +437,8 @@ export default function DesktopSettingsView({
         throw new Error(body?.detail ? translateRuntimeMessage(body.detail) : t("切换存储引擎失败"));
       }
       setStorageConfirmOpen(false);
+      storageDirtyRef.current = false;
+      setStorageDraft(storageDraftFromStatus(body));
       setStorageTestResult({ ok: true, text: t("已启用 {summary}", { summary: t(translateRuntimeMessage(body.activeSummary)) }) });
       onStorageUpdated?.(body);
       onNotice({ state: "success", title: t("全局存储引擎已切换为 {summary}", { summary: t(translateRuntimeMessage(body.activeSummary)) }) });
@@ -835,7 +842,7 @@ export default function DesktopSettingsView({
                           className="desktop-field-input"
                           value={storageDraft.host}
                           disabled={storageBusy !== null}
-                          onChange={(e) => setStorageDraft((d) => ({ ...d, host: e.target.value }))}
+                          onChange={(e) => updateStorageDraft((d) => ({ ...d, host: e.target.value }))}
                         />
                       </div>
                       <div className="desktop-connector-field">
@@ -846,7 +853,7 @@ export default function DesktopSettingsView({
                           className="desktop-field-input"
                           value={storageDraft.port}
                           disabled={storageBusy !== null}
-                          onChange={(e) => setStorageDraft((d) => ({ ...d, port: Number(e.target.value || (d.engine === "postgresql" ? 5432 : 3306)) }))}
+                          onChange={(e) => updateStorageDraft((d) => ({ ...d, port: Number(e.target.value || (d.engine === "postgresql" ? 5432 : 3306)) }))}
                         />
                       </div>
                       <div className="desktop-connector-field">
@@ -856,7 +863,7 @@ export default function DesktopSettingsView({
                           className="desktop-field-input"
                           value={storageDraft.database}
                           disabled={storageBusy !== null}
-                          onChange={(e) => setStorageDraft((d) => ({ ...d, database: e.target.value }))}
+                          onChange={(e) => updateStorageDraft((d) => ({ ...d, database: e.target.value }))}
                         />
                       </div>
                       <div className="desktop-connector-field">
@@ -866,7 +873,7 @@ export default function DesktopSettingsView({
                           className="desktop-field-input"
                           value={storageDraft.username}
                           disabled={storageBusy !== null}
-                          onChange={(e) => setStorageDraft((d) => ({ ...d, username: e.target.value }))}
+                          onChange={(e) => updateStorageDraft((d) => ({ ...d, username: e.target.value }))}
                         />
                       </div>
                       <div className="desktop-connector-field">
@@ -878,7 +885,7 @@ export default function DesktopSettingsView({
                           placeholder={storageStatus?.config?.hasPassword ? t("已保存密码，留空保持不变") : t("请输入数据库密码")}
                           value={storageDraft.password}
                           disabled={storageBusy !== null}
-                          onChange={(e) => setStorageDraft((d) => ({ ...d, password: e.target.value }))}
+                          onChange={(e) => updateStorageDraft((d) => ({ ...d, password: e.target.value }))}
                         />
                       </div>
                       <div className="desktop-connector-field">
@@ -889,7 +896,7 @@ export default function DesktopSettingsView({
                           placeholder={t("例如 gf_")}
                           value={storageDraft.tablePrefix}
                           disabled={storageBusy !== null}
-                          onChange={(e) => setStorageDraft((d) => ({ ...d, tablePrefix: e.target.value }))}
+                          onChange={(e) => updateStorageDraft((d) => ({ ...d, tablePrefix: e.target.value }))}
                         />
                       </div>
                     </div>
@@ -899,7 +906,7 @@ export default function DesktopSettingsView({
                         size="small"
                         checked={storageDraft.ssl}
                         disabled={storageBusy !== null}
-                        onChange={(ssl) => setStorageDraft((d) => ({ ...d, ssl }))}
+                        onChange={(ssl) => updateStorageDraft((d) => ({ ...d, ssl }))}
                       />
                     </div>
                   </div>

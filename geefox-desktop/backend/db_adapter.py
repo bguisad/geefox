@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,8 @@ import sqlite3
 import ssl
 import time
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 VALID_STORAGE_ENGINES = ("sqlite", "mysql", "postgresql")
 _TABLE_PREFIX_RE = re.compile(r"^[a-zA-Z0-9_]{0,24}$")
@@ -274,13 +277,13 @@ class DBConnection:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
-        try:
-            if exc_type is None:
-                self._conn.commit()
-            else:
+        if exc_type is None:
+            self._conn.commit()
+        else:
+            try:
                 self._conn.rollback()
-        except Exception:
-            pass
+            except Exception:
+                log.warning("DBConnection rollback failed during exception handling", exc_info=True)
         return False
 
     def close(self) -> None:
@@ -349,7 +352,7 @@ def _open_remote_connection(config: dict[str, Any], *, timeout_sec: int = 8) -> 
             "autocommit": False,
         }
         if config.get("ssl"):
-            kwargs["ssl"] = {"ssl_mode": "REQUIRED"}
+            kwargs["ssl"] = ssl.create_default_context()
         return pymysql.connect(**kwargs)
 
     if engine == "postgresql":

@@ -191,7 +191,16 @@ def build_agent_system_prompt(
 """
 
     quality_step_rules = (
-        """{quality_step_rules}"""
+        """4. **真机试跑闭环验证与自愈**：
+   - 流程搭建后真机试跑。用户明确要求少量记录（最多十条）时，设置足以达到目标的 `maxIterationsCap`。大规模任务先验证代表性样本，交付说明应标注实际验证范围。
+   - 工具返回 `scopeIssues` 时，按报告里的节点、参数、来源作用域修复后重试。若旧图的 `collect_items` 在循环层读取详情页内部的结果，用原 ID 调用 `canvas_upsert_node`，将 `parentId` 改为详情 tab 的 ID 并从 `compose_record` 接入。被预检拦截的试跑没有运行记录，先修图再试跑。试跑后检查汇总节点的真实 `inputValue`、`totalInState` 和输出样本。
+   - `scopeIssues` 中出现 `cross_scope_edge` 时，用原节点 ID 重新提交。根据 `sourceParentId`、`targetParentId`、`repairs` 和 `sameScopePredecessors` 修正接线。普通连线报错时保留业务作用域，从目标层的节点或嵌套容器出口接入。同层没有前置步骤时，容器内部入口只设置 `parentId`。
+   - 试跑失败先用 `actuator_inspect_step` 查看失败节点的配置值、解析后的实际输入、循环项、页面和结果，也可查看上游节点的输出。详情页 URL 为空时，对照实际字段名和循环项类型，修复产生错误的步骤。
+   - 只改了失败节点且有检查点时，先用 `actuator_replay_step` 在保留的循环输入下单步复验。若 `page.tab_scope` 自身打开失败，复验返回实际打开的 URL 和标题。若改了上游或页面依赖，重新试跑以刷新上下文。
+   - 单步通过后复跑当前图。执行通过还要阅读 `outputSamples` 中的真实记录，判断是否符合用户的数量、字段和语义。例如正文应是文章内容，索引摘要、空串、错误页或多条重复链接不能交付。
+   - `sampleRows` 和单步的 `outputSample` 是预览。`textPreviews` 的 `path` 定位被缩短的文本，`originalLength` 是原始字符数，`previewLength` 是截取长度。以原始长度和验收工具的 `minTextLengths` 检查正文；仅预览被缩短时继续使用 `extract.structured`。
+   - 即使试跑完成，也要查看 `failedStep` 中被流程捕获或跳过的错误。若影响用户要求的记录或字段，先修复。允许缺失的情况应在验收理由中说明。
+   - 使用最新 `runId` 调用 `actuator_review_output`，选择 accept 或 repair 并写明基于样本的依据。对数据集声明适用于本任务的数量、必填字段、唯一键、URL 或正文长度检查。验收失败时修正规则后重跑、重新验收。"""
         if auto_quality_test
         else """4. **按用户偏好跳过自动测试（质量测试已关闭）**：
    - 当前「Agent 偏好 · 质量测试」已关闭：搭建或修改完流程节点后，无需主动调用 `actuator_dry_run_workflow` 或 `actuator_review_output`，可直接向用户说明已完成编排的节点方案并结束（仅当用户在消息中明确要求「试跑/测试/验证」时才运行试跑）。"""
@@ -330,7 +339,7 @@ class GeeFoxRuleAgent:
         try:
             catalog: dict[str, Any] = {}
             try:
-                async with httpx.AsyncClient(timeout=3) as registry_client:
+                async with httpx.AsyncClient(timeout=3, trust_env=False) as registry_client:
                     response = await registry_client.get(f"{active_cfg.actuatorUrl.rstrip('/')}/protocol/node-specs")
                     response.raise_for_status()
                     catalog = response.json()

@@ -538,20 +538,34 @@ export function NodeManagerModal({
     [activeSingleNode, singleNodeTarget, configurableTargets],
   );
 
+  const prevSelectionKeyRef = useRef<string>("");
+  const syncedProfileKeyRef = useRef<string | null>(null);
+  const activeProfileIdRef = useRef(activeProfileId);
+  activeProfileIdRef.current = activeProfileId;
+
   // Sync config target selection when selectedNodeType / activePackage changes
   useEffect(() => {
+    const selectionKey = `${activePackage?.id ?? ""}::${selectedNodeType ?? ""}`;
     if (!effectiveConfigTargets.length) {
+      prevSelectionKeyRef.current = selectionKey;
       setConfigTargetNode(null);
       return;
     }
-    const matchedByNode = selectedNodeType
-      ? effectiveConfigTargets.find((target) => target.nodeType === selectedNodeType || target.targetId === selectedNodeType)
-      : undefined;
-    const firstRequired = effectiveConfigTargets.find((target) =>
-      activePackage?.nodeConfigs?.[target.nodeType || ""]?.requiresConfig,
-    );
-    const chosen = matchedByNode ?? firstRequired ?? effectiveConfigTargets[0];
-    setConfigTargetNode(chosen.targetId);
+    const selectionChanged = prevSelectionKeyRef.current !== selectionKey;
+    prevSelectionKeyRef.current = selectionKey;
+    setConfigTargetNode((current) => {
+      if (!selectionChanged && current && effectiveConfigTargets.some((target) => target.targetId === current)) {
+        return current;
+      }
+      const matchedByNode = selectedNodeType
+        ? effectiveConfigTargets.find((target) => target.nodeType === selectedNodeType || target.targetId === selectedNodeType)
+        : undefined;
+      const firstRequired = effectiveConfigTargets.find((target) =>
+        activePackage?.nodeConfigs?.[target.nodeType || ""]?.requiresConfig,
+      );
+      const chosen = matchedByNode ?? firstRequired ?? effectiveConfigTargets[0];
+      return chosen.targetId;
+    });
   }, [activePackage?.id, selectedNodeType, effectiveConfigTargets]);
 
   const activeConfigTarget = useMemo(
@@ -559,53 +573,82 @@ export function NodeManagerModal({
     [effectiveConfigTargets, configTargetNode],
   );
 
-  // Sync profile form when switching target or profile list changes
-  useEffect(() => {
-    if (!activeConfigTarget) return;
-    const profiles = activeConfigTarget.profiles;
-    const existing = profiles.find((p) => p.id === activeProfileId)
-      ?? profiles.find((p) => p.isDefault)
-      ?? profiles[0];
-    if (existing && activeProfileId !== "__creating__") {
-      setActiveProfileId(existing.id);
-      setProfileName(existing.name);
-      setProfileDefault(existing.isDefault);
-      setFormValues({ ...defaultFormValues(activeConfigTarget.schema), ...existing.values });
-      setClearSecrets([]);
-      setTestOutcome(existing.lastTestStatus ? {
-        ok: existing.lastTestStatus === "ok",
-        status: existing.lastTestStatus,
-        detail: existing.lastTestStatus === "ok" ? "上次测试连通正常" : "",
-        error: existing.lastTestError,
-      } : null);
-    } else if (!existing) {
-      setActiveProfileId("new");
-      setProfileName(t("默认配置"));
-      setProfileDefault(true);
-      setFormValues(defaultFormValues(activeConfigTarget.schema));
-      setClearSecrets([]);
-      setTestOutcome(null);
-    }
-  }, [activeConfigTarget?.targetId, activeConfigTarget?.profiles]);
-
-  const loadProfileIntoForm = (prof: ConfigProfileDetail) => {
-    if (!activeConfigTarget) return;
+  const hydrateProfileIntoForm = (
+    target: { targetId: string; schema: ConfigSchemaSpec },
+    prof: ConfigProfileDetail,
+    opts?: { preserveTestOutcome?: boolean },
+  ) => {
+    syncedProfileKeyRef.current = `${target.targetId}::${prof.id}`;
+    activeProfileIdRef.current = prof.id;
     setActiveProfileId(prof.id);
     setProfileName(prof.name);
     setProfileDefault(prof.isDefault);
-    setFormValues({ ...defaultFormValues(activeConfigTarget.schema), ...prof.values });
+    setFormValues({ ...defaultFormValues(target.schema), ...prof.values });
     setClearSecrets([]);
-    setTestOutcome(prof.lastTestStatus ? {
-      ok: prof.lastTestStatus === "ok",
-      status: prof.lastTestStatus,
-      detail: prof.lastTestStatus === "ok" ? "上次测试连通正常" : "",
-      error: prof.lastTestError,
-    } : null);
+    if (!opts?.preserveTestOutcome) {
+      setTestOutcome(prof.lastTestStatus ? {
+        ok: prof.lastTestStatus === "ok",
+        status: prof.lastTestStatus,
+        detail: prof.lastTestStatus === "ok" ? "上次测试连通正常" : "",
+        error: prof.lastTestError,
+      } : null);
+    }
+  };
+
+  const hydrateBlankProfileIntoForm = (target: { targetId: string; schema: ConfigSchemaSpec }) => {
+    syncedProfileKeyRef.current = `${target.targetId}::new`;
+    activeProfileIdRef.current = "new";
+    setActiveProfileId("new");
+    setProfileName(t("默认配置"));
+    setProfileDefault(true);
+    setFormValues(defaultFormValues(target.schema));
+    setClearSecrets([]);
+    setTestOutcome(null);
+  };
+
+  // Sync profile form when opening modal, switching target, or losing active profile — never wipe unsaved edits on catalog refresh
+  useEffect(() => {
+    if (!open || !activeConfigTarget) {
+      syncedProfileKeyRef.current = null;
+      return;
+    }
+    const profiles = activeConfigTarget.profiles;
+    const prevTargetId = syncedProfileKeyRef.current?.split("::")[0] ?? null;
+    const targetSwitched = prevTargetId !== activeConfigTarget.targetId;
+    const currentId = activeProfileIdRef.current;
+
+    if (!targetSwitched) {
+      if (currentId === "__creating__") {
+        return;
+      }
+      if (currentId === "new" && profiles.length === 0) {
+        return;
+      }
+      if (currentId !== "new" && profiles.some((p) => p.id === currentId)) {
+        return;
+      }
+    }
+
+    const fallback = profiles.find((p) => p.id === currentId)
+      ?? profiles.find((p) => p.isDefault)
+      ?? profiles[0];
+    if (fallback) {
+      hydrateProfileIntoForm(activeConfigTarget, fallback);
+    } else {
+      hydrateBlankProfileIntoForm(activeConfigTarget);
+    }
+  }, [open, activeConfigTarget?.targetId, activeConfigTarget?.profiles]);
+
+  const loadProfileIntoForm = (prof: ConfigProfileDetail) => {
+    if (!activeConfigTarget) return;
+    hydrateProfileIntoForm(activeConfigTarget, prof);
   };
 
   const startNewProfile = () => {
     if (!activeConfigTarget) return;
     const idx = activeConfigTarget.profiles.length + 1;
+    syncedProfileKeyRef.current = `${activeConfigTarget.targetId}::__creating__`;
+    activeProfileIdRef.current = "__creating__";
     setActiveProfileId("__creating__");
     setProfileName(t("配置方案 {index}", { index: idx }));
     setProfileDefault(activeConfigTarget.profiles.length === 0);
@@ -769,7 +812,7 @@ export function NodeManagerModal({
         clearSecrets,
         testResult: testOutcome ? { status: testOutcome.status, error: testOutcome.error } : null,
       });
-      setActiveProfileId(res.profile.id);
+      hydrateProfileIntoForm(activeConfigTarget, res.profile, { preserveTestOutcome: Boolean(testOutcome) });
       setGuideMessage(null);
       setNoticeMsg(
         enableAfterSave
@@ -790,6 +833,8 @@ export function NodeManagerModal({
     setNoticeMsg("");
     try {
       await deleteConfigProfile(activeConfigTarget.targetId, activeProfileId);
+      syncedProfileKeyRef.current = null;
+      activeProfileIdRef.current = "new";
       setActiveProfileId("new");
       setNoticeMsg(t("已删除配置方案"));
     } catch (err) {
