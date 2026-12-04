@@ -47,6 +47,7 @@ import {
 } from "@/store/useAgentChatStore";
 import { AgentChanges } from "./AgentChanges";
 import { useNodeCatalog } from "@/engine/nodePackages";
+import { getTemplateShortLabel } from "@/engine/templates";
 import { openNodeManager } from "@/store/useNodeManagerStore";
 import { useI18n, t, tc, formatDateTime, translateRuntimeMessage } from "@/i18n";
 import { localizeNodeSpec } from "@/i18n/nodeSpecsI18n";
@@ -77,6 +78,9 @@ const QUICK_PROMPT_KEYS = [
 const TOOL_LABEL_KEYS: Record<string, string> = {
   actuator_recon_page: "勘探页面",
   actuator_interact_and_recon: "操作并检查页面",
+  actuator_inspect_dom: "检查页面 DOM",
+  actuator_inspect_api: "查看捕获接口",
+  actuator_view_screenshot: "视觉查看页面",
   actuator_test_locator: "验证元素定位",
   canvas_set_workflow_meta: "更新流程信息",
   workspace_list_workflows: "查看流程列表",
@@ -85,8 +89,11 @@ const TOOL_LABEL_KEYS: Record<string, string> = {
   workspace_rename_workflow: "重命名流程",
   workspace_delete_workflow: "删除流程",
   canvas_describe_node: "查看节点参数",
+  canvas_get_recipe: "参考标准编排模板",
+  canvas_get_workflow: "读取当前流程",
   canvas_search_custom_nodes: "搜索自定义节点",
   canvas_upsert_node: "写入节点",
+  canvas_upsert_nodes: "批量写入节点",
   canvas_remove_node: "移除节点",
   actuator_dry_run_workflow: "真机试跑",
   actuator_inspect_step: "检查步骤",
@@ -565,8 +572,8 @@ function ScheduleActionCard({
   );
 }
 
-function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisabled, previouslyAnswered, onSendReply, onResolveSchedule }: {
-  part: AgentFeedPart; streaming: boolean; activeText?: boolean; markdown: boolean;
+function AgentFeedEntry({ part, streaming, activeText, activeThinking, markdown, interactionDisabled, previouslyAnswered, onSendReply, onResolveSchedule }: {
+  part: AgentFeedPart; streaming: boolean; activeText?: boolean; activeThinking?: boolean; markdown: boolean;
   interactionDisabled: boolean; previouslyAnswered?: boolean; onSendReply: (text: string) => void;
   onResolveSchedule?: (patch: Partial<ScheduleActionPayload>) => void;
 }) {
@@ -574,6 +581,20 @@ function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisa
   switch (part.type) {
     case "changes":
       return <AgentChanges report={part.report} />;
+    case "thinking":
+      return (
+        <Disclosure
+          className="agent-reasoning"
+          label={
+            <span className="agent-reasoning-trigger">
+              <BrainCircuit size={13} aria-hidden="true" />
+              <span>{activeThinking ? t("正在思考…") : t("思考过程")}</span>
+            </span>
+          }
+        >
+          <div className="agent-reasoning-body">{part.content}</div>
+        </Disclosure>
+      );
     case "text":
       return markdown ? (
         <div className="copilot-markdown" data-streaming={activeText ? "true" : undefined}>
@@ -615,7 +636,18 @@ function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisa
     case "tool_call": {
       const inspected = part.toolName === "actuator_inspect_step" || part.toolName === "actuator_replay_step";
       const result = part.result;
-      const target = result?.target?.name || part.toolArgs?.name || part.toolArgs?.id || part.toolArgs?.nodeId || part.toolArgs?.selector;
+      const recipePattern = part.toolName === "canvas_get_recipe" ? part.toolArgs?.pattern : undefined;
+      const recipeLabel = typeof recipePattern === "string" ? getTemplateShortLabel(recipePattern) : undefined;
+      const target =
+        result?.target?.name ||
+        part.toolArgs?.name ||
+        part.toolArgs?.id ||
+        part.toolArgs?.nodeId ||
+        part.toolArgs?.selector ||
+        part.toolArgs?.urlPattern ||
+        recipeLabel ||
+        part.toolArgs?.pattern ||
+        (Array.isArray(part.toolArgs?.nodes) ? t("{count} 个节点", { count: part.toolArgs.nodes.length }) : undefined);
       const failure = result?.error || result?.ok === false;
       const toolLabelKey = TOOL_LABEL_KEYS[part.toolName];
       return (
@@ -624,7 +656,7 @@ function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisa
             <span className="agent-tool-icon"><Wrench size={13} aria-hidden="true" /></span>
             <div className="agent-tool-copy">
               <span data-tooltip={part.toolName}>{toolLabelKey ? tc("agentTool", toolLabelKey) : part.toolName}</span>
-              {target && <code data-tooltip={target}>{target}</code>}
+              {target && <code data-tooltip={recipePattern || target}>{target}</code>}
             </div>
             {result !== undefined ? (
               failure ? <AlertCircle size={15} role="img" aria-label={t("工具执行失败")} className="agent-tool-failed" />
@@ -665,9 +697,10 @@ function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisa
       );
     }
     case "recon_summary": {
-      const { dom, capturedJsonApis } = part.recon;
+      const { dom, capturedJsonApis, diagnostics } = part.recon;
       if (!dom) return null;
       const collection = dom.repeatingCollections?.[0];
+      const warnings = diagnostics?.warnings ?? [];
       return (
         <AgentReport icon={Compass} heading={t("页面勘探")}>
           {dom.title && <p>{dom.title}</p>}
@@ -678,6 +711,11 @@ function AgentFeedEntry({ part, streaming, activeText, markdown, interactionDisa
           </dl>
           {collection && (
             <p><code>{collection.containerSelector}</code> · {t("{count} 项", { count: collection.itemCount })}</p>
+          )}
+          {warnings.length > 0 && (
+            <ul className="agent-report-warnings">
+              {warnings.map((w, idx) => <li key={idx}>{translateRuntimeMessage(w)}</li>)}
+            </ul>
           )}
         </AgentReport>
       );
@@ -1002,6 +1040,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
                 <AgentFeedEntry key={`${activeThreadId ?? "new"}-${msg.id}-${index}`} part={part}
                   streaming={isThisThreadStreaming && msg === feed.at(-1)}
                   activeText={isThisThreadStreaming && msg === feed.at(-1) && index === msg.parts.length - 1 && !thinking}
+                  activeThinking={isThisThreadStreaming && msg === feed.at(-1) && index === msg.parts.length - 1 && thinking}
                   markdown={msg.role === "assistant"}
                   interactionDisabled={isWorkflowStreaming || isRunning || msg !== feed.at(-1)}
                   previouslyAnswered={msg !== feed.at(-1)}

@@ -16,11 +16,19 @@ export interface LLMFormConfig {
 
 export interface ReconSummary {
   dom?: {
+    url?: string;
     title?: string;
     repeatingCollections?: Array<{ containerSelector: string; itemCount: number }>;
     paginationControls?: unknown[];
   };
   capturedJsonApis?: unknown[];
+  diagnostics?: {
+    httpStatus?: number | null;
+    warnings?: string[];
+    suspectedLoginWall?: boolean;
+    suspectedBotChallenge?: boolean;
+    emptyOrSkeleton?: boolean;
+  };
 }
 
 export interface DryRunReport {
@@ -45,6 +53,11 @@ export interface ToolArgs {
   selector?: string;
   reason?: string;
   name?: string;
+  urlPattern?: string;
+  pattern?: string;
+  nodes?: Array<{ id?: string }>;
+  types?: string[];
+  actionType?: string;
 }
 
 export interface ToolResult {
@@ -133,7 +146,8 @@ export interface ScheduleActionPayload {
 
 export type AgentEvent =
   | { type: "status"; content?: string }
-  | { type: "thinking" | "done" }
+  | { type: "thinking"; content?: string; turnId?: string }
+  | { type: "done" }
   | { type: "text_delta"; content: string; turnId?: string }
   | { type: "text_discard"; turnId: string }
   | { type: "error"; content: string }
@@ -150,6 +164,7 @@ export type AgentEvent =
 
 export type AgentFeedPart =
   | { type: "changes"; report: AgentChangesReport }
+  | { type: "thinking"; content: string; turnId?: string }
   | { type: "text"; content: string; turnId?: string }
   | { type: "error"; content: string }
   | { type: "tool_call"; toolName: string; toolArgs: ToolArgs; result?: ToolResult | null }
@@ -177,7 +192,108 @@ export interface AgentThreadRecord extends AgentThreadSummary {
 }
 
 const LOCAL_PREFIX = "geefox_agent_threads_v1:";
-const BROWSER_TOOLS = new Set(["actuator_recon_page", "actuator_interact_and_recon", "actuator_test_locator"]);
+const BROWSER_TOOLS = new Set([
+  "actuator_recon_page",
+  "actuator_interact_and_recon",
+  "actuator_test_locator",
+  "actuator_inspect_dom",
+  "actuator_inspect_api",
+  "actuator_view_screenshot",
+]);
+
+function summarizeFeedPart(part: AgentFeedPart): string | null {
+  switch (part.type) {
+    case "recon_summary": {
+      const { dom, capturedJsonApis, diagnostics } = part.recon;
+      const lines: string[] = [];
+      if (dom?.url || dom?.title) {
+        lines.push(`勘探页面：${dom.title || ""} (${dom.url || ""})`.trim());
+      }
+      const cols = dom?.repeatingCollections ?? [];
+      if (cols.length) {
+        lines.push(`识别列表：${cols.slice(0, 2).map((c) => `${c.containerSelector}[${c.itemCount}]`).join(", ")}`);
+      }
+      if (capturedJsonApis?.length) {
+        const urls = capturedJsonApis
+          .slice(0, 3)
+          .map((item) => (item && typeof item === "object" && "url" in item ? String((item as { url?: unknown }).url ?? "").slice(0, 100) : ""))
+          .filter(Boolean);
+        lines.push(`捕获 JSON 接口 ${capturedJsonApis.length} 个${urls.length ? ` (${urls.join(", ")})` : ""}`);
+      }
+      if (diagnostics?.warnings?.length) {
+        lines.push(`页面诊断告警：${diagnostics.warnings.join("；")}`);
+      }
+      return lines.length ? lines.join("；") : null;
+    }
+    case "dry_run_report": {
+      const r = part.report;
+      const parts = [`试跑状态=${r.status}`];
+      if (r.failedStep?.slug) {
+        parts.push(`失败节点=${r.failedStep.slug}${r.failedStep.iteration != null ? `#${r.failedStep.iteration + 1}` : ""}`);
+      }
+      if (r.error) parts.push(`错误=${r.error}`);
+      const ds = Object.entries(r.datasets ?? {}).map(([k, v]) => `${k}:${v.totalCount}条`);
+      if (ds.length) parts.push(`数据集=${ds.join(",")}`);
+      return parts.join("；");
+    }
+    case "output_review": {
+      const r = part.report;
+      const issueText = r.issues?.length ? ` 问题=${r.issues.join("；")}` : "";
+      return `数据验收=${r.status}（${r.reason}）${issueText}`;
+    }
+    case "changes": {
+      const changed = (part.report.nodes ?? [])
+        .slice(0, 8)
+        .map((n) => `${n.kind}:${n.label || n.id}(${n.id})`)
+        .join(", ");
+      return changed ? `画布改动：${changed}` : null;
+    }
+    case "user_question": {
+      const qs = (part.payload.questions ?? []).map((q) => q.question).filter(Boolean).join(" / ");
+      return qs ? `向用户提问：${part.payload.title || ""} (${qs})`.trim() : null;
+    }
+    case "node_setup_required": {
+      const nts = (part.payload.nodes ?? []).map((n) => n.nodeType).filter(Boolean).join(", ");
+      return nts ? `提示配置节点：${nts}` : null;
+    }
+    case "error":
+      return `执行失败：${part.content}`;
+    default:
+      return null;
+  }
+}
+
+export function buildAgentHistoryMessages(
+  priorMessages: AgentFeedItem[],
+  latestContent: string,
+): Array<{ role: "user" | "assistant"; content: string }> {
+  const recent = priorMessages.slice(-16);
+  const history: Array<{ role: "user" | "assistant"; content: string }> = [];
+
+  for (const item of recent) {
+    const textBlocks = item.parts.flatMap((part) => (part.type === "text" && part.content.trim() ? [part.content.trim()] : []));
+    const metaSummaries: string[] = [];
+    for (const part of item.parts) {
+      const s = summarizeFeedPart(part);
+      if (s) metaSummaries.push(s);
+    }
+    let metaBlock = metaSummaries.join("\n");
+    if (metaBlock.length > 700) {
+      metaBlock = metaBlock.slice(0, 697) + "…";
+    }
+    const sections = [...textBlocks];
+    if (metaBlock) {
+      sections.push(`[操作上下文摘要]\n${metaBlock}`);
+    }
+    const combined = sections.join("\n\n").trim();
+    if (combined) {
+      history.push({ role: item.role, content: combined });
+    }
+  }
+
+  history.push({ role: "user", content: latestContent });
+  return history;
+}
 
 function threadKey(workflowId: string, threadId: string) {
   return `${workflowId}::${threadId}`;
@@ -244,6 +360,14 @@ function removeLocalThreads(workflowId: string) {
 
 export function applyAgentEvent(parts: AgentFeedPart[], event: AgentEvent): AgentFeedPart[] {
   switch (event.type) {
+    case "thinking": {
+      if (!event.content) return parts;
+      const last = parts.at(-1);
+      if (last?.type === "thinking" && last.turnId === event.turnId) {
+        return [...parts.slice(0, -1), { type: "thinking", content: last.content + event.content, turnId: event.turnId }];
+      }
+      return [...parts, { type: "thinking", content: event.content, turnId: event.turnId }];
+    }
     case "text_delta": {
       if (!event.content) return parts;
       const last = parts.at(-1);
@@ -664,14 +788,7 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
     useWorkflowStore.getState().setAgentStreaming(true, currentWorkflowId);
     void persistRemoteThread(baseThread);
 
-    const historyMessages = [
-      ...priorMessages.flatMap((item) => {
-        if (item.parts.some((part) => part.type === "error")) return [];
-        const text = item.parts.flatMap((part) => part.type === "text" ? [part.content] : []).join("\n\n");
-        return text ? [{ role: item.role, content: text }] : [];
-      }),
-      { role: "user", content },
-    ];
+    const historyMessages = buildAgentHistoryMessages(priorMessages, content);
 
     const setWorkflowThinking = (val: boolean) => {
       set((s) => {
@@ -717,7 +834,10 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
         setWorkflowThinking(event.content === "thinking");
         return;
       }
-      if (event.type === "thinking") return;
+      if (event.type === "thinking") {
+        setWorkflowThinking(true);
+        if (!event.content) return;
+      }
       if (event.type === "tool_result" || event.type === "text_discard") setWorkflowThinking(true);
       if (event.type === "tool_call" || event.type === "done" || event.type === "error"
         || event.type === "node_setup_required" || event.type === "user_question"
