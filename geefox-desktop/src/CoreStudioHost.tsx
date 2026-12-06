@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Input } from "@arco-design/web-react";
 import {
   ArrowLeft, AudioLines, CalendarClock, Check, CircleAlert, Focus, Info, LayoutDashboard, LoaderCircle, Lock,
@@ -25,14 +25,8 @@ import { isAgentEditing, useWorkflowStore } from "@/store/useWorkflowStore";
 import { readPreference, savePreference } from "@/engine/appearance";
 import { WindowControls } from "./WindowControls";
 import { formatDuration } from "./formatDuration";
+import { AgentApiKeyField, getAgentKeyPlaceholder } from "./AgentApiKeyField";
 import { useI18n } from "@/i18n";
-
-// The Desktop Vite adapter awaits this callback. Core keeps its synchronous type.
-const DesktopAgentPanel = AgentCopilotPanel as unknown as ComponentType<
-  Omit<ComponentProps<typeof AgentCopilotPanel>, "onWorkflowOperation"> & {
-    onWorkflowOperation: (operation: WorkflowOperation) => Promise<WorkflowOperationResult>;
-  }
->;
 
 export interface CoreStudioProps {
   mode: "edit" | "readonly";
@@ -571,8 +565,23 @@ export default function CoreStudioHost({
                 event.preventDefault();
                 changeAgentWidth(shownAgentWidth + (event.key === "ArrowLeft" ? 24 : -24));
               }} />
-            <DesktopAgentPanel onCollapse={toggleAgent} onFailure={setAgentFailed}
-              onWorkflowOperation={async (operation) => onWorkflowOperation(operation, workflow.id)} />
+            <AgentCopilotPanel
+              onCollapse={toggleAgent}
+              onFailure={setAgentFailed}
+              onWorkflowOperation={(operation) => onWorkflowOperation(operation, workflow.id)}
+              onSettingsSaved={() => window.dispatchEvent(new Event("geefox:settings-saved"))}
+              renderApiKeyField={({ id, value, disabled, baseUrl, serverKey, onChange }) => (
+                <div className="desktop-agent-key-modal">
+                  <AgentApiKeyField
+                    id={id}
+                    value={value}
+                    disabled={disabled}
+                    placeholder={getAgentKeyPlaceholder(baseUrl.trim(), serverKey)}
+                    onChange={onChange}
+                  />
+                </div>
+              )}
+            />
           </aside>
         )}
 

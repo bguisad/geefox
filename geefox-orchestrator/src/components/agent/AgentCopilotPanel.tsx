@@ -51,6 +51,7 @@ import { getTemplateShortLabel } from "@/engine/templates";
 import { openNodeManager } from "@/store/useNodeManagerStore";
 import { useI18n, t, tc, formatDateTime, translateRuntimeMessage } from "@/i18n";
 import { localizeNodeSpec } from "@/i18n/nodeSpecsI18n";
+import { formatDuration } from "@/engine/formatDuration";
 import { NODE_SPEC_MAP, type WorkflowOperation, type WorkflowOperationResult } from "@/protocol/types";
 
 const EMPTY_THREADS: AgentThreadSummary[] = [];
@@ -727,7 +728,7 @@ function AgentFeedEntry({ part, streaming, activeText, activeThinking, markdown,
       return (
         <AgentReport icon={Activity} heading={report.stage === "preflight" ? t("试跑前检查") : t("真机试跑")}
           status={completed ? "success" : "error"}
-          note={report.durationMs == null ? outcome : `${outcome} · ${Math.round(report.durationMs)} ms`}>
+          note={report.durationMs == null ? outcome : `${outcome} · ${formatDuration(report.durationMs)}`}>
           {report.error && <p>{translateRuntimeMessage(report.error)}</p>}
           {report.failedStep && (
             <p>
@@ -789,9 +790,27 @@ function AgentFeedEntry({ part, streaming, activeText, activeThinking, markdown,
   }
 }
 
-export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }: {
-  onCollapse: () => void; onFailure: (failed: boolean) => void;
-  onWorkflowOperation: (operation: WorkflowOperation) => WorkflowOperationResult;
+export interface AgentApiKeyFieldRenderProps {
+  id: string;
+  value: string;
+  disabled: boolean;
+  baseUrl: string;
+  serverKey: { baseUrl: string; apiKeyMasked: string } | null;
+  onChange: (apiKey: string) => void;
+}
+
+export function AgentCopilotPanel({
+  onCollapse,
+  onFailure,
+  onWorkflowOperation,
+  onSettingsSaved,
+  renderApiKeyField,
+}: {
+  onCollapse: () => void;
+  onFailure: (failed: boolean) => void;
+  onWorkflowOperation: (operation: WorkflowOperation) => WorkflowOperationResult | Promise<WorkflowOperationResult>;
+  onSettingsSaved?: () => void;
+  renderApiKeyField?: (field: AgentApiKeyFieldRenderProps) => React.ReactNode;
 }) {
   useI18n();
   const workflowId = useWorkflowStore((s) => s.workflow.id);
@@ -815,6 +834,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
   const [settingsError, setSettingsError] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
   const [hasServerKey, setHasServerKey] = useState(false);
+  const [serverKey, setServerKey] = useState<{ baseUrl: string; apiKeyMasked: string } | null>(null);
   const [llmCfg, setLlmCfg] = useState<LLMFormConfig>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -850,6 +870,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
       })
       .then((d) => {
         setHasServerKey(Boolean(d.hasApiKey));
+        setServerKey(d.hasApiKey ? { baseUrl: d.baseUrl, apiKeyMasked: d.apiKeyMasked } : null);
         setLlmCfg((prev) => ({
           ...prev,
           baseUrl: prev.apiKey ? prev.baseUrl : d.baseUrl || prev.baseUrl,
@@ -886,9 +907,11 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
       if (!resp.ok) throw new Error(t("模型配置保存失败（HTTP {status}）", { status: resp.status }));
       const d = await resp.json();
       setHasServerKey(Boolean(d.hasApiKey));
+      setServerKey(d.hasApiKey ? { baseUrl: d.baseUrl, apiKeyMasked: d.apiKeyMasked } : null);
       setLlmCfg({ baseUrl: d.baseUrl, model: d.model, temperature: d.temperature, apiKey: "" });
       try { localStorage.removeItem(STORAGE_KEY); } catch { /* Storage may be unavailable. */ }
       setSettingsDraft(null);
+      onSettingsSaved?.();
     } catch (error) {
       setSettingsError(error instanceof Error ? translateRuntimeMessage(error.message) : t("模型配置保存失败"));
     } finally {
@@ -902,7 +925,7 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
       workflow: useWorkflowStore.getState().workflow,
       llmCfg,
       onWorkflowOperation: async (evt) => {
-        const result = onWorkflowOperation(evt.operation);
+        const result = await onWorkflowOperation(evt.operation);
         return result;
       },
     });
@@ -1130,18 +1153,29 @@ export function AgentCopilotPanel({ onCollapse, onFailure, onWorkflowOperation }
                 />
               </div>
 
-              <div>
-                <label htmlFor="llm-key" className="block text-[11px] text-slate-400 mb-1">
-                  {t("API Key")} {hasServerKey && !settingsDraft.apiKey && t("(后端已配置，留空则沿用)")}
-                </label>
-                <Input.Password
-                  id="llm-key"
-                  value={settingsDraft.apiKey}
-                  onChange={(apiKey) => setSettingsDraft({ ...settingsDraft, apiKey })}
-                  placeholder="sk-..."
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
-                />
-              </div>
+              {renderApiKeyField ? (
+                renderApiKeyField({
+                  id: "llm-key",
+                  value: settingsDraft.apiKey,
+                  disabled: savingSettings,
+                  baseUrl: settingsDraft.baseUrl,
+                  serverKey,
+                  onChange: (apiKey) => setSettingsDraft({ ...settingsDraft, apiKey }),
+                })
+              ) : (
+                <div>
+                  <label htmlFor="llm-key" className="block text-[11px] text-slate-400 mb-1">
+                    {t("API Key")} {hasServerKey && !settingsDraft.apiKey && t("(后端已配置，留空则沿用)")}
+                  </label>
+                  <Input.Password
+                    id="llm-key"
+                    value={settingsDraft.apiKey}
+                    onChange={(apiKey) => setSettingsDraft({ ...settingsDraft, apiKey })}
+                    placeholder="sk-..."
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                  />
+                </div>
+              )}
 
               <div className="grid grid-cols-3 gap-2">
                 <div className="col-span-2">

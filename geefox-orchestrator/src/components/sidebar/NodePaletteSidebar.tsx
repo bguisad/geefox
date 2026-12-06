@@ -27,6 +27,10 @@ import { localizeCategory, localizeNodeSpec } from "@/i18n/nodeSpecsI18n";
 
 type LibraryTab = "nodes" | "vars" | "templates";
 
+function renderInlineCode(text: string) {
+  return text.split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code> : <span key={i}>{part}</span>));
+}
+
 function nodeSize(type: string, node?: GFlowNode) {
   const container = NODE_SPEC_MAP[type]?.isContainer;
   return { width: node?.width ?? (container ? 480 : 264), height: node?.height ?? (container ? 240 : 136) };
@@ -501,34 +505,64 @@ export function NodePaletteSidebar({ onInsert, onSearch, onClose, edgeId, quickD
               </div>
             )}
             {filteredTemplates.map((tpl) => (
-              <button
-                key={tpl.key}
-                type="button"
-                disabled={editingLocked}
-                onClick={() => {
-                  if (!editingLocked) loadWorkflow(copyWorkflow(tpl.workflow));
-                }}
-                className="library-template-card"
-                title={tpl.title}
-              >
-                <div className="library-template-head">
-                  <strong>{tpl.shortLabel}</strong>
-                  <span className="library-template-badge">{tpl.badge}</span>
-                </div>
-                <p className="library-template-desc">{tpl.description}</p>
-                {tpl.realWorldScenarios[0] && (
-                  <p className="library-template-scenario">
-                    {t("场景：{scenario}", { scenario: tpl.realWorldScenarios[0] })}
-                  </p>
-                )}
-                <div className="library-template-footer">
-                  <span className="library-template-action">
-                    <Sparkles size={12} aria-hidden="true" />
-                    {t("载入此流程 ({count} 个节点)", { count: tpl.nodeCount })}
-                  </span>
-                  <code className="library-template-key">{tpl.pattern}</code>
-                </div>
-              </button>
+              <article key={tpl.key} className="library-template-card">
+                <button
+                  type="button"
+                  disabled={editingLocked}
+                  onClick={() => {
+                    if (!editingLocked) loadWorkflow(copyWorkflow(tpl.workflow));
+                  }}
+                  className="library-template-main"
+                  title={tpl.title}
+                >
+                  <div className="library-template-head">
+                    <strong>{tpl.shortLabel}</strong>
+                    <span className="library-template-badge">{tpl.badge}</span>
+                  </div>
+                  <p className="library-template-desc">{renderInlineCode(tpl.description)}</p>
+                  {tpl.realWorldScenarios[0] && (
+                    <p className="library-template-scenario">
+                      {renderInlineCode(t("场景：{scenario}", { scenario: tpl.realWorldScenarios[0] }))}
+                    </p>
+                  )}
+                  <div className="library-template-footer">
+                    <span className="library-template-action">
+                      <Sparkles size={12} aria-hidden="true" />
+                      {t("载入此流程 ({count} 个节点)", { count: tpl.nodeCount })}
+                    </span>
+                    <code className="library-template-key">{tpl.pattern}</code>
+                  </div>
+                </button>
+                <details className="library-template-details">
+                  <summary>{t("适配步骤与常见坑")}</summary>
+                  {tpl.realWorldScenarios.length > 1 && (
+                    <section>
+                      <h4>{t("典型场景")}</h4>
+                      <ul>
+                        {tpl.realWorldScenarios.map((s) => (
+                          <li key={s}>{renderInlineCode(s)}</li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+                  <section>
+                    <h4>{t("适配步骤")}</h4>
+                    <ol>
+                      {tpl.adaptationChecklist.map((s) => (
+                        <li key={s}>{renderInlineCode(s)}</li>
+                      ))}
+                    </ol>
+                  </section>
+                  <section>
+                    <h4>{t("常见坑")}</h4>
+                    <ul>
+                      {tpl.pitfalls.map((s) => (
+                        <li key={s}>{renderInlineCode(s)}</li>
+                      ))}
+                    </ul>
+                  </section>
+                </details>
+              </article>
             ))}
           </div>
         </div>
