@@ -41,4 +41,5 @@ contextBridge.exposeInMainWorld("geefoxDesktop", {
   getUpdateRuntime: () => ipcRenderer.invoke("geefox:get-update-runtime"),
   installUpdate: (payload) => ipcRenderer.invoke("geefox:install-update", payload),
   revealFile: (filePath) => ipcRenderer.invoke("geefox:reveal-file", filePath),
+  openExtensionFolder: () => ipcRenderer.invoke("geefox:open-extension-folder"),
 });

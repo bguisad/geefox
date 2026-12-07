@@ -199,16 +199,26 @@ def _prepare_outbound_messages(
     return outbound, has_vision
 
 
-async def _detect_desktop_schedules(actuator_url: str) -> bool:
+async def _fetch_desktop_context(actuator_url: str) -> dict[str, Any]:
     try:
         async with httpx.AsyncClient(timeout=1.5, trust_env=False) as client:
             resp = await client.get(f"{actuator_url.rstrip('/')}/desktop/health")
             if resp.is_success:
                 data = resp.json()
-                return isinstance(data, dict) and data.get("service") == "geefox-desktop"
+                if isinstance(data, dict) and data.get("service") == "geefox-desktop":
+                    active_rt = data.get("activeRuntime")
+                    return {
+                        "isDesktop": True,
+                        "activeRuntime": active_rt if isinstance(active_rt, dict) else None,
+                    }
     except Exception:
         pass
-    return False
+    return {"isDesktop": False, "activeRuntime": None}
+
+
+async def _detect_desktop_schedules(actuator_url: str) -> bool:
+    ctx = await _fetch_desktop_context(actuator_url)
+    return bool(ctx["isDesktop"])
 
 
 async def _fetch_available_proxies(actuator_url: str) -> list[dict[str, Any]]:
@@ -238,6 +248,7 @@ def build_agent_system_prompt(
     available_proxies: list[dict[str, Any]] | None = None,
     catalog: dict[str, Any] | None = None,
     locale: str | None = None,
+    active_runtime: dict[str, Any] | None = None,
 ) -> str:
     specs = catalog if catalog and catalog.get("nodes") else load_node_specs()
     node_catalog_lines: list[str] = []
@@ -306,6 +317,7 @@ def build_agent_system_prompt(
 - 打开或新建后，后续画布工具只操作新的当前流程；以操作返回的实际 ID 和节点为准。
 """ if workspace_enabled else ""
 
+    is_extension_mode = isinstance(active_runtime, dict) and active_runtime.get("kind") == "extension-bridge"
     now_local_str = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M (%z)")
     proxy_lines: list[str] = []
     for px in available_proxies or []:
@@ -329,7 +341,25 @@ def build_agent_system_prompt(
         )
     proxy_pool_text = "\n".join(proxy_lines) if proxy_lines else "- 暂无已启用的桌面端代理网络"
 
-    proxy_rules = f"""
+    if is_extension_mode:
+        ext_conn = bool(active_runtime.get("extensionConnected")) if isinstance(active_runtime, dict) else False
+        ext_browser = str(active_runtime.get("targetBrowser") or "auto") if isinstance(active_runtime, dict) else "auto"
+        extension_rules = f"""
+## 当前运行环境：GeeFox 扩展（用户真实浏览器模式）
+当前桌面端默认运行环境为 **GeeFox 插件连接**（通过「GeeFox」扩展直接操控用户日常使用的 Chrome/Edge；扩展当前{'已在线就绪' if ext_conn else '将在首次勘探时自动拉起配对'}，目标浏览器=`{ext_browser}`）。请严格遵守以下适配规则：
+- **真机态复用**：页面天然携带用户真实的 Cookie、本地存储与已登录状态，无需重新模拟登录；首次调用 `actuator_recon_page` 时若需要自动唤起或配对用户浏览器，耗时略长属于正常现象。
+- **严禁更改代理或指纹引擎**：扩展连接沿用用户浏览器现有网络环境与本机真实指纹：
+  1. **禁止调用** `actuator_set_session_proxy`；
+  2. 生成 `flow.start` 时**不得**设置 `proxyMode: "profile"`（保持默认 `"inherit"` 或不填），也**禁止添加** `net.proxy` 或 `cloak.*` 节点。
+- **排障指引**：如遇扩展未连接或目标页已打开 F12 开发者工具（`Another debugger`）导致附加失败，请清晰告知用户在 Chrome/Edge 安装并启用「GeeFox」扩展（或在「运行环境配置 → GeeFox 插件连接」点击一键连接），关闭对应标签页 F12 后重试。
+"""
+        proxy_rules = """
+## 代理网络策略（插件连接模式已锁定）
+- 当前为「GeeFox 插件连接」真实浏览器模式，流量直接通过用户浏览器的现有网络发出；动态代理切换已禁用，`actuator_recon_page` 也不会执行代理自动回退。
+"""
+    else:
+        extension_rules = ""
+        proxy_rules = f"""
 ## 代理网络策略（默认直连，按需自动回退）
 - **默认直连优先**：除非用户明确指定使用某个代理，或在真机勘探/试跑时遇到网络不通，否则保持本机直连。不要仅因列表中存在 `[默认]` 代理就盲目启用。
 - **网络遇阻自动切换**：若 `actuator_recon_page` 直接访问失败（超时、连接被拒、TLS/DNS 错误等），工具会自动按「默认代理 → 已测通最低延迟启用代理」尝试切换并保留在该会话中（结果字段 `autoProxySwitched` / `proxyUsed` 会说明最终使用的代理）。你也可随时调用 `agent_list_proxies` 查看可用代理列表，或调用 `actuator_set_session_proxy` 手动切换代理或切回直连。
@@ -392,7 +422,9 @@ def build_agent_system_prompt(
         n for n in cloak_specs
         if (True if not isinstance(n.get("availability"), dict) else bool(n["availability"].get("usable", True)))
     ]
-    if cloak_usable:
+    if is_extension_mode:
+        cloak_rules = ""
+    elif cloak_usable:
         cloak_rules = """
 ## CloakBrowser 深度指纹与拟人扩展包（已启用 · 按需选用）
 当前已启用 `builtin.cloakbrowser` 扩展包，可执行高级反检测节点（仅在高风控/明确需要多身份对抗或拟人行为时使用，常规站点保持简洁核心节点即可）：
@@ -416,7 +448,7 @@ def build_agent_system_prompt(
         cloak_rules = ""
 
     return f"""你是 **GeeFox Agent** —— 专为 `geefox-orchestrator` 与 `geefox-actuator` 设计的浏览器爬虫规则架构师。
-{locale_hint}{workspace_rules}{proxy_rules}{schedule_rules}
+{locale_hint}{workspace_rules}{extension_rules}{proxy_rules}{schedule_rules}
 
 ## 节点可用性、多方案提问与非浏览器能力
 - `[AVAILABLE]` 节点可直接使用；`[UNAVAILABLE | ...]` 节点**严禁传入 `canvas_upsert_node`**。仅在任务必须依赖该节点时，调用 `agent_request_node_setup` 引导用户配好开启。
@@ -510,23 +542,27 @@ class GeeFoxRuleAgent:
         except (TypeError, ValueError) as exc:
             yield {"type": "error", "content": f"Agent 无法初始化: {exc}", "timestamp": utc_now_iso()}
             return
+        desktop_ctx = await _fetch_desktop_context(active_cfg.actuatorUrl)
+        active_runtime = desktop_ctx["activeRuntime"]
         toolkit = ActuatorToolkit(
             graph_builder=graph_builder,
             actuator_url=active_cfg.actuatorUrl,
             session_id=session_id,
             workspace_session_id=workspace_session_id,
             catalog=catalog,
+            active_runtime=active_runtime,
         )
 
         auto_quality_test = bool(active_cfg.autoQualityTest)
         auto_schedule_prompt = bool(active_cfg.autoSchedulePrompt)
         workspace_enabled = workflow_operations is not None
         has_schedules = (
-            await _detect_desktop_schedules(active_cfg.actuatorUrl)
+            bool(desktop_ctx["isDesktop"])
             if schedules_enabled is None
             else bool(schedules_enabled)
         )
-        available_proxies = await _fetch_available_proxies(active_cfg.actuatorUrl)
+        is_extension_mode = isinstance(active_runtime, dict) and active_runtime.get("kind") == "extension-bridge"
+        available_proxies = [] if is_extension_mode else await _fetch_available_proxies(active_cfg.actuatorUrl)
         available_tools = list(OPENAI_TOOLS_SCHEMA) + list(PROXY_TOOLS_SCHEMA)
         if workspace_enabled:
             available_tools += WORKSPACE_TOOLS
@@ -549,6 +585,7 @@ class GeeFoxRuleAgent:
                 available_proxies=available_proxies,
                 catalog=catalog or None,
                 locale=locale,
+                active_runtime=active_runtime,
             )},
             *messages,
         ]

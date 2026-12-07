@@ -663,10 +663,13 @@ class ActuatorToolkit:
         session_id: str | None = None,
         workspace_session_id: str | None = None,
         catalog: dict[str, Any] | None = None,
+        active_runtime: dict[str, Any] | None = None,
     ) -> None:
         self.graph = graph_builder
         self.actuator_url = actuator_url.rstrip("/")
         self.catalog = catalog or {}
+        self._active_runtime = active_runtime
+        self._is_extension_runtime = isinstance(active_runtime, dict) and active_runtime.get("kind") == "extension-bridge"
         self._session_id = session_id or f"agent_{uuid.uuid4().hex}"
         self._workspace_session_id = workspace_session_id
         self._lease_id = f"agent-{uuid.uuid4().hex}"
@@ -941,6 +944,16 @@ class ActuatorToolkit:
         self,
         args: dict[str, Any],
     ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
+        if self._is_extension_runtime:
+            return (
+                {
+                    "ok": False,
+                    "errorCode": "PROXY_UNSUPPORTED_IN_EXTENSION_MODE",
+                    "error": "当前为「GeeFox 插件连接」真实浏览器模式，沿用用户浏览器现有网络环境，不支持动态切换代理。",
+                },
+                [],
+                None,
+            )
         mode = str(args.get("mode") or "direct").strip().lower()
         proxy_id = str(args.get("proxyId") or "").strip() or None
         proxy_url = str(args.get("proxyUrl") or "").strip() or None
@@ -1011,16 +1024,18 @@ class ActuatorToolkit:
         explicit_pid = str(args.get("proxyId") or "").strip() or None
         if explicit_pid and not explicit_mode:
             explicit_mode = "profile"
-        if explicit_mode is not None:
-            req_body["proxyMode"] = explicit_mode
-        if explicit_pid is not None:
-            req_body["proxyId"] = explicit_pid
+        if not self._is_extension_runtime:
+            if explicit_mode is not None:
+                req_body["proxyMode"] = explicit_mode
+            if explicit_pid is not None:
+                req_body["proxyId"] = explicit_pid
 
         is_remote = await self._use_remote_actuator()
+        recon_timeout = 60.0 if self._is_extension_runtime else 45.0
 
         async def _attempt_recon(payload: dict[str, Any]) -> dict[str, Any]:
             if is_remote:
-                async with httpx.AsyncClient(timeout=45.0, trust_env=False) as client:
+                async with httpx.AsyncClient(timeout=recon_timeout, trust_env=False) as client:
                     resp = await client.post(f"{self.actuator_url}/sessions/{self.session_id}/recon", json=payload)
                     if not resp.is_success:
                         try:
@@ -1050,7 +1065,8 @@ class ActuatorToolkit:
         except Exception as exc:
             first_err = exc
             allow_fallback = (
-                is_remote
+                not self._is_extension_runtime
+                and is_remote
                 and explicit_mode != "direct"
                 and explicit_pid is None
                 and self._active_proxy is None

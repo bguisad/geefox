@@ -397,11 +397,16 @@ class BrowserSession:
         return False
 
     async def apply_browser_config(self, page: Page, cfg: dict[str, Any]) -> None:
-        if cfg.get("viewport") and not self._is_cloak_native_viewport():
+        if cfg.get("viewport") and not self._is_cloak_native_viewport() and not getattr(self.provider, "preserves_user_viewport", False):
             await page.set_viewport_size(cfg["viewport"])
+        page_scoped = bool(getattr(self.provider, "page_scoped_routing_only", False))
         headers = cfg.get("headers") or {}
         if headers:
-            await page.context.set_extra_http_headers({k: str(v) for k, v in headers.items()})
+            header_map = {k: str(v) for k, v in headers.items()}
+            if page_scoped:
+                await page.set_extra_http_headers(header_map)
+            else:
+                await page.context.set_extra_http_headers(header_map)
         cookies = cfg.get("cookies") or []
         if cookies:
             await page.context.add_cookies(cookies)
@@ -413,7 +418,10 @@ class BrowserSession:
                 else:
                     await route.continue_()
 
-            await page.context.route("**/*", _block_handler)
+            if page_scoped:
+                await page.route("**/*", _block_handler)
+            else:
+                await page.context.route("**/*", _block_handler)
 
     async def ensure_started(self, **context_opts: Any) -> Page:
         if self._browser_disabled:
@@ -434,7 +442,7 @@ class BrowserSession:
 
         merged_opts = {**(pending.get("ctx_opts", {}) if pending else {}), **context_opts}
         is_cloak = getattr(self.provider, "kind", "") == "cloakbrowser"
-        if not is_cloak:
+        if not is_cloak and not getattr(self.provider, "preserves_user_viewport", False):
             merged_opts.setdefault("viewport", {"width": 1440, "height": 900})
         if self.explicit_direct_proxy and "proxy" not in merged_opts:
             merged_opts["proxy"] = None
@@ -498,6 +506,12 @@ class BrowserSession:
         force_geoip_refresh: bool | None = None,
     ) -> dict[str, Any]:
         scope_norm = apply_scope if apply_scope in ("all", "http_only", "browser_only") else "all"
+        if (
+            scope_norm in ("all", "browser_only")
+            and spec is not None
+            and not getattr(self.provider, "supports_proxy_override", True)
+        ):
+            raise RuntimeError("当前使用「GeeFox 插件连接」操控本机真实浏览器，沿用浏览器自身网络环境，不支持动态切换代理。")
         if scope_norm in ("all", "http_only"):
             self.active_http_proxy = spec
         context_restarted = False
@@ -635,6 +649,8 @@ class BrowserSession:
         clear_bound_profile: bool = False,
     ) -> dict[str, Any]:
         """Restart or start CloakBrowser with updated identity/fingerprint/GeoIP flags."""
+        if not getattr(self.provider, "supports_cloak_fingerprint", True):
+            raise RuntimeError("当前使用「GeeFox 插件连接」操控本机真实浏览器，不支持 CloakBrowser 指纹伪装，请切换至 CloakBrowser 运行环境。")
         if fingerprint_override is not None:
             self.pending_fingerprint_config = _merge_pending_fingerprint(
                 self.pending_fingerprint_config, fingerprint_override
