@@ -1606,7 +1606,7 @@ export function NodeManagerModal({
                         <div key={nt} className="nm-node-row" data-selected={selectedNodeType === nt}>
                           <div className="nm-node-row-top">
                             <span className="node-symbol"><Icon size={14} /></span>
-                            <div className="min-w-0 flex-1">
+                            <div className="nm-node-row-title">
                               <strong>{nodeTitle}</strong>
                               <code>{nt}</code>
                             </div>
