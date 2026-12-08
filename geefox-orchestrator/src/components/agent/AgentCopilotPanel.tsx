@@ -2,7 +2,7 @@ import { StudioButton } from "@/components/ui/StudioButton";
 import { Disclosure } from "@/components/ui/Disclosure";
 import { JsonViewer } from "@/components/ui/JsonViewer";
 import { Input, Modal } from "@arco-design/web-react";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertCircle,
@@ -28,7 +28,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useWorkflowStore } from "@/store/useWorkflowStore";
 import {
@@ -72,6 +72,145 @@ function formatThreadTime(iso: string): string {
 const STORAGE_KEY = "geefox_llm_config_v1";
 
 const MARKDOWN_PLUGINS = [remarkGfm];
+const DISALLOWED_MD_ELEMENTS = ["img"];
+const AUTO_SCROLL_THRESHOLD_PX = 64;
+const BASE_MARKDOWN_COMPONENTS: Components = {
+  table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
+  a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+};
+const STREAMING_MARKDOWN_COMPONENTS: Components = {
+  ...BASE_MARKDOWN_COMPONENTS,
+  pre: ({ children }) => <pre>{children}</pre>,
+};
+const STATIC_MARKDOWN_COMPONENTS: Components = {
+  ...BASE_MARKDOWN_COMPONENTS,
+  pre: ({ children }) => {
+    if (React.isValidElement<{ className?: string; children?: React.ReactNode }>(children)) {
+      const className = children.props?.className || "";
+      const isJsonLang = /\blanguage-jsonc?\b/i.test(className);
+      const rawContent = Array.isArray(children.props?.children)
+        ? children.props.children.join("")
+        : typeof children.props?.children === "string"
+          ? children.props.children
+          : "";
+      if (isJsonLang && rawContent.trim()) {
+        try {
+          const parsed = JSON.parse(rawContent);
+          return <JsonViewer data={parsed} compact defaultExpandDepth={2} maxHeight={260} />;
+        } catch {
+          // Fall back to plain pre block for non-standard JSONC or partial blocks
+        }
+      }
+    }
+    return <pre>{children}</pre>;
+  },
+};
+
+// Splits Markdown into top-level blocks outside fenced code blocks so completed blocks keep their string
+// identity and skip re-parsing while only the trailing block streams in. Reference link/footnote
+// definitions disable splitting to preserve cross-block link resolution.
+function splitMarkdownBlocks(content: string): string[] {
+  if (!content) return [];
+  if (/^\s*\[[^\]]+\]:\s*\S/m.test(content)) return [content];
+  const lines = content.split(/\r?\n/);
+  const blocks: string[] = [];
+  let currentLines: string[] = [];
+  let pendingBlanks: string[] = [];
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let inListBlock = false;
+  let inBlockquote = false;
+
+  for (const line of lines) {
+    if (inFence) {
+      currentLines.push(line);
+      const closeRe = inListBlock ? /^\s*(`{3,}|~{3,})\s*$/ : /^ {0,3}(`{3,}|~{3,})\s*$/;
+      const closeMatch = closeRe.exec(line);
+      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+        inFence = false;
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    if (line.trim() === "") {
+      if (currentLines.length > 0) pendingBlanks.push(line);
+      continue;
+    }
+
+    if (pendingBlanks.length > 0) {
+      const isContinuation = /^(?: {2,}|\t)/.test(line)
+        || (inListBlock && /^\s*(?:[-*+]|\d+[.)])\s+/.test(line))
+        || (inBlockquote && /^\s*>/.test(line));
+      if (isContinuation) {
+        currentLines.push(...pendingBlanks);
+        pendingBlanks = [];
+      } else {
+        blocks.push(currentLines.join("\n"));
+        currentLines = [];
+        pendingBlanks = [];
+        inListBlock = false;
+        inBlockquote = false;
+      }
+    }
+
+    currentLines.push(line);
+    const openRe = inListBlock ? /^\s*(`{3,}|~{3,})(.*)$/ : /^ {0,3}(`{3,}|~{3,})(.*)$/;
+    const openMatch = openRe.exec(line);
+    if (openMatch && (openMatch[1][0] === "~" || !openMatch[2].includes("`"))) {
+      inFence = true;
+      fenceChar = openMatch[1][0];
+      fenceLen = openMatch[1].length;
+    } else if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) {
+      inListBlock = true;
+    } else if (/^\s*>/.test(line)) {
+      inBlockquote = true;
+    }
+  }
+
+  if (currentLines.length > 0) {
+    blocks.push(currentLines.join("\n"));
+  }
+  return blocks;
+}
+
+// Render <ReactMarkdown> directly with no wrapper <div> so .copilot-markdown direct-child CSS rules
+// (block spacing and streaming caret ::after) continue matching verbatim.
+const MarkdownBlock = React.memo(function MarkdownBlock({
+  content,
+  streaming,
+}: {
+  content: string;
+  streaming: boolean;
+}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={MARKDOWN_PLUGINS}
+      skipHtml
+      disallowedElements={DISALLOWED_MD_ELEMENTS}
+      components={streaming ? STREAMING_MARKDOWN_COMPONENTS : STATIC_MARKDOWN_COMPONENTS}
+    >
+      {content}
+    </ReactMarkdown>
+  );
+});
+
+function StreamingMarkdown({ content, activeText }: { content: string; activeText: boolean }) {
+  const blocks = useMemo(() => splitMarkdownBlocks(content), [content]);
+  return (
+    <div className="copilot-markdown" data-streaming={activeText ? "true" : undefined}>
+      {blocks.map((block, idx) => (
+        <MarkdownBlock
+          key={idx}
+          content={block}
+          streaming={activeText && idx === blocks.length - 1}
+        />
+      ))}
+    </div>
+  );
+}
 const QUICK_PROMPT_KEYS = [
   "帮我爬取 https://www.baidu.com 上的最新热搜的标题和url",
   "帮我爬取 https://blog.netlab.360.com 的最新的十条文章的详情",
@@ -599,39 +738,9 @@ const AgentFeedEntry = React.memo(function AgentFeedEntry({ part, partIndex, mes
         </Disclosure>
       );
     case "text":
-      return markdown ? (
-        <div className="copilot-markdown" data-streaming={activeText ? "true" : undefined}>
-          <ReactMarkdown
-            remarkPlugins={MARKDOWN_PLUGINS}
-            skipHtml
-            disallowedElements={["img"]}
-            components={{
-              table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
-              a: ({ node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
-              pre: ({ children }) => {
-                if (!activeText && React.isValidElement<{ className?: string; children?: React.ReactNode }>(children)) {
-                  const className = children.props?.className || "";
-                  const isJsonLang = /\blanguage-jsonc?\b/i.test(className);
-                  const rawContent = Array.isArray(children.props?.children)
-                    ? children.props.children.join("")
-                    : typeof children.props?.children === "string"
-                      ? children.props.children
-                      : "";
-                  if (isJsonLang && rawContent.trim()) {
-                    try {
-                      const parsed = JSON.parse(rawContent);
-                      return <JsonViewer data={parsed} compact defaultExpandDepth={2} maxHeight={260} />;
-                    } catch {
-                      // Fall back to plain pre block for non-standard JSONC or partial blocks
-                    }
-                  }
-                }
-                return <pre>{children}</pre>;
-              },
-            }}
-          >{part.content}</ReactMarkdown>
-        </div>
-      ) : <div className="copilot-user-text">{part.content}</div>;
+      return markdown
+        ? <StreamingMarkdown content={part.content} activeText={Boolean(activeText)} />
+        : <div className="copilot-user-text">{part.content}</div>;
     case "error":
       return (
         <div role="alert" className="agent-alert"><AlertCircle size={16} aria-hidden="true" /><p>{translateRuntimeMessage(part.content)}</p></div>
@@ -820,6 +929,168 @@ const AgentFeedMessage = React.memo(function AgentFeedMessage({
   );
 });
 
+const AgentFeedList = React.memo(function AgentFeedList({
+  workflowId,
+  activeThreadId,
+  onSendReply,
+}: {
+  workflowId: string;
+  activeThreadId: string | null;
+  onSendReply: (text: string) => void;
+}) {
+  useI18n();
+  const feed = useAgentChatStore((s) =>
+    activeThreadId ? (s.threadCache[`${workflowId}::${activeThreadId}`]?.messages ?? EMPTY_FEED) : EMPTY_FEED,
+  );
+  const workflowStream = useAgentChatStore((s) => s.activeStreamsByWorkflow[workflowId]);
+  const isWorkflowStreaming = Boolean(workflowStream);
+  const isThisThreadStreaming = Boolean(workflowStream && activeThreadId === workflowStream.threadId);
+  const thinking = Boolean(isThisThreadStreaming && workflowStream?.thinking);
+  const isRunning = useWorkflowStore((s) => s.isRunning);
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const shouldAutoScrollRef = useRef(true);
+  const scrollRafRef = useRef<number | null>(null);
+  const prevThreadKeyRef = useRef("");
+  const prevFeedLengthRef = useRef(0);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    shouldAutoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= AUTO_SCROLL_THRESHOLD_PX;
+  }, []);
+
+  useEffect(() => {
+    const threadKeyStr = `${workflowId}::${activeThreadId ?? "new"}`;
+    const threadChanged = prevThreadKeyRef.current !== threadKeyStr;
+    const userAppended = !threadChanged
+      && feed.length > prevFeedLengthRef.current
+      && (feed.at(-1)?.role === "user" || feed.at(-2)?.role === "user");
+    prevThreadKeyRef.current = threadKeyStr;
+    prevFeedLengthRef.current = feed.length;
+
+    if (threadChanged || userAppended) {
+      shouldAutoScrollRef.current = true;
+    }
+    if (!shouldAutoScrollRef.current || scrollRafRef.current !== null) return;
+
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = scrollRef.current;
+      if (el && shouldAutoScrollRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+  }, [workflowId, activeThreadId, feed, isThisThreadStreaming, thinking]);
+
+  useEffect(() => () => {
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+  }, []);
+
+  return (
+    <>
+      <div ref={scrollRef} className="copilot-feed" onScroll={handleScroll}>
+        {!feed.length && <section className="copilot-welcome" aria-label={t("GeeFox Agent 简介")}>
+          <span className="copilot-welcome-icon"><Bot size={25} strokeWidth={1.65} aria-hidden="true" /></span>
+          <h3>GeeFox Agent</h3>
+          <p>{t("我可以帮你勘探网页、搭建采集流程，并试跑检查结果。")}</p>
+        </section>}
+        {feed.map((msg, msgIndex) => {
+          const isLast = msgIndex === feed.length - 1;
+          const streaming = isThisThreadStreaming && isLast;
+          return (
+            <AgentFeedMessage
+              key={`${activeThreadId ?? "new"}-${msg.id}`}
+              msg={msg}
+              workflowId={workflowId}
+              threadId={activeThreadId}
+              isLast={isLast}
+              streaming={streaming}
+              thinking={streaming && thinking}
+              interactionLocked={isLast && (isWorkflowStreaming || isRunning)}
+              onSendReply={onSendReply}
+            />
+          );
+        })}
+      </div>
+
+      {!feed.length && <div className="copilot-examples">
+        <p>{t("快速试一试")}</p>
+        {QUICK_PROMPT_KEYS.map((promptKey) => {
+          const prompt = t(promptKey);
+          return (
+            <StudioButton key={promptKey} className="copilot-example" disabled={isWorkflowStreaming || isRunning} onClick={() => onSendReply(prompt)}>
+              <Sparkles size={14} aria-hidden="true" /><span>{prompt}</span>
+            </StudioButton>
+          );
+        })}
+      </div>}
+    </>
+  );
+});
+
+const AgentComposer = React.memo(function AgentComposer({
+  workflowId,
+  activeThreadId,
+  onSubmitPrompt,
+}: {
+  workflowId: string;
+  activeThreadId: string | null;
+  onSubmitPrompt: () => void;
+}) {
+  useI18n();
+  const input = useAgentChatStore((s) => s.draftInputByWorkflow[workflowId] ?? "");
+  const streamingThreadId = useAgentChatStore((s) => s.activeStreamsByWorkflow[workflowId]?.threadId ?? null);
+  const isWorkflowStreaming = streamingThreadId !== null;
+  const isThisThreadStreaming = Boolean(streamingThreadId && activeThreadId === streamingThreadId);
+  const isRunning = useWorkflowStore((s) => s.isRunning);
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmitPrompt();
+      }}
+      className="copilot-composer"
+    >
+      <textarea
+        rows={2}
+        value={input}
+        onChange={(event) => useAgentChatStore.getState().setDraftInput(workflowId, event.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            onSubmitPrompt();
+          }
+        }}
+        aria-label={t("采集需求")}
+        placeholder={t("描述你想爬取的一切")}
+        className="copilot-input"
+      />
+      <div className="copilot-send-row">
+        {isWorkflowStreaming ? (
+          <StudioButton type="button" onClick={() => useAgentChatStore.getState().abortStream(workflowId)}
+            className="studio-button">
+            {isThisThreadStreaming ? t("停止生成") : t("停止当前任务")}
+          </StudioButton>
+        ) : (
+        <StudioButton
+          type="submit"
+          disabled={isWorkflowStreaming || isRunning || !input.trim()}
+          className="studio-button primary-button"
+          title={t("Enter 发送 · Shift+Enter 换行")}
+        >
+          <Send className="h-3.5 w-3.5" /> {t("发送")}
+        </StudioButton>
+        )}
+      </div>
+    </form>
+  );
+});
+
 export interface AgentApiKeyFieldRenderProps {
   id: string;
   value: string;
@@ -849,15 +1120,16 @@ export function AgentCopilotPanel({
   const ensureWorkflowLoaded = useAgentChatStore((s) => s.ensureWorkflowLoaded);
   const threads = useAgentChatStore((s) => s.threadsByWorkflow[workflowId] ?? EMPTY_THREADS);
   const activeThreadId = useAgentChatStore((s) => s.activeThreadIdByWorkflow[workflowId] ?? null);
-  const activeRecord = useAgentChatStore((s) => (activeThreadId ? s.threadCache[`${workflowId}::${activeThreadId}`] : undefined));
-  const feed = activeRecord?.messages ?? EMPTY_FEED;
-  const input = useAgentChatStore((s) => s.draftInputByWorkflow[workflowId] ?? "");
-  const workflowStream = useAgentChatStore((s) => s.activeStreamsByWorkflow[workflowId]);
-  const isWorkflowStreaming = Boolean(workflowStream);
+  const streamingThreadId = useAgentChatStore((s) => s.activeStreamsByWorkflow[workflowId]?.threadId ?? null);
+  const isWorkflowStreaming = streamingThreadId !== null;
   const loadingThreads = useAgentChatStore((s) => Boolean(s.loadingWorkflows[workflowId]));
-  const isThisThreadStreaming = Boolean(workflowStream && activeThreadId === workflowStream.threadId);
-  const thinking = Boolean(isThisThreadStreaming && workflowStream?.thinking);
-  const setInput = (value: string) => useAgentChatStore.getState().setDraftInput(workflowId, value);
+  const failed = useAgentChatStore((s) => {
+    const stream = s.activeStreamsByWorkflow[workflowId];
+    const isStreamingThis = Boolean(stream && activeThreadId && stream.threadId === activeThreadId);
+    if (isStreamingThis || !activeThreadId) return false;
+    const rec = s.threadCache[`${workflowId}::${activeThreadId}`];
+    return Boolean(rec?.messages.at(-1)?.parts.some((part) => part.type === "error"));
+  });
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsDraft, setSettingsDraft] = useState<LLMFormConfig | null>(null);
@@ -880,10 +1152,7 @@ export function AgentCopilotPanel({
     };
   });
 
-  const failed = !isThisThreadStreaming && Boolean(feed.at(-1)?.parts.some((part) => part.type === "error"));
   useEffect(() => onFailure(failed), [failed, onFailure]);
-
-  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setHistoryOpen(false);
@@ -911,12 +1180,6 @@ export function AgentCopilotPanel({
       .catch(() => {});
     return () => controller.abort();
   }, [agentOnline]);
-
-  useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [feed, isThisThreadStreaming, thinking, activeThreadId]);
 
   const saveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -961,10 +1224,13 @@ export function AgentCopilotPanel({
     });
   };
 
-  // Stable identity keeps memoized feed messages from re-rendering; the ref always calls the latest sendPrompt.
+  // Stable identity keeps memoized feed messages and composer from re-rendering; the ref always calls the latest sendPrompt.
   const sendPromptRef = useRef(sendPrompt);
-  sendPromptRef.current = sendPrompt;
+  useLayoutEffect(() => {
+    sendPromptRef.current = sendPrompt;
+  });
   const handleSendReply = useCallback((text: string) => void sendPromptRef.current(text), []);
+  const handleSubmitPrompt = useCallback(() => void sendPromptRef.current(), []);
 
   const keyReady = Boolean(llmCfg.apiKey.trim()) || hasServerKey;
 
@@ -1069,7 +1335,7 @@ export function AgentCopilotPanel({
                       className="studio-icon-button copilot-history-delete"
                       aria-label={t("删除对话 {title}", { title: thread.title })}
                       title={t("删除这条对话")}
-                      disabled={Boolean(workflowStream && workflowStream.threadId === thread.id)}
+                      disabled={streamingThreadId === thread.id}
                       onClick={() => void useAgentChatStore.getState().deleteThread(workflowId, thread.id)}
                     >
                       <Trash2 size={13} />
@@ -1083,83 +1349,10 @@ export function AgentCopilotPanel({
       )}
 
       {/* Chat & Recon Stream */}
-      <div ref={scrollRef} className="copilot-feed">
-        {!feed.length && <section className="copilot-welcome" aria-label={t("GeeFox Agent 简介")}>
-          <span className="copilot-welcome-icon"><Bot size={25} strokeWidth={1.65} aria-hidden="true" /></span>
-          <h3>GeeFox Agent</h3>
-          <p>{t("我可以帮你勘探网页、搭建采集流程，并试跑检查结果。")}</p>
-        </section>}
-        {feed.map((msg, msgIndex) => {
-          const isLast = msgIndex === feed.length - 1;
-          const streaming = isThisThreadStreaming && isLast;
-          return (
-            <AgentFeedMessage
-              key={`${activeThreadId ?? "new"}-${msg.id}`}
-              msg={msg}
-              workflowId={workflowId}
-              threadId={activeThreadId}
-              isLast={isLast}
-              streaming={streaming}
-              thinking={streaming && thinking}
-              interactionLocked={isLast && (isWorkflowStreaming || isRunning)}
-              onSendReply={handleSendReply}
-            />
-          );
-        })}
+      <AgentFeedList workflowId={workflowId} activeThreadId={activeThreadId} onSendReply={handleSendReply} />
 
-      </div>
-
-      {!feed.length && <div className="copilot-examples">
-        <p>{t("快速试一试")}</p>
-        {QUICK_PROMPT_KEYS.map((promptKey) => {
-          const prompt = t(promptKey);
-          return (
-            <StudioButton key={promptKey} className="copilot-example" disabled={isWorkflowStreaming || isRunning} onClick={() => sendPrompt(prompt)}>
-              <Sparkles size={14} aria-hidden="true" /><span>{prompt}</span>
-            </StudioButton>
-          );
-        })}
-      </div>}
       {/* Input Box */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          sendPrompt();
-        }}
-        className="copilot-composer"
-      >
-        <textarea
-          rows={2}
-          value={input}
-          onChange={(event) => setInput(event.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              sendPrompt();
-            }
-          }}
-          aria-label={t("采集需求")}
-          placeholder={t("描述你想爬取的一切")}
-          className="copilot-input"
-        />
-        <div className="copilot-send-row">
-          {isWorkflowStreaming ? (
-            <StudioButton type="button" onClick={() => useAgentChatStore.getState().abortStream(workflowId)}
-              className="studio-button">
-              {isThisThreadStreaming ? t("停止生成") : t("停止当前任务")}
-            </StudioButton>
-          ) : (
-          <StudioButton
-            type="submit"
-            disabled={isWorkflowStreaming || isRunning || !input.trim()}
-            className="studio-button primary-button"
-            title={t("Enter 发送 · Shift+Enter 换行")}
-          >
-            <Send className="h-3.5 w-3.5" /> {t("发送")}
-          </StudioButton>
-          )}
-        </div>
-      </form>
+      <AgentComposer workflowId={workflowId} activeThreadId={activeThreadId} onSubmitPrompt={handleSubmitPrompt} />
 
       {/* OpenAI-Compatible Settings Modal */}
       {settingsDraft && (

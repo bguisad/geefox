@@ -803,13 +803,27 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
       });
     };
 
-    const updateCurrentFeed = (updater: (items: AgentFeedItem[]) => AgentFeedItem[]) => {
+    const updateCurrentFeed = (
+      updater: (items: AgentFeedItem[]) => AgentFeedItem[],
+      options?: { syncThreadList?: boolean },
+    ) => {
+      const syncThreadList = options?.syncThreadList ?? true;
       const k = threadKey(currentWorkflowId, threadId);
       set((s) => {
         const rec = s.threadCache[k];
         if (!rec) return s;
         const nextMessages = updater(rec.messages);
         if (nextMessages === rec.messages) return s;
+        if (!syncThreadList) {
+          const updated: AgentThreadRecord = {
+            ...rec,
+            messages: nextMessages,
+            messageCount: nextMessages.length,
+          };
+          return {
+            threadCache: { ...s.threadCache, [k]: updated },
+          };
+        }
         const updated: AgentThreadRecord = {
           ...rec,
           messages: nextMessages,
@@ -844,20 +858,23 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
         || (event.type === "text_delta" && event.content.trim())) {
         setWorkflowThinking(false);
       }
+      const syncThreadList = event.type !== "text_delta" && event.type !== "thinking";
       updateCurrentFeed((items) => {
         const item = items.at(-1);
         if (item?.id !== asstId) return items;
         const parts = applyAgentEvent(item.parts, event);
         return parts === item.parts ? items : [...items.slice(0, -1), { ...item, parts }];
-      });
+      }, { syncThreadList });
     };
 
+    const STREAM_FLUSH_INTERVAL_MS = 32;
     const reducedMotion = typeof window !== "undefined"
       && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     let pendingChars: string[] = [];
     let pendingTurnId: string | undefined;
     let frameHandle: { kind: "raf" | "timer"; id: number } | null = null;
     let lastTick = 0;
+    let lastFlushAt = -1;
     let charBudget = 0;
     let drainWaiters: Array<() => void> = [];
     const resolveDrainWaiters = () => {
@@ -877,6 +894,7 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
         pendingChars = [];
         pendingTurnId = undefined;
         lastTick = 0;
+        lastFlushAt = -1;
         charBudget = 0;
         resolveDrainWaiters();
       }
@@ -884,7 +902,7 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
     const schedulePendingStep = () => {
       if (frameHandle !== null || !pendingChars.length || controller.signal.aborted) return;
       if (typeof document !== "undefined" && document.hidden) {
-        frameHandle = { kind: "timer", id: window.setTimeout(stepPendingText, 16) };
+        frameHandle = { kind: "timer", id: window.setTimeout(stepPendingText, STREAM_FLUSH_INTERVAL_MS) };
       } else {
         frameHandle = { kind: "raf", id: window.requestAnimationFrame(stepPendingText) };
       }
@@ -893,17 +911,24 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
       frameHandle = null;
       if (!pendingChars.length || controller.signal.aborted) {
         lastTick = 0;
+        lastFlushAt = -1;
         charBudget = 0;
         resolveDrainWaiters();
         return;
       }
       const now = performance.now();
+      if (lastFlushAt >= 0 && now - lastFlushAt < STREAM_FLUSH_INTERVAL_MS) {
+        schedulePendingStep();
+        return;
+      }
       if (lastTick === 0) {
         lastTick = now;
+        lastFlushAt = now;
         charBudget = Math.max(charBudget, 1);
       } else {
-        const dtSec = Math.min(0.05, Math.max(0.004, (now - lastTick) / 1000));
+        const dtSec = Math.min(0.1, Math.max(0.004, (now - lastTick) / 1000));
         lastTick = now;
+        lastFlushAt = now;
         const charsPerSec = Math.min(420, Math.max(90, pendingChars.length * 0.65));
         charBudget += dtSec * charsPerSec;
       }
@@ -915,6 +940,7 @@ export const useAgentChatStore = create<AgentChatState>((set, get) => ({
         if (!pendingChars.length) {
           pendingTurnId = undefined;
           lastTick = 0;
+          lastFlushAt = -1;
           charBudget = 0;
         }
         receiveEvent({ type: "text_delta", content: chunk, turnId });
