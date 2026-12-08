@@ -2,7 +2,7 @@ import { StudioButton } from "@/components/ui/StudioButton";
 import { Disclosure } from "@/components/ui/Disclosure";
 import { JsonViewer } from "@/components/ui/JsonViewer";
 import { Input, Modal } from "@arco-design/web-react";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertCircle,
@@ -573,10 +573,12 @@ function ScheduleActionCard({
   );
 }
 
-function AgentFeedEntry({ part, streaming, activeText, activeThinking, markdown, interactionDisabled, previouslyAnswered, onSendReply, onResolveSchedule }: {
-  part: AgentFeedPart; streaming: boolean; activeText?: boolean; activeThinking?: boolean; markdown: boolean;
+// Memoized per part: streaming appends or replaces only the tail part, so earlier parts (tool results with
+// JSON trees, change diffs) keep their identity and skip re-rendering. Keep every prop primitive or stable.
+const AgentFeedEntry = React.memo(function AgentFeedEntry({ part, partIndex, messageId, workflowId, threadId, streaming, activeText, activeThinking, markdown, interactionDisabled, previouslyAnswered, onSendReply }: {
+  part: AgentFeedPart; partIndex: number; messageId: string; workflowId: string; threadId: string | null;
+  streaming: boolean; activeText?: boolean; activeThinking?: boolean; markdown: boolean;
   interactionDisabled: boolean; previouslyAnswered?: boolean; onSendReply: (text: string) => void;
-  onResolveSchedule?: (patch: Partial<ScheduleActionPayload>) => void;
 }) {
   useI18n();
   switch (part.type) {
@@ -784,11 +786,39 @@ function AgentFeedEntry({ part, streaming, activeText, activeThinking, markdown,
         <ScheduleActionCard
           payload={part.payload}
           disabled={interactionDisabled}
-          onResolve={(patch) => onResolveSchedule?.(patch)}
+          onResolve={(patch) =>
+            useAgentChatStore.getState().updateScheduleActionPart(workflowId, threadId, messageId, partIndex, patch)
+          }
         />
       );
   }
-}
+});
+
+// Memoized so that a streaming update, which replaces only the last message, re-renders that message alone
+// instead of rebuilding every earlier message's markdown, diffs and JSON trees on each animation frame.
+const AgentFeedMessage = React.memo(function AgentFeedMessage({
+  msg, workflowId, threadId, isLast, streaming, thinking, interactionLocked, onSendReply,
+}: {
+  msg: AgentFeedItem; workflowId: string; threadId: string | null; isLast: boolean; streaming: boolean;
+  thinking: boolean; interactionLocked: boolean; onSendReply: (text: string) => void;
+}) {
+  return (
+    <div className="copilot-message" data-role={msg.role}>
+      {msg.parts.map((part, index) => (
+        <AgentFeedEntry key={`${threadId ?? "new"}-${msg.id}-${index}`} part={part}
+          partIndex={index} messageId={msg.id} workflowId={workflowId} threadId={threadId}
+          streaming={streaming}
+          activeText={streaming && index === msg.parts.length - 1 && !thinking}
+          activeThinking={streaming && index === msg.parts.length - 1 && thinking}
+          markdown={msg.role === "assistant"}
+          interactionDisabled={interactionLocked || !isLast}
+          previouslyAnswered={!isLast}
+          onSendReply={onSendReply} />
+      ))}
+      {msg.role === "assistant" && streaming && thinking && <AgentThinking />}
+    </div>
+  );
+});
 
 export interface AgentApiKeyFieldRenderProps {
   id: string;
@@ -931,6 +961,11 @@ export function AgentCopilotPanel({
     });
   };
 
+  // Stable identity keeps memoized feed messages from re-rendering; the ref always calls the latest sendPrompt.
+  const sendPromptRef = useRef(sendPrompt);
+  sendPromptRef.current = sendPrompt;
+  const handleSendReply = useCallback((text: string) => void sendPromptRef.current(text), []);
+
   const keyReady = Boolean(llmCfg.apiKey.trim()) || hasServerKey;
 
   return (
@@ -1054,27 +1089,23 @@ export function AgentCopilotPanel({
           <h3>GeeFox Agent</h3>
           <p>{t("我可以帮你勘探网页、搭建采集流程，并试跑检查结果。")}</p>
         </section>}
-        {feed.map((msg) => (
-            <div
+        {feed.map((msg, msgIndex) => {
+          const isLast = msgIndex === feed.length - 1;
+          const streaming = isThisThreadStreaming && isLast;
+          return (
+            <AgentFeedMessage
               key={`${activeThreadId ?? "new"}-${msg.id}`}
-              className="copilot-message" data-role={msg.role}
-            >
-              {msg.parts.map((part, index) => (
-                <AgentFeedEntry key={`${activeThreadId ?? "new"}-${msg.id}-${index}`} part={part}
-                  streaming={isThisThreadStreaming && msg === feed.at(-1)}
-                  activeText={isThisThreadStreaming && msg === feed.at(-1) && index === msg.parts.length - 1 && !thinking}
-                  activeThinking={isThisThreadStreaming && msg === feed.at(-1) && index === msg.parts.length - 1 && thinking}
-                  markdown={msg.role === "assistant"}
-                  interactionDisabled={isWorkflowStreaming || isRunning || msg !== feed.at(-1)}
-                  previouslyAnswered={msg !== feed.at(-1)}
-                  onSendReply={(text) => void sendPrompt(text)}
-                  onResolveSchedule={(patch) =>
-                    useAgentChatStore.getState().updateScheduleActionPart(workflowId, activeThreadId, msg.id, index, patch)
-                  } />
-              ))}
-              {msg.role === "assistant" && msg === feed.at(-1) && isThisThreadStreaming && thinking && <AgentThinking />}
-            </div>
-        ))}
+              msg={msg}
+              workflowId={workflowId}
+              threadId={activeThreadId}
+              isLast={isLast}
+              streaming={streaming}
+              thinking={streaming && thinking}
+              interactionLocked={isLast && (isWorkflowStreaming || isRunning)}
+              onSendReply={handleSendReply}
+            />
+          );
+        })}
 
       </div>
 
