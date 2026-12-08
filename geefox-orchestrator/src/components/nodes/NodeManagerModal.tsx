@@ -1485,7 +1485,7 @@ export function NodeManagerModal({
                       <AlertCircle size={14} />
                       <span>
                         {t("当前默认运行环境为「{name}」；使用 cloak.* 节点的流程运行前，请手动将运行环境切换至 CloakBrowser。", {
-                          name: activePackage.engineStatus.runtimeName || "Chrome/Edge",
+                          name: activePackage.engineStatus.runtimeName ? translateRuntimeMessage(activePackage.engineStatus.runtimeName) : "Chrome/Edge",
                         })}
                       </span>
                     </div>

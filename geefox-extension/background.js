@@ -16,6 +16,16 @@ let authorizedTabId = null;
 const managedTabs = new Map();
 const pendingPopupTabIds = new Set();
 
+function msg(key, subs, fallback = "") {
+  try {
+    const value = chrome.i18n?.getMessage?.(key, subs);
+    if (value) return value;
+  } catch {
+    /* ignore */
+  }
+  return fallback || key;
+}
+
 function detectBrowserMeta() {
   const ua = self.navigator?.userAgent || "";
   const edgeMatch = ua.match(/Edg\/([0-9.]+)/);
@@ -307,7 +317,7 @@ async function handleBridgeRpc(method, params) {
         }
       }
       if (!tab || typeof tab.id !== "number") {
-        throw new Error(lastTabErr?.message || "浏览器未成功创建受控标签页。");
+        throw new Error(lastTabErr?.message || msg("errCreateTabFailed", undefined, "浏览器未成功创建受控标签页。"));
       }
       return await attachManagedTab(tab.id, {
         ownedByGeeFox: true,
@@ -348,7 +358,13 @@ async function handleBridgeRpc(method, params) {
     case "cdp_send": {
       const tabId = Number(params?.tabId);
       if (!managedTabs.has(tabId)) {
-        throw new Error(`标签页 #${tabId} 不在 GeeFox 受控白名单内，拒绝执行命令 ${params?.method}。`);
+        throw new Error(
+          msg(
+            "errTabNotManaged",
+            [String(tabId), String(params?.method || "")],
+            `标签页 #${tabId} 不在 GeeFox 受控白名单内，拒绝执行命令 ${params?.method}。`,
+          ),
+        );
       }
       const cdpMethod = String(params?.method || "");
       const cdpParams = params?.params || {};
@@ -492,7 +508,7 @@ async function handleBridgeRpc(method, params) {
     }
 
     default:
-      throw new Error(`未知的扩展桥接指令: ${method}`);
+      throw new Error(msg("errUnknownBridgeCommand", [String(method || "")], `未知的扩展桥接指令: ${method}`));
   }
 }
 
@@ -774,7 +790,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           ok = await ensureWebSocketConnected(!samePairing);
         }
         if (!ok) {
-          sendResponse({ ok: false, error: "未能连接桌面端 WebSocket" });
+          sendResponse({ ok: false, error: msg("errWsConnectFailed", undefined, "未能连接桌面端 WebSocket") });
           return;
         }
         const wakeTabId = sender?.tab?.id;

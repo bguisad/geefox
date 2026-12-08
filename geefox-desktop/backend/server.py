@@ -49,7 +49,7 @@ from pydantic import BaseModel, Field, ValidationError
 import uvicorn
 
 from backend.cloakbrowser_installer import CloakBrowserInstaller
-from backend.extension_bridge import ExtensionBridgeHub
+from backend.extension_bridge import ExtensionBridgeHub, _resolve_wake_lang
 from backend.runtime_providers import (
     DesktopBrowserPool,
     DesktopChromiumProvider,
@@ -129,6 +129,7 @@ class ExtensionPairRequest(BaseModel):
     profileDirectory: str | None = None
     executablePath: str | None = None
     runtimeId: str | None = None
+    lang: str | None = None
 
 
 class ExtensionDisconnectRequest(BaseModel):
@@ -1340,15 +1341,18 @@ def create_desktop_router(
         request: Request,
         token: str = "",
         runtimeId: str = "rt_extension_bridge",
+        lang: str = "",
     ) -> HTMLResponse:
         if request.url.port:
             ext_hub.set_listen_port(request.url.port)
         port = request.url.port or ext_hub.listen_port or 8765
+        effective_lang = _resolve_wake_lang(lang, request.headers.get("accept-language"))
         return HTMLResponse(
             ext_hub.render_wake_html(
                 wake_token=token,
                 port=port,
                 runtime_id=runtimeId or "rt_extension_bridge",
+                lang=effective_lang,
             )
         )
 
@@ -1382,6 +1386,7 @@ def create_desktop_router(
                 executable_path=executable,
                 runtime_id=rt_id,
                 port_override=ext_hub.listen_port or request.url.port,
+                lang=req.lang if req else None,
             )
         except (RuntimeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -10,9 +10,19 @@
   }
   if (!payload || !payload.port || !payload.pairToken) return;
 
+  function msg(key, subs, fallback = "") {
+    try {
+      const value = chrome.i18n?.getMessage?.(key, subs);
+      if (value) return value;
+    } catch {
+      /* ignore */
+    }
+    return fallback || key;
+  }
+
   const statusEl = document.getElementById("geefox-wake-status");
   if (statusEl) {
-    statusEl.textContent = "已检测到 GeeFox 扩展，正在完成一键配对…";
+    statusEl.textContent = msg("wakeDetected", undefined, "已检测到 GeeFox 扩展，正在完成一键配对…");
     statusEl.setAttribute("data-state", "pairing");
   }
 
@@ -39,16 +49,16 @@
           }
           if (statusEl) {
             statusEl.textContent = response?.error
-              ? `连接 GeeFox 失败：${response.error}`
-              : "配对通讯失败，请确认 GeeFox Desktop 正在运行。";
+              ? msg("wakeErrorWithDetail", [String(response.error)], `连接 GeeFox 失败：${response.error}`)
+              : msg("wakeErrorGeneric", undefined, "配对通讯失败，请确认 GeeFox Desktop 正在运行。");
             statusEl.setAttribute("data-state", "error");
           }
           return;
         }
         if (statusEl) {
           statusEl.textContent = response?.autoClose === false
-            ? "配对成功！GeeFox 扩展已连接，正在等待任务执行（请保持浏览器窗口开启）。"
-            : "配对成功！即将自动关闭此提示页…";
+            ? msg("wakeConnectedKeepOpen", undefined, "配对成功！GeeFox 扩展已连接，正在等待任务执行（请保持浏览器窗口开启）。")
+            : msg("wakeConnectedAutoClose", undefined, "配对成功！即将自动关闭此提示页…");
           statusEl.setAttribute("data-state", "connected");
         }
       }

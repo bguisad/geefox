@@ -111,7 +111,7 @@ function TaskReplayDetails({ task, onClose, onOpenBrowser }: {
         )}
         <dl>
           <div><dt>{t("执行进度")}</dt><dd>{t("{completed} / {total} 步", { completed: task.completedSteps, total: task.totalSteps })}</dd></div>
-          <div><dt>{t("执行环境")}</dt><dd>{task.runtimeName || "—"}</dd></div>
+          <div><dt>{t("执行环境")}</dt><dd>{task.runtimeName ? translateRuntimeMessage(task.runtimeName) : "—"}</dd></div>
           <div><dt>{t("代理网络")}</dt><dd>{task.proxyName || t("跟随流程配置")}</dd></div>
           <div><dt>{t("采集数据")}</dt><dd>{task.totalRows === 1 ? t("1 条") : t("{count} 条", { count: task.totalRows })}</dd></div>
           <div><dt>{t("耗时")}</dt><dd>{duration}</dd></div>
@@ -489,7 +489,7 @@ export default function CoreStudioHost({
             <ShieldAlert size={15} />
             <span className="min-w-0 flex-1">
               {t("此流程使用了 CloakBrowser 专属节点，当前默认运行环境为「{name}」，运行时将被拦截。", {
-                name: activeRuntime?.name || t("未知"),
+                name: activeRuntime?.name ? translateRuntimeMessage(activeRuntime.name) : t("未知"),
               })}
             </span>
             {onOpenRuntime && (

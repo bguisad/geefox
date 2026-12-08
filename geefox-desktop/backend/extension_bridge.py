@@ -44,6 +44,22 @@ def resolve_extension_dir() -> Path:
     return candidates[-1].resolve()
 
 
+def _resolve_wake_lang(lang: str | None = None, accept_language: str | None = None) -> str:
+    explicit = str(lang or "").strip().lower()
+    if explicit.startswith("en"):
+        return "en-US"
+    if explicit.startswith("zh"):
+        return "zh-CN"
+    for part in str(accept_language or "").split(","):
+        tag = part.split(";", 1)[0].strip().lower()
+        if not tag:
+            continue
+        if tag.startswith("zh"):
+            return "zh-CN"
+        return "en-US"
+    return "zh-CN"
+
+
 def normalize_extension_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     src = raw if isinstance(raw, dict) else {}
     target_browser = str(src.get("targetBrowser") or "auto").strip().lower()
@@ -954,7 +970,14 @@ class ExtensionBridgeHub:
             self._clients.pop(client_id, None)
             await client.fail_all_pending("浏览器扩展连接已断开。")
 
-    def render_wake_html(self, *, wake_token: str, port: int, runtime_id: str) -> str:
+    def render_wake_html(
+        self,
+        *,
+        wake_token: str,
+        port: int,
+        runtime_id: str,
+        lang: str = "zh-CN",
+    ) -> str:
         payload = json.dumps(
             {
                 "port": port,
@@ -966,6 +989,47 @@ class ExtensionBridgeHub:
         )
         escaped_payload = html.escape(payload, quote=True)
         ext_dir_escaped = html.escape(str(self.extension_dir))
+        resolved_lang = _resolve_wake_lang(lang)
+        if resolved_lang == "en-US":
+            return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="geefox-extension-wake" content="{escaped_payload}" />
+  <title>GeeFox — Auto Pair</title>
+  <style>
+    :root {{ color-scheme: light dark; --bg: #f3f5fa; --surface: #fff; --line: #e3e8f0; --fg: #182235; --muted: #45536a; --accent: #2459e8; --accent-soft: #eaf0ff; --success: #22724f; --success-bg: #e3f2e8; --danger: #a73a32; --danger-bg: #faeeeb; }}
+    @media (prefers-color-scheme: dark) {{ :root {{ --bg: #0f1624; --surface: #172133; --line: #28364f; --fg: #edf2fc; --muted: #a2b1c9; --accent: #5d87ff; --accent-soft: #1b2c4e; --success: #45b384; --success-bg: #163329; --danger: #e27870; --danger-bg: #3b1e21; }} }}
+    body {{ margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--bg); color: var(--fg); font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
+    .card {{ width: min(520px, 100%); padding: 24px; border-radius: 16px; border: 1px solid var(--line); background: var(--surface); box-shadow: 0 12px 32px rgba(15, 23, 42, .08); }}
+    h1 {{ margin: 0 0 6px; font-size: 18px; }}
+    p {{ margin: 0 0 14px; color: var(--muted); }}
+    .status {{ padding: 12px 14px; border-radius: 10px; font-weight: 600; background: var(--accent-soft); color: var(--accent); margin-bottom: 16px; }}
+    .status[data-state="connected"] {{ background: var(--success-bg); color: var(--success); }}
+    .status[data-state="error"] {{ background: var(--danger-bg); color: var(--danger); }}
+    .guide {{ border-top: 1px solid var(--line); padding-top: 14px; font-size: 13px; color: var(--muted); }}
+    .guide ol {{ margin: 8px 0 12px; padding-left: 20px; }}
+    code {{ padding: 2px 6px; border-radius: 5px; background: var(--bg); font-family: Consolas, monospace; font-size: 12px; color: var(--fg); word-break: break-all; }}
+    button {{ cursor: pointer; border: 0; border-radius: 8px; padding: 8px 14px; font-weight: 600; background: var(--accent); color: #fff; }}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>GeeFox · One-Click Pair</h1>
+    <p>GeeFox Desktop is connecting to your everyday browser.</p>
+    <div id="geefox-wake-status" class="status" data-state="waiting">Waiting for the "GeeFox" extension to respond…</div>
+    <section class="guide">
+      <strong>If it does not close automatically after 3 seconds, load the extension for first-time setup:</strong>
+      <ol>
+        <li>Open <code>chrome://extensions</code> or <code>edge://extensions</code> and enable <strong>Developer Mode</strong> in the top-right corner.</li>
+        <li>Click <strong>Load unpacked</strong> and select the folder:<br /><code>{ext_dir_escaped}</code></li>
+        <li>After loading the extension, refresh this page to complete pairing automatically.</li>
+      </ol>
+      <button type="button" onclick="fetch('/desktop/extension/open-folder', {{method:'POST'}})">Open Extension Folder</button>
+    </section>
+  </main>
+</body>
+</html>"""
         return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -1014,12 +1078,15 @@ class ExtensionBridgeHub:
         executable_path: str | None = None,
         runtime_id: str = "rt_extension_bridge",
         port_override: int | None = None,
+        lang: str | None = None,
     ) -> dict[str, Any]:
         port = port_override or self.listen_port
         if not port:
             raise RuntimeError("桌面后端监听端口尚未就绪，请稍后再试。")
         wake_token = self.issue_wake_token()
         wake_url = f"http://127.0.0.1:{port}/desktop/extension/wake?token={quote(wake_token)}&runtimeId={quote(runtime_id)}"
+        if str(lang or "").strip():
+            wake_url += f"&lang={quote(_resolve_wake_lang(lang))}"
         launched = launch_user_browser_for_wake(
             target_browser,
             profile_directory,

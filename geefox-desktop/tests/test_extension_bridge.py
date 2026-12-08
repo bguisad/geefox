@@ -609,3 +609,47 @@ def test_extension_hub_evicts_duplicate_instance_id(tmp_path: Path) -> None:
                 status = client.get("/desktop/extension/status").json()
                 assert len(status["clients"]) == 1
                 assert status["clients"][0]["product"] == "Chrome/137.0.0.0"
+
+
+def test_extension_i18n_locales_and_wake_html(tmp_path: Path) -> None:
+    ext_dir = Path(__file__).resolve().parents[2] / "geefox-extension"
+    manifest_raw = (ext_dir / "manifest.json").read_bytes()
+    assert not manifest_raw.startswith(b"\xef\xbb\xbf") and b"\r\n" not in manifest_raw
+    manifest = json.loads(manifest_raw.decode("utf-8"))
+    assert manifest["default_locale"] == "en"
+    assert manifest["name"] == "GeeFox"
+    assert manifest["action"]["default_title"] == "GeeFox"
+    assert manifest["description"] == "__MSG_extDescription__"
+
+    locales: dict[str, dict[str, dict[str, object]]] = {}
+    for lang_dir in ("en", "zh_CN"):
+        msg_path = ext_dir / "_locales" / lang_dir / "messages.json"
+        assert msg_path.is_file()
+        raw = msg_path.read_bytes()
+        assert not raw.startswith(b"\xef\xbb\xbf") and b"\r\n" not in raw
+        parsed = json.loads(raw.decode("utf-8"))
+        assert isinstance(parsed, dict) and parsed
+        for key, entry in parsed.items():
+            assert isinstance(entry, dict) and str(entry.get("message") or "").strip(), (lang_dir, key)
+        locales[lang_dir] = parsed
+
+    assert set(locales["en"].keys()) == set(locales["zh_CN"].keys())
+
+    dist_dir = tmp_path / "dist-web"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    app = create_desktop_app(data_dir=tmp_path, dist_dir=dist_dir, listen_port=18767)
+    with TestClient(app) as client:
+        en_explicit = client.get("/desktop/extension/wake?token=t1&lang=en-US")
+        assert en_explicit.status_code == 200
+        assert '<html lang="en">' in en_explicit.text
+        assert "GeeFox · One-Click Pair" in en_explicit.text
+
+        en_header = client.get("/desktop/extension/wake?token=t1", headers={"Accept-Language": "en-US,en;q=0.9"})
+        assert en_header.status_code == 200
+        assert '<html lang="en">' in en_header.text
+        assert "GeeFox · One-Click Pair" in en_header.text
+
+        zh_explicit = client.get("/desktop/extension/wake?token=t1&lang=zh-CN")
+        assert zh_explicit.status_code == 200
+        assert '<html lang="zh-CN">' in zh_explicit.text
+        assert "GeeFox · 一键配对" in zh_explicit.text

@@ -901,7 +901,7 @@ export function RuntimeEnvView({
   onRefreshBootstrap: () => Promise<boolean>;
   onNotice: (notice: OperationNotice) => void;
 }) {
-  const { t, translateRuntimeMessage } = useI18n();
+  const { t, locale, translateRuntimeMessage } = useI18n();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1140,6 +1140,7 @@ export function RuntimeEnvView({
           targetBrowser: extConfig.targetBrowser,
           profileDirectory: extConfig.profileDirectory,
           runtimeId: current.id,
+          lang: locale,
         }),
       });
       if (!resp.ok) {
