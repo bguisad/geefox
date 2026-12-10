@@ -1699,6 +1699,18 @@ function setupWindowIpc() {
   });
   ipcMain.handle("geefox:open-extension-folder", async (event) => {
     if (!isDesktopMainFrame(event)) return { error: mt("cannotRevealFile") };
+    if (app.isPackaged && (process.platform === "darwin" || (process.platform === "linux" && process.env.APPIMAGE))) {
+      if (!await isDesktopBackendAlive()) return { error: mt("backendUnavailable") };
+      try {
+        const response = await fetch(`${localOrigin(backendPort)}/desktop/extension/open-folder`, {
+          method: "POST", redirect: "error", signal: AbortSignal.timeout(10000),
+        });
+        const result = await response.json();
+        return response.ok ? result : { error: result.detail || mt("cannotRevealFile") };
+      } catch {
+        return { error: mt("cannotRevealFile") };
+      }
+    }
     const extDir = path.join(resourcesRoot, app.isPackaged ? "extension" : "geefox-extension");
     if (!fs.existsSync(extDir)) {
       return { error: mt("cannotRevealFile") };

@@ -135,6 +135,10 @@ function parseTaskInputs(fields: FieldSchema[], values: Record<string, string>):
   return result;
 }
 
+function hasPendingFailureNotifications(detail: DesktopTaskDetail) {
+  return detail.failureNotifications?.some(({ status }) => status === "pending" || status === "sending");
+}
+
 function showTaskResult(detail: DesktopTaskDetail, options?: { initial?: boolean }) {
   const state = useWorkflowStore.getState();
   if (isActiveTaskStatus(detail.status)) {
@@ -271,6 +275,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     total: initialBootstrap?.taskTotal ?? 0, page: 1, pageSize: TASK_PAGE_SIZE,
     maxParallel: initialBootstrap?.taskMaxParallel ?? 3,
     captureStepScreenshots: initialBootstrap?.taskCaptureStepScreenshots ?? true,
+    skipAgentRunData: initialBootstrap?.skipAgentRunData ?? true,
     pendingCheckpoints: initialBootstrap?.pendingCheckpoints ?? [],
   }));
   const [settingsTabRequest, setSettingsTabRequest] = useState<{ tab: "general" | "editor" | "task" | "storage" | "agent" | "about"; seq: number } | null>(null);
@@ -493,6 +498,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         captureStepScreenshots: limitEpoch === taskLimitEpoch.current
           ? (data.taskCaptureStepScreenshots ?? current.captureStepScreenshots ?? true)
           : current.captureStepScreenshots,
+        skipAgentRunData: limitEpoch === taskLimitEpoch.current
+          ? (data.skipAgentRunData ?? current.skipAgentRunData) : current.skipAgentRunData,
       }));
       if (typeof data.dataDir === "string") setDataDir(data.dataDir);
       if (Array.isArray(data.schedules)) setSchedules(data.schedules);
@@ -577,6 +584,8 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
             captureStepScreenshots: limitEpoch === taskLimitEpoch.current
               ? (result.captureStepScreenshots ?? current.captureStepScreenshots ?? true)
               : current.captureStepScreenshots,
+            skipAgentRunData: limitEpoch === taskLimitEpoch.current
+              ? (result.skipAgentRunData ?? current.skipAgentRunData) : current.skipAgentRunData,
           }));
           if (refreshTaskRows) setTaskListUnavailable(false);
         }
@@ -1255,8 +1264,9 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
     }
   }, [navTab]);
 
+  const replayIsActive = Boolean(activeTaskDetail && isActiveTaskStatus(activeTaskDetail.status));
   const pendingReplay = navTab === "studio-readonly" && activeTaskDetail
-    && isActiveTaskStatus(activeTaskDetail.status) ? activeTaskDetail.runId : null;
+    && (replayIsActive || hasPendingFailureNotifications(activeTaskDetail)) ? activeTaskDetail.runId : null;
   useEffect(() => {
     if (!pendingReplay) return;
     const controller = new AbortController();
@@ -1271,12 +1281,12 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
         if (controller.signal.aborted) return;
         setActiveTaskDetail(detail);
         setTaskDetailUnavailable(false);
-        showTaskResult(detail);
-        if (!isActiveTaskStatus(detail.status)) {
+        if (replayIsActive) showTaskResult(detail);
+        if (replayIsActive && !isActiveTaskStatus(detail.status)) {
           reloadTasks((revision) => revision + 1);
           void fetchBootstrap();
-          return;
         }
+        if (!isActiveTaskStatus(detail.status) && !hasPendingFailureNotifications(detail)) return;
       } catch {
         if (!controller.signal.aborted) setTaskDetailUnavailable(true);
       }
@@ -1293,7 +1303,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       window.clearTimeout(timer);
       window.removeEventListener("geefox:human-checkpoint-resolved", onResolved);
     };
-  }, [pendingReplay, fetchBootstrap]);
+  }, [pendingReplay, replayIsActive, fetchBootstrap]);
 
   const handleTaskAction = async (task: DesktopTaskSummary, action: DesktopTaskAction) => {
     if (pendingTaskAction !== null) return;
@@ -1334,6 +1344,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
   const handleSaveTaskSettings = async (settings: {
     maxParallel?: number;
     captureStepScreenshots?: boolean;
+    skipAgentRunData?: boolean;
     schedulerSettings?: Partial<DesktopSchedulerSettings>;
   }) => {
     const response = await fetch("/api/actuator/desktop/tasks/settings", {
@@ -1350,6 +1361,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
       captureStepScreenshots: typeof saved.captureStepScreenshots === "boolean"
         ? saved.captureStepScreenshots
         : current.captureStepScreenshots,
+      skipAgentRunData: saved.skipAgentRunData ?? current.skipAgentRunData,
     }));
     if (saved.schedulerSettings) {
       setSchedulerSettings(saved.schedulerSettings);
@@ -2086,6 +2098,7 @@ export function DesktopApp({ initialBootstrap }: { initialBootstrap?: InitialBoo
                 <DesktopSettingsView general={generalSettings} startupMenus={DESKTOP_NAV_ITEMS.map((item) => ({ ...item, label: t(item.label) }))} dataDir={dataDir}
                   maxParallel={taskResult.maxParallel}
                   captureStepScreenshots={taskResult.captureStepScreenshots ?? true}
+                  skipAgentRunData={taskResult.skipAgentRunData ?? true}
                   schedulerSettings={schedulerSettings}
                   storageStatus={storageStatus}
                   outputTargets={outputTargets}

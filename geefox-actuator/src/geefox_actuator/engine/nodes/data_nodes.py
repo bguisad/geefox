@@ -534,5 +534,5 @@ async def exec_output_emit(
         "exportFile": dispatched["exportFile"],
         "deliveries": dispatched["deliveries"],
         "persistedCount": dispatched["persistedCount"],
-        "deliverySkipped": False,
+        "deliverySkipped": dispatched["deliverySkipped"],
     }

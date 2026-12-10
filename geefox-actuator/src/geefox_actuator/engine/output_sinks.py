@@ -53,6 +53,7 @@ class OutputEmitContext:
     attach_cache_refs: Callable[[dict[str, list[dict[str, Any]]]], int] | None = None
     resolve_target: Callable[[str | None, str], dict[str, Any] | None] | None = None
     storage_summary: Callable[[], str] | None = None
+    local_db_only: bool = False
 
 
 def normalize_output_targets(
@@ -656,6 +657,8 @@ async def dispatch_output_targets(
     allow_default_target: bool = True,
 ) -> dict[str, Any]:
     targets = normalize_output_targets(node_cfg, export_format=export_fmt, webhook_url=webhook_url)
+    if context and context.local_db_only:
+        targets = [kind for kind in targets if kind == "local_db"]
     emitted_at = utc_now_iso()
     effective_run_id = (context.run_id if context and context.run_id else None) or run_id or f"run_{int(time.time())}"
     delivery_mode = "batch" if str(node_cfg.get("deliveryMode") or "per_record") == "batch" else "per_record"
@@ -843,6 +846,7 @@ async def dispatch_output_targets(
         "deliveries": deliveries,
         "persistedCount": persisted_count,
         "persistedIds": persisted_ids,
+        "deliverySkipped": not targets,
         "errors": errors,
     }
 
