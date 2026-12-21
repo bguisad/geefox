@@ -1,70 +1,85 @@
 <div align="center">
-  <img src="./geefox-desktop/build/icon.png" width="96" height="96" alt="GeeFox Logo" />
+  <img src="./geefox-desktop/build/icon.png" width="92" height="92" alt="GeeFox Logo" />
   <h1>GeeFox</h1>
-  <p><strong>Agent时代的可视化爬虫工作台</strong></p>
   <p>
-    <a href="./README.md"><strong>简体中文</strong></a> |
-    <a href="./README.en.md">English</a> |
-    <a href="https://github.com/gee-fox/geefox/releases">下载安装包</a> |
-    <a href="./LICENSE.zh-CN.md">许可协议</a> |
-    <a href="https://geefox.org">官方网站</a>
+    <strong>Agent 时代的可视化爬虫工作台</strong><br />
+    <span>用自然语言操控Agent编写、维护、管理你的爬虫工作流</span>
   </p>
   <p>
     <a href="https://github.com/gee-fox/geefox/releases"><img src="https://img.shields.io/github/v/release/gee-fox/geefox?style=flat-square&amp;color=2563EB&amp;label=Release" alt="Latest Release" /></a>
+    <a href="https://github.com/gee-fox/geefox/stargazers"><img src="https://img.shields.io/github/stars/gee-fox/geefox?style=flat-square&amp;color=F59E0B&amp;label=Stars" alt="GitHub Stars" /></a>
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0F172A?style=flat-square" alt="Platforms" />
     <img src="https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-334155?style=flat-square" alt="Architectures" />
-    <img src="https://img.shields.io/badge/License-Non--Commercial%20%2B%20Commercial-059669?style=flat-square" alt="Dual License" />
+    <a href="https://github.com/gee-fox/geefox-templates"><img src="https://img.shields.io/badge/Templates-Community-7C3AED?style=flat-square" alt="Template Community" /></a>
+    <a href="./LICENSE.zh-CN.md"><img src="https://img.shields.io/badge/License-Non--Commercial%20%2B%20Commercial-059669?style=flat-square" alt="Dual License" /></a>
+  </p>
+  <p>
+    <a href="#跟着动图试一次">快速开始</a> ·
+    <a href="#核心亮点">核心亮点</a> ·
+    <a href="#界面与功能全景">界面全景</a> ·
+    <a href="#下载与安装">下载安装</a> ·
+    <a href="https://geefox.org">官方网站</a> ·
+    <a href="https://github.com/gee-fox/geefox-templates">模板社区</a>
+  </p>
+  <p>
+    <strong>简体中文</strong> | <a href="./README.en.md">English</a>
   </p>
 </div>
 
-GeeFox Desktop 是一款开箱即用的跨平台桌面应用，将 **可视化流程编排画布**、**AI 对话式采集助手（GeeFox Agent）**、**真机与反检测浏览器执行引擎**、**定时调度引擎**、**全链路数据中心** 与 **企业级代理网络管理** 融为一体，无需编写复杂脚本即可完成动态网页抓取、交互自动化、数据入库与定时监控。
-
 <p align="center">
-  <img src="./docs/images/01-studio-agent-light.png" alt="GeeFox Desktop 可视化编排画布与 AI 助手协驾" width="100%" />
+  <img src="./docs/images/00-agent-to-data-demo.gif" alt="GeeFox 演示：在 Agent 输入采集需求 → 自动在画布编排 5 个节点 → 实时执行 → 产出结构化数据集" width="100%" />
 </p>
+<p align="center">
+  <sub>自然语言提需求 → GeeFox Agent 自动侦察并编排节点 → 浏览器实时执行 → 结构化数据集直接落地</sub>
+</p>
+
+> **GeeFox 解决什么问题？**  
+> 传统脚本爬虫门槛高、维护累；纯 CLI AI Agent 像黑盒一样难以调试和稳定复用。GeeFox 把 **AI 自动编排** 与 **可视化可手改流程** 合二为一，100% 本地运行：你可以让 Agent 一句话搭出工作流，也可以随时在画布里精调、回滚版本、直接用日常浏览器或反检测内核执行，并接通数据库、消息告警与模板社区。
 
 ---
 
-## 目录
 
-- [核心亮点](#核心亮点)
-- [界面与功能全景](#界面与功能全景)
-  - [双主题可视化工作台：AI 协驾编辑与执行回放](#双主题可视化工作台ai-协驾编辑与执行回放)
-  - [流程管理与任务中心](#流程管理与任务中心)
-  - [计划任务调度与数据中心](#计划任务调度与数据中心)
-  - [代理网络池与多浏览器运行环境](#代理网络池与多浏览器运行环境)
-- [下载与安装](#下载与安装)
-- [软件使用指南](#软件使用指南)
-  - [1. 配置浏览器运行环境](#1-配置浏览器运行环境)
-  - [2. 准备代理网络（可选）](#2-准备代理网络可选)
-  - [3. 构建采集流程：AI 自动生成或可视化编排](#3-构建采集流程ai-自动生成或可视化编排)
-  - [4. 真机试跑与调试台逐节点排错](#4-真机试跑与调试台逐节点排错)
-  - [5. 运行任务与定时调度](#5-运行任务与定时调度)
-  - [6. 数据查看、去重缓存联动与外部投递](#6-数据查看去重缓存联动与外部投递)
-  - [7. 自定义节点封装（.gfn）与工作区设置](#7-自定义节点封装gfn与工作区设置)
-- [常见问题与反馈](#常见问题与反馈)
-- [开源与商业许可](#开源与商业许可)
+
+## 跟着动图试一次
+
+[安装 GeeFox Desktop](#下载与安装) 后，在「运行环境」里选一个可用的浏览器。使用 Agent 时，在「设置」的「OpenAI-Compatible 模型配置」中填写 API Base URL、模型名称和所需的 API Key。
+
+在「流程管理」里点击「新建流程」，把下面这段话发给右侧的 **GeeFox Agent**。
+
+```text
+打开 https://books.toscrape.com/，采集图书目录的前两页。
+每本书一行，提取完整书名（title）、价格（price）和详情页的完整链接（link）。
+把结果写入数据集 books_catalog。
+```
+
+1. **看流程。** 在画布上检查 Agent 生成的节点。翻页上限应为 2 页，提取和写入都放在循环里，这样每一页的书都会保存下来。
+2. **核对样本。** 点击「样本试跑」，打开「调试台 → 采集数据集」。检查长书名是否完整，详情链接能否直接打开。
+3. **运行并导出。** 点击「运行」。任务完成后，在「数据中心」筛选 `books_catalog`，切换到「结构化表格」，勾选记录并选择「导出 → 导出 CSV」。
+
+动图里的表格取自 GeeFox 实际导出的 CSV。第一页的第一本书是 *A Light in the Attic*，价格为 **£51.77**。两页各有 20 本书，共 40 个不同的详情链接。
+
+想每天更新这张表？保存流程后，在「计划任务」里设置运行时间。如果只想收录新书，可以在写入前用 `link` 作为去重键。要保留每次的价格变化，则需要同时记录采集时间，避免仅按链接去重。
+
+
+<img src="./docs/images/geefox-agent-books.gif" width="100%" alt="向 GeeFox Agent 提出图书采集需求，生成翻页、提取和写入节点，运行两页后在数据中心导出 40 条记录为 CSV" />
+<p><sub>演示动画 · 从 Books to Scrape 的两页目录导出 40 条图书记录</sub></p>
 
 ---
 
 ## 核心亮点
 
-- **自然语言一键生成可运行流程**：内置 GeeFox Agent，描述想抓取的站点与字段后，自动完成站点侦察、节点拼装、真机试跑、样本质量验收，并在试跑通过后生成可一键确认的定时方案卡片。
-- **自由画布与结构化提取工作台**：提供导航交互、条件分支、分页循环容器、CSS/XPath 多策略容错定位、结构化列表提取及增量去重节点，并支持实时高亮正在运行的节点与边。
-- **任务全链路回放与调试台**：每一次手动执行或定时下发的任务都会保留完整工作流快照、逐节点耗时、输入输出 JSON 与调试截图，支持浅色 / 深色双主题无损复盘。
-- **开箱即用的双内核浏览器支持**：桌面安装包已内嵌本地运行引擎与隔离的环境依赖，支持本机 Chrome、Edge、Chromium 以及带随机指纹抗风控能力的 CloakBrowser，同时支持 CDP 接管已登录会话。
-- **企业级代理池与自动故障切换**：统一管理 HTTP / HTTPS / SOCKS5 节点，提供多维度筛选、真实出口 IP / 地理归属 / 延迟测速、跨页多选批量操作，并可在任务遇到区域限制时按规则自动切换备用出口。
-- **计划任务与漏触发智能补偿**：支持一次性定时、固定间隔、日期时段窗口及 Cron 表达式调度；支持按工作区最小化到系统托盘后台常驻，软件关闭期间错过的定时任务可在重启后一键补跑或跳过。
-- **全功能数据中心与外部投递回执**：集中管理结构化采集记录，支持动态表头切换、搜索过滤、CSV / JSON / JSONL 批量导出、SQLite / Redis 去重缓存联动清理，以及 Webhook / HTTP API / Kafka / PostgreSQL / MySQL 投递回执追踪。
-- **自定义复合节点**：可将复杂流程片段（如通用登录流、通用翻页器）打包成独立 `.gfn` 复合节点包跨流程复用与导出分享。
+- **自然语言一键生成可运行流程（GeeFox Agent）**：描述站点与目标字段后，自动完成侦察、节点拼装、真机试跑与质量验收，并可一键确认定时任务卡片。支持 OpenAI 兼容接口及 Ollama 等本地模型。
+- **自由画布与 `.gfn` 复合节点**：内置导航交互、条件分支、分页循环容器、多策略容错定位、结构化提取及人工检查点；常用子流程可封装为 `.gfn` 复合节点跨机器复用与分享。
+- **模板社区与可配置第三方社区源**：支持浏览、搜索、排序和一键导入官方模板，授权一次 GitHub 账号即可分享与更新；支持接入任意公开 GitHub / Fork 仓库，提供 **「提交 PR / 直接发布到主分支」** 双模式与无 Pages 自动降级。详见 [自建第三方模板社区指南](https://github.com/gee-fox/geefox-templates/blob/main/docs/self-host-community.md)。
+- **浏览器扩展接管与自动页签分组**：通过 GeeFox Extension 直接驱动日常 Chrome / Edge 登录态，运行任务时自动以流程名创建 `tabGroups` 页签分组并轮换配色，弹窗自动继承所属分组。
+- **多流程规模化管理与版本历史安全网**：流程管理支持分组、标签、健康状态筛选（零产出 / 上次异常）、网格 / 表格双视图与批量操作；编排画布「自动排版」上方内置「版本历史」，回滚前自动备份当前未保存画布，智能快照避免无效版本膨胀。
+- **计划任务、漏触发补偿与失败告警**：支持单次定时、固定间隔、日期窗口及 Cron 表达式；关闭窗口最小化到托盘后后台常驻运行，错过触发可在重启后一键补跑；失败告警支持 **飞书、钉钉、企业微信、推推机器人、Webhook 与 SMTP 邮件**。
+- **代理网络池与故障切换**：统一管理 HTTP / HTTPS / SOCKS5 节点，支持出口 IP、归属地与延迟测速、跨页批量操作及默认代理回退。
+- **全链路数据中心与外部投递回执**：区分手动 / 计划任务 / Agent 发起的数据来源，支持树形 JSON 查看器、CSV / JSON / JSONL 导出、SQLite / Redis 去重缓存联动清理，以及 Webhook / HTTP API / Kafka / PostgreSQL / MySQL 投递与失败批量补推。
 
 ---
 
 ## 界面与功能全景
-
-### 双主题可视化工作台：AI 协驾编辑与执行回放
-
-编辑态支持 AI 助手在右侧实时协驾（自然语言生成节点、自动插入代理节点、自动试跑与质量验收、一键加入计划任务）；只读回放态支持深色模式与底部调试台联动，逐节点审查执行轨迹、耗时统计与输出 JSON 结构。
 
 <table>
   <tr>
@@ -77,16 +92,9 @@ GeeFox Desktop 是一款开箱即用的跨平台桌面应用，将 **可视化�
       <img src="./docs/images/02-studio-dark-debug.png" alt="GeeFox 深色模式与调试台" width="100%" />
     </td>
   </tr>
-</table>
-
-### 流程管理与任务中心
-
-集中管理所有采集流程的预览缩略图、计划状态、最近产出数据量与快捷操作；任务中心统一汇总所有手动与定时任务，支持运行中实时暂停/恢复/中断、排队状态跟踪与历史详细追踪。
-
-<table>
   <tr>
     <td width="50%" align="center">
-      <strong>流程管理 · 缩略图总览与状态徽章</strong><br /><br />
+      <strong>流程管理 · 缩略图总览与规模化管理</strong><br /><br />
       <img src="./docs/images/03-workflows-overview.png" alt="GeeFox 流程管理总览" width="100%" />
     </td>
     <td width="50%" align="center">
@@ -94,16 +102,9 @@ GeeFox Desktop 是一款开箱即用的跨平台桌面应用，将 **可视化�
       <img src="./docs/images/04-task-center.png" alt="GeeFox 任务中心" width="100%" />
     </td>
   </tr>
-</table>
-
-### 计划任务调度与数据中心
-
-计划任务面板提供 Cron、固定间隔、日期窗口与单次定时配置，支持独立环境与代理覆写以及防重入策略；数据中心内置结构化表格与统一 JSON 树形查看器（支持键值搜索、折叠展开、源码切换与复制），并关联投递回执与去重缓存。
-
-<table>
   <tr>
     <td width="50%" align="center">
-      <strong>计划任务 · 定时规则、代理绑定与触发统计</strong><br /><br />
+      <strong>计划任务 · 定时规则、告警与触发统计</strong><br /><br />
       <img src="./docs/images/05-schedules.png" alt="GeeFox 计划任务管理" width="100%" />
     </td>
     <td width="50%" align="center">
@@ -111,13 +112,6 @@ GeeFox Desktop 是一款开箱即用的跨平台桌面应用，将 **可视化�
       <img src="./docs/images/06-data-center-json.png" alt="GeeFox 数据中心与 JSON 详情" width="100%" />
     </td>
   </tr>
-</table>
-
-### 代理网络池与多浏览器运行环境
-
-代理网络提供横向 KPI 概览卡片、协议与分组筛选、跨页多选批量测试/启用/禁用/删除操作；运行环境中心自动探测本机浏览器安装状态，支持独立参数调优、无头/有头切换与 CloakBrowser 指纹浏览器隔离配置。
-
-<table>
   <tr>
     <td width="50%" align="center">
       <strong>代理网络 · 横向状态卡片、测速与批量管理</strong><br /><br />
@@ -131,101 +125,64 @@ GeeFox Desktop 是一款开箱即用的跨平台桌面应用，将 **可视化�
 </table>
 
 ---
+## 赞助鸣谢
+![IPWO](./docs/images/IPWO.jpg)
+[IPWO](https://www.ipwo.net/?ref=githubgeefox) 是一家专注于全球住宅代理 IP 服务的提供商，覆盖 195+ 个国家和地区。
+提供动态住宅代理支持免费测试、静态住宅代理价格低至9.9元/月/条，及不限量住宅代理，支持 HTTP(S)、SOCKS5 协议、适用于网页数据采集、浏览器自动化、多地区网络访问及 SEO 监控等场景。优惠码：0204。
+
+
+---
 
 ## 下载与安装
 
-请前往 [GitHub Releases](https://github.com/gee-fox/geefox/releases) 页面获取最新版本的官方安装包。所有发行包均为原生安装器形态，内置桌面核心运行时，安装完成后即可离线直接启动使用，无需预先配置 Python 环境。
+请前往 [GitHub Releases](https://github.com/gee-fox/geefox/releases) 下载对应系统的官方安装包（内嵌 Python 3.13 运行时，无需预装开发环境，支持应用内自动更新与 `SHA256SUMS.txt` 校验）：
 
-| 操作系统 | 芯片 / 架构 | 安装包命名格式 | 安装方式说明 |
-| :--- | :--- | :--- | :--- |
-| Windows | x86_64 (`x64`) | [`GeeFox-Desktop-*-Windows-x64.exe`](https://github.com/gee-fox/geefox/releases) | 双击 `.exe` 向导安装并创建桌面快捷方式 |
-| Windows | ARM64 (`arm64`) | [`GeeFox-Desktop-*-Windows-arm64.exe`](https://github.com/gee-fox/geefox/releases) | 双击 `.exe` 向导安装（适用于 Windows on ARM 设备） |
-| macOS | 苹果芯片 Apple Silicon (`arm64`) | [`GeeFox-Desktop-*-macOS-AppleSilicon-arm64.dmg`](https://github.com/gee-fox/geefox/releases) | 打开 `.dmg` 将 GeeFox Desktop 拖入「应用程序」文件夹 |
-| macOS | Intel 芯片 (`x64`) | [`GeeFox-Desktop-*-macOS-Intel-x64.dmg`](https://github.com/gee-fox/geefox/releases) | 打开 `.dmg` 将 GeeFox Desktop 拖入「应用程序」文件夹 |
-| Linux | x86_64 (`x64`) | [`GeeFox-Desktop-*-Linux-x64.deb`](https://github.com/gee-fox/geefox/releases) | 使用 `sudo apt install ./GeeFox-Desktop-*-Linux-x64.deb` 安装 |
-| Linux | x86_64 (`x64`) | [`GeeFox-Desktop-*-Linux-x64.AppImage`](https://github.com/gee-fox/geefox/releases) | 执行 `chmod +x GeeFox-Desktop-*-Linux-x64.AppImage` 后直接运行 |
-| Linux | ARM64 (`arm64`) | [`GeeFox-Desktop-*-Linux-arm64.deb`](https://github.com/gee-fox/geefox/releases) | 使用 `sudo apt install ./GeeFox-Desktop-*-Linux-arm64.deb` 安装 |
-| Linux | ARM64 (`arm64`) | [`GeeFox-Desktop-*-Linux-arm64.AppImage`](https://github.com/gee-fox/geefox/releases) | 执行 `chmod +x GeeFox-Desktop-*-Linux-arm64.AppImage` 后直接运行 |
+| 操作系统 | 架构与安装包 | 安装说明 |
+| :--- | :--- | :--- |
+| **Windows** | `x64` / `ARM64` · `.exe` | 双击向导安装；若 SmartScreen 提示未知发布者，点击「更多信息 → 仍要运行」 |
+| **macOS** | `Apple Silicon (arm64)` / `Intel (x64)` · `.dmg` | 拖入「应用程序」；因暂未公证，如提示无法打开，请执行一次 `xattr -cr "/Applications/GeeFox Desktop.app"` |
+| **Linux** | `x64` / `ARM64` · `.deb` / `.AppImage` | `.deb` 使用 `sudo apt install ./安装包`；`.AppImage` 执行 `chmod +x` 后直接运行 |
 
-> **系统首次打开提示说明**
-> - **macOS**：由于应用尚未经过 Apple 公证，如提示「无法验证开发者」或「已损坏」，请在安装至「应用程序」后于终端执行一次：`xattr -cr "/Applications/GeeFox Desktop.app"`，或在设置中手动信任，随后即可正常启动。
-> - **Windows**：如 SmartScreen 弹出未知发布者提示，点击「更多信息」->「仍要运行」即可。
-
----
-
-## 软件使用指南
+<details>
+<summary><strong>展开详细使用指南（运行环境 / 代理 / 编排 / 调度 / 数据 / 模板社区）</strong></summary>
 
 ### 1. 配置浏览器运行环境
-
-首次启动后，建议先打开左侧导航栏的 **运行环境** 页面确认浏览器配置：
-
-1. 软件会自动探测本机已安装的 **Chrome**、**Edge** 与 **CloakBrowser**（内置反检测指纹浏览器）。
-2. 如目标站点反爬检测严格，推荐点击 **本地CloakBrowser环境** 卡片右上角的 **设为默认**；普通公开站点可使用 Chrome 或 Edge。
-3. 在下方配置区可按需修改 **浏览器可执行文件路径**、**浏览器数据目录**（用于保持登录 Cookie）以及 **无头运行** 开关；如需观察实时点击过程，可关闭无头模式或在工作台内切换 **浏览器预览**。
-4. 点击右上角 **重新检测**，当环境体检通过且顶部状态栏显示绿色 **系统状态: 正常** 时即可开始采集。
-
-推荐使用**CloakBrowser**，它是一款从源码级别修补的指纹浏览器，可以让您的爬虫请求呈现最真实的状态。
+首次启动后打开左侧 **运行环境**：软件会自动探测本机 Chrome、Edge 与 **CloakBrowser**。反爬较严格的站点推荐将 **本地 CloakBrowser 环境** 设为默认；若希望复用日常已登录状态，可在浏览器加载 **GeeFox 扩展**（扩展目录在 macOS / Linux AppImage 下自动同步到持久化用户目录）。
 
 ### 2. 准备代理网络（可选）
+在 **代理网络** 中新建或批量导入 HTTP / HTTPS / SOCKS5 代理，支持测速并显示真实出口 IP、地理归属与延迟。直连仍为全局默认，代理仅在流程显式使用代理节点、任务/计划指定策略或 Agent 遇阻回退时启用。
 
-如果采集目标有访问频率限制或地域访问要求，可前往 **代理网络** 模块配置出口池：
+### 3. 构建采集流程与版本历史
+- **AI 生成**：在 **设置 → Agent 模型配置** 填写 OpenAI 兼容接口（支持 Ollama 本地模型），在右侧对话框用自然语言描述目标即可自动侦察并生成流程。
+- **可视化编排**：支持拖拽交互、结构化提取、循环容器（Loop）与人工检查点（遇到登录/验证码时挂起等待人工处理后继续）。
+- **版本历史与回滚**：在流程管理页或编排画布左侧「自动排版」上方点击 **版本历史**，可查看快照、导出 JSON 并一键回滚（回滚前自动备份当前未保存画布）。
 
-1. 点击右上角 **新建代理** 或 **批量导入**，支持 HTTP / HTTPS / SOCKS5 协议及用户名密码鉴权，并支持按业务自定义分组标签。
-2. 点击单行右侧的测试按钮或勾选多行使用顶部的 **批量测试**、**批量启用**、**批量禁用**、**批量删除**。
-3. 测试通过后会实时展示真实出口 IP、国家/地区归属和往返延迟（ms），可将常用节点设为 **默认代理**。
-4. 注意：**直连模式仍是所有流程的全局默认**；代理仅会在流程显式包含「切换代理」节点、任务/计划中指定代理策略，或 Agent 侦察遇到阻断主动回退时生效。
+### 4. 真机试跑与调试台排错
+点击右上角 **样本试跑** 或 **运行**，画布会实时高亮当前节点并同步浏览器实况。展开底部 **调试台** 可查看逐节点耗时、入参/出参 JSON 与自动截图，完成后直接切换到 **采集数据集** 页签核对结果。
 
-### 3. 构建采集流程：AI 自动生成或可视化编排
+### 5. 任务中心、计划任务与失败通知
+- **任务中心**：实时查看并行任务进度、暂停/恢复/中断，点击任意记录即可打开只读快照回放。
+- **计划任务**：支持一次性、固定间隔、日期窗口与 Cron 表达式；在 **通知配置** 中添加飞书、钉钉、企业微信、推推机器人、Webhook 或 SMTP 邮件告警。最小化到系统托盘后可在后台持续调度，错过触发重启后提示补跑或跳过。
 
-在 **流程管理** 中点击任意流程卡片即可进入可视化工作台（Studio），或点击 **新建流程** 从空白画布开始：
+### 6. 数据中心与外部投递
+在 **数据中心** 按发起来源（手动 / 计划任务 / Agent）筛选记录，支持摘要/表格/树形 JSON 查看、CSV / JSON / JSONL 导出、SQLite / Redis 去重缓存联动清理，以及 Webhook / HTTP API / Kafka / PostgreSQL / MySQL 投递与失败批量补推。
 
-- **方式一：使用 GeeFox Agent 自动生成**
-  1. 在工作台右上角确保 Agent 面板处于展开状态（如需配置模型，前往 **设置 -> Agent 模型配置** 填写 OpenAI 兼容接口地址、模型名称与 API Key）。
-  2. 在底部输入框用自然语言描述采集目标，例如：「抓取目标站点最近两页商品的名称、价格、评分并写入数据集，自动去重后每天早上 9 点运行」。
-  3. Agent 会自动打开目标页面侦察 DOM 结构、装配节点图、执行真机样本试跑并校验产出质量。
+### 7. 模板社区与自定义节点（`.gfn`）
+- **模板社区**：一键使用官方社区模板，或点击 **社区源** 添加任意公开 GitHub / Fork 仓库。授权一次 GitHub 账号即可跨源分享与更新，并在分享弹窗中切换「提交 PR」或「直接发布到主分支」。自建指南见 [self-host-community.md](https://github.com/gee-fox/geefox-templates/blob/main/docs/self-host-community.md)。
+- **复合节点**：在画布框选节点或打开 **节点管理器**，将通用逻辑封装为 `.gfn` 复合节点导出分享。
 
-- **方式二：画布拖拽手动精调**
-  - **页面与交互节点**：支持页面导航、点击、输入、滚动、下拉选择、键盘快捷键与条件等待。
-  - **结构化提取与循环容器**：使用 **结构化提取** 节点配对 CSS / XPath 定位与多策略回退；将提取逻辑拖入 **循环容器（Loop）** 即可实现翻页遍历或逐条进入详情页抓包。
-  - **人工检查点（Checkpoint）**：当流程中遇到一次性扫码登录或需要人工处理的验证码验证时，任务会自动挂起并弹出交互提示，用户直接在预览页面完成操作后点击恢复继续执行。
-
-### 4. 真机试跑与调试台逐节点排错
-
-在编辑画布右上角点击 **样本试跑** 或 **运行**：
-
-- 画布会在当前运行中节点高亮蓝色脉冲边框，并实时将浏览器画面同步至中间切换栏的 **浏览器预览** 标签页。
-- 展开底部 **调试台**，可在左侧按步骤查看每个节点的耗时、入参、出参及自动捕获的步骤截图；点击 **采集数据集** 页签即可即时核对本轮提取的结构化样本行。
-
-### 5. 运行任务与定时调度
-
-- **即时任务与排队**：在流程卡片或画布右上角点击 **运行**，选择本次执行的运行环境与代理覆写即可提交。在 **任务中心** 可以实时观察多任务并行进度、暂停/恢复、中断任务，点击任意行可随时打开历史只读快照回放。
-- **自动计划任务**：进入 **计划任务** 点击 **新建计划任务**（或在 Agent 试跑通过后直接确认系统推荐的计划卡片）：
-  - 支持 **一次性定时**、**固定间隔**、**每日/每周 Cron 表达式** 以及 **限定时间窗口**。
-  - 支持选择 **本地时区**、设置 **并发重叠策略**（跳过本次 / 允许并行 / 排队等待），并在关闭主窗口选择 **最小化到系统托盘** 后保持后台自动运行。
-  - 若电脑休眠或应用关闭期间错过了触发点，下次打开 GeeFox Desktop 时顶部会弹出友好确认条，由您决定跳过还是立即补跑。
-
-### 6. 数据查看、去重缓存联动与外部投递
-
-所有标准结果输出节点（`output.emit`）持久化的数据均可在 **数据中心** 集中检索：
-
-1. 切换 **摘要视图** 与 **结构化表格**，或点击任一记录打开详情抽屉查看完整字段与 **原始 JSON** 树形结构（支持键名/值关键词搜索、一键展开与复制）。
-2. 在 **连接器管理** 中可配置外部数据与缓存目标：
-   - **去重缓存连接器**：内置 SQLite 以及外部 Redis 缓存，配合「去重键」防止定时任务重复采集同一条目；在数据中心删除记录时支持一并联动清理关联缓存键。
-   - **外部投递目标**：支持配置 Webhook、HTTP API、Kafka、PostgreSQL 与 MySQL；每次投递的结果都会作为回执记录在该条数据的详情抽屉中，投递失败的条目支持一键筛选并 **批量补推**。
-
-### 7. 自定义节点封装（`.gfn`）与工作区设置
-
-- **复合节点打包**：框选画布中的多个关联节点点击封装按钮（或进入 **节点管理器**），可将一组复杂步骤保存为自带输入参数、内部状态与输出端口的 `.gfn` 自定义复合节点，导出文件即可在另一台电脑直接导入使用。
-- **个性化与数据迁移**：进入 **设置** 页面可切换浅色/深色主题、调整左侧导航岛位置、配置任务关闭行为与默认并发限制；还支持自定义工作区数据存储路径，更换磁盘或迁移目录时提供文件检测与搬运向导。
+</details>
 
 ---
 
-## 常见问题与反馈
+想参与开发或提交 PR？请阅读 [贡献指南 (CONTRIBUTING.md)](./CONTRIBUTING.md)。
 
-- **支持离线运行核心功能吗？**  
-  支持。除了访问外网目标页面和调用外部云端大模型接口（Agent 模块支持对接本地部署模型如 Ollama 等）外，流程编排、本地浏览器控制、任务调度与数据持久化完全在本地独立运行。
-- **使用过程中遇到问题或希望参与贡献？**  
-  可通过 [GitHub Issues 模板](https://github.com/gee-fox/geefox/issues/new/choose) 提交问题反馈、功能建议或使用咨询（附带 `logs/` 脱敏日志），也可阅读 [贡献指南 (CONTRIBUTING.md)](./CONTRIBUTING.md) 参与共建，或发送邮件至 `feedback@geefox.org`。
+---
+
+## 反馈
+
+- **遇到问题或有功能建议？**  
+  欢迎通过 [GitHub Issues](https://github.com/gee-fox/geefox/issues/new/choose) 反馈（可附带脱敏日志），或发送邮件至 `feedback@geefox.org`。
 
 ---
 
@@ -258,4 +215,5 @@ Copyright (c) 2026 Yansong Zhu (朱岩松). All rights reserved.
 </a>
 
 ## 推广致谢
-[Linux.do](https://linux.do/)
+
+- [Linux.do](https://linux.do/)
