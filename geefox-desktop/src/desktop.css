@@ -3371,6 +3371,193 @@ textarea.desktop-field-input {
   text-decoration: underline;
 }
 
+/* Multi-community sources & publish mode */
+.desktop-my-shares-source-select {
+  min-width: 140px;
+  max-width: 220px;
+}
+.desktop-template-sources-modal.arco-modal {
+  width: min(640px, calc(100vw - 32px));
+}
+.desktop-template-sources-body {
+  display: grid;
+  gap: 14px;
+}
+.desktop-template-sources-lead {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.desktop-template-sources-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.desktop-template-source-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-inset);
+}
+.desktop-template-source-row[data-active] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+}
+.desktop-template-source-info {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.desktop-template-source-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.desktop-template-source-heading strong {
+  font-size: 13.5px;
+  color: var(--fg);
+}
+.desktop-template-source-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.desktop-template-source-badge[data-variant="active"] {
+  color: var(--accent-ink);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.desktop-template-source-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.desktop-template-source-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.desktop-template-source-form {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.desktop-template-source-form-header h3 {
+  margin: 0;
+  font-size: 14px;
+  color: var(--fg);
+}
+.desktop-template-source-repo-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.desktop-template-source-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.desktop-template-source-inspection {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--ok, #16a34a) 35%, transparent);
+  background: color-mix(in srgb, var(--ok, #16a34a) 8%, transparent);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.desktop-template-source-inspection svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--ok, #16a34a);
+}
+.desktop-template-source-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.desktop-template-sources-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
+}
+.desktop-template-inline-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--accent-ink);
+  text-decoration: none;
+}
+.desktop-template-inline-link:hover {
+  text-decoration: underline;
+}
+.desktop-template-target-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-inset);
+  font-size: 12.5px;
+  color: var(--fg);
+}
+.desktop-template-target-banner svg {
+  flex: none;
+  color: var(--accent-ink);
+}
+.desktop-template-publish-mode-group {
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+  border: 1px solid var(--line);
+}
+.desktop-template-publish-mode-group .canvas-view-tab span {
+  display: inline;
+}
+.desktop-template-publish-mode-group .canvas-view-tab:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.desktop-template-publish-mode-group .canvas-view-tab:disabled:hover {
+  color: var(--muted);
+  background: transparent;
+}
+@media (max-width: 560px) {
+  .desktop-template-source-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Unified theme-aware Arco select dropdowns */
 .arco-select-popup {
   background: var(--surface) !important;

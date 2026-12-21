@@ -25,11 +25,13 @@ function sourceMeta(source: string, t: (k: string) => string): { label: string; 
 export function RuleVersionsModal({
   rule,
   onClose,
+  onBeforeRollback,
   onRolledBack,
   onNotice,
 }: {
-  rule: DesktopRuleRecord;
+  rule: Pick<DesktopRuleRecord, "id" | "name">;
   onClose: () => void;
+  onBeforeRollback?: () => Promise<void>;
   onRolledBack: (updated: DesktopRuleRecord) => void;
   onNotice: (notice: OperationNotice) => void;
 }) {
@@ -73,6 +75,7 @@ export function RuleVersionsModal({
     setBusyId(ver.id);
     setError("");
     try {
+      await onBeforeRollback?.();
       const resp = await fetch(
         `/api/actuator/desktop/rules/${encodeURIComponent(rule.id)}/versions/${encodeURIComponent(ver.id)}/rollback`,
         { method: "POST" },

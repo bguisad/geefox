@@ -1,10 +1,24 @@
 import { parseWorkflow } from "@/engine/workflowDrafts";
+import type { TemplateCommunitySource, TemplatePublishMode } from "./templateSharingTypes";
 
+export const OFFICIAL_SOURCE_ID = "official";
+export const OFFICIAL_SELF_HOST_GUIDE_URL = "https://github.com/gee-fox/geefox-templates/blob/main/docs/self-host-community.md";
 export const TEMPLATE_REPOSITORY = "https://github.com/gee-fox/geefox-templates";
-const REPOSITORY_API = "https://api.github.com/repos/gee-fox/geefox-templates";
-const RAW_REPOSITORY = "https://raw.githubusercontent.com/gee-fox/geefox-templates";
-const PAGES_INDEX = "https://gee-fox.github.io/geefox-templates/index.json";
-const CACHE_KEY = "geefox.template-community.catalog.v1";
+
+export const OFFICIAL_COMMUNITY_SOURCE: TemplateCommunitySource = {
+  id: OFFICIAL_SOURCE_ID,
+  name: "官方社区",
+  owner: "gee-fox",
+  repo: "geefox-templates",
+  branch: "",
+  description: "",
+  homepage: TEMPLATE_REPOSITORY,
+  isOfficial: true,
+  defaultPublishMode: "pr",
+};
+
+const CACHE_PREFIX = "geefox.template-community.catalog.v2.";
+const LEGACY_CACHE_KEY = "geefox.template-community.catalog.v1";
 const COMMIT = /^[a-f0-9]{40}$/;
 const TEMPLATE_ID = /^[a-z0-9][a-z0-9_-]{0,95}$/i;
 const WORKFLOW_DIGEST = /^[a-f0-9]{64}$/;
@@ -24,16 +38,63 @@ export interface CommunityTemplate {
   workflowSha256?: string;
 }
 
+export interface CommunityMeta {
+  name?: string;
+  description?: string;
+  homepage?: string;
+  defaultPublishMode?: TemplatePublishMode;
+}
+
 export type TemplateSort = "published" | "downloads";
 
 export interface TemplateCatalog {
   schemaVersion: 1;
   commit: string;
   templates: CommunityTemplate[];
+  meta?: CommunityMeta;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function resolveSource(source?: TemplateCommunitySource | null): TemplateCommunitySource {
+  return source && source.owner && source.repo ? source : OFFICIAL_COMMUNITY_SOURCE;
+}
+
+export function sourceRepositoryUrl(source?: TemplateCommunitySource | null) {
+  const s = resolveSource(source);
+  return `https://github.com/${s.owner}/${s.repo}`;
+}
+
+export function sourceApiUrl(source?: TemplateCommunitySource | null) {
+  const s = resolveSource(source);
+  return `https://api.github.com/repos/${s.owner}/${s.repo}`;
+}
+
+export function sourceRawBase(source?: TemplateCommunitySource | null) {
+  const s = resolveSource(source);
+  return `https://raw.githubusercontent.com/${s.owner}/${s.repo}`;
+}
+
+export function sourcePagesIndexUrl(source?: TemplateCommunitySource | null) {
+  const s = resolveSource(source);
+  return `https://${s.owner.toLowerCase()}.github.io/${s.repo}/index.json`;
+}
+
+function cacheKeyFor(source?: TemplateCommunitySource | null) {
+  const s = resolveSource(source);
+  return `${CACHE_PREFIX}${s.owner.toLowerCase()}/${s.repo.toLowerCase()}@${s.branch || "default"}`;
+}
+
+export function invalidateTemplateCatalogCache(source?: TemplateCommunitySource | null) {
+  try {
+    const s = resolveSource(source);
+    localStorage.removeItem(cacheKeyFor(s));
+    if (s.isOfficial) localStorage.removeItem(LEGACY_CACHE_KEY);
+  } catch {
+    // Ignore storage failures.
+  }
 }
 
 function manifest(value: unknown): CommunityTemplate | null {
@@ -47,6 +108,22 @@ function manifest(value: unknown): CommunityTemplate | null {
     minimumGeeFoxVersion: typeof minimumGeeFoxVersion === "string" ? minimumGeeFoxVersion : undefined,
     icon: icon === "icon.png" || icon === "icon.webp" ? icon : undefined,
   };
+}
+
+function parseMeta(raw: string | null): CommunityMeta | undefined {
+  if (!raw) return undefined;
+  try {
+    const data: unknown = JSON.parse(raw);
+    if (!isRecord(data)) return undefined;
+    const meta: CommunityMeta = {};
+    if (typeof data.name === "string" && data.name.trim()) meta.name = data.name.trim().slice(0, 80);
+    if (typeof data.description === "string" && data.description.trim()) meta.description = data.description.trim().slice(0, 300);
+    if (typeof data.homepage === "string" && /^https?:\/\//i.test(data.homepage.trim())) meta.homepage = data.homepage.trim().slice(0, 300);
+    if (data.defaultPublishMode === "pr" || data.defaultPublishMode === "direct") meta.defaultPublishMode = data.defaultPublishMode;
+    return Object.keys(meta).length ? meta : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function parseCatalog(raw: string): TemplateCatalog {
@@ -73,7 +150,8 @@ function parseCatalog(raw: string): TemplateCatalog {
     }
     templates.set(template.id, template);
   }
-  return { schemaVersion: 1, commit: value.commit, templates: [...templates.values()] };
+  const meta = isRecord(value.meta) ? parseMeta(JSON.stringify(value.meta)) : undefined;
+  return { schemaVersion: 1, commit: value.commit, templates: [...templates.values()], ...(meta && { meta }) };
 }
 
 export function searchCommunityTemplates(templates: readonly CommunityTemplate[], query: string, category: string, sort: TemplateSort) {
@@ -93,9 +171,11 @@ export function searchCommunityTemplates(templates: readonly CommunityTemplate[]
   });
 }
 
-export function readCachedTemplateCatalog(): TemplateCatalog | null {
+export function readCachedTemplateCatalog(source?: TemplateCommunitySource | null): TemplateCatalog | null {
+  const s = resolveSource(source);
   try {
-    return parseCatalog(localStorage.getItem(CACHE_KEY) ?? "");
+    const raw = localStorage.getItem(cacheKeyFor(s)) ?? (s.isOfficial ? localStorage.getItem(LEGACY_CACHE_KEY) : null);
+    return parseCatalog(raw ?? "");
   } catch {
     return null;
   }
@@ -112,8 +192,17 @@ async function readText(url: string, signal: AbortSignal, allowMissing = false, 
   return response.text();
 }
 
-async function githubCatalog(signal: AbortSignal, cached: TemplateCatalog | null): Promise<TemplateCatalog> {
-  const branch = JSON.parse(await readText(REPOSITORY_API + "/branches/main", signal) ?? "");
+async function githubCatalog(signal: AbortSignal, cached: TemplateCatalog | null, source: TemplateCommunitySource): Promise<TemplateCatalog> {
+  const apiBase = sourceApiUrl(source);
+  let branchName = source.branch?.trim() || (source.isOfficial ? "main" : "");
+  if (!branchName) {
+    const repoInfo = JSON.parse(await readText(apiBase, signal) ?? "");
+    if (typeof repoInfo?.default_branch !== "string" || !repoInfo.default_branch) {
+      throw new Error("Invalid repository default branch");
+    }
+    branchName = repoInfo.default_branch;
+  }
+  const branch = JSON.parse(await readText(`${apiBase}/branches/${encodeURIComponent(branchName)}`, signal) ?? "");
   const commit = branch?.commit?.sha;
   const treeSha = branch?.commit?.commit?.tree?.sha;
   if (typeof commit !== "string" || typeof treeSha !== "string" || !COMMIT.test(commit) || !COMMIT.test(treeSha)) {
@@ -121,7 +210,7 @@ async function githubCatalog(signal: AbortSignal, cached: TemplateCatalog | null
   }
   if (cached?.commit === commit) return cached;
 
-  const directory = JSON.parse(await readText(`${REPOSITORY_API}/git/trees/${treeSha}?recursive=1`, signal) ?? "");
+  const directory = JSON.parse(await readText(`${apiBase}/git/trees/${treeSha}?recursive=1`, signal) ?? "");
   if (!Array.isArray(directory.tree) || directory.truncated) throw new Error("Incomplete template tree");
   const files = new Set<string>(directory.tree.flatMap((file: unknown) =>
     isRecord(file) && file.type === "blob" && typeof file.path === "string" ? [file.path] : []));
@@ -131,10 +220,16 @@ async function githubCatalog(signal: AbortSignal, cached: TemplateCatalog | null
     if (match && TEMPLATE_ID.test(match[1]) && files.has(`templates/${match[1]}/workflow.gflow.json`)) ids.push(match[1]);
   }
 
+  let meta: CommunityMeta | undefined;
+  if (!source.isOfficial && files.has("community.json")) {
+    const metaRaw = await readText(`${sourceRawBase(source)}/${commit}/community.json`, signal, true, true).catch(() => null);
+    meta = parseMeta(metaRaw);
+  }
+
   const templates: CommunityTemplate[] = [];
   for (let start = 0; start < ids.length; start += 8) {
     const batch = await Promise.all(ids.slice(start, start + 8).map(async (id) => {
-      const text = await readText(rawTemplateFile(commit, id, "manifest.json"), signal, false, true);
+      const text = await readText(rawTemplateFile(commit, id, "manifest.json", source), signal, false, true);
       try {
         const entry = manifest(JSON.parse(text ?? ""));
         if (entry?.id !== id) return null;
@@ -146,48 +241,51 @@ async function githubCatalog(signal: AbortSignal, cached: TemplateCatalog | null
     }));
     templates.push(...batch.filter((entry): entry is CommunityTemplate => entry !== null));
   }
-  return { schemaVersion: 1, commit, templates };
+  return { schemaVersion: 1, commit, templates, ...(meta && { meta }) };
 }
 
-export async function loadTemplateCatalog(signal: AbortSignal): Promise<TemplateCatalog> {
-  const cached = readCachedTemplateCatalog();
+export async function loadTemplateCatalog(signal: AbortSignal, source?: TemplateCommunitySource | null): Promise<TemplateCatalog> {
+  const s = resolveSource(source);
+  const cached = readCachedTemplateCatalog(s);
   let catalog: TemplateCatalog;
   try {
     const readIndex = window.geefoxDesktop?.readTemplateCommunityIndex;
-    const index = readIndex ? await readIndex() : await readText(PAGES_INDEX, signal, true);
+    const index = readIndex ? await readIndex(s.id) : await readText(sourcePagesIndexUrl(s), signal, true);
     signal.throwIfAborted();
     catalog = parseCatalog(index ?? "");
   } catch {
     signal.throwIfAborted();
-    catalog = await githubCatalog(signal, cached);
+    catalog = await githubCatalog(signal, cached, s);
   }
   signal.throwIfAborted();
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(catalog));
+    localStorage.setItem(cacheKeyFor(s), JSON.stringify(catalog));
   } catch {
     // Browsing works when the local cache is unavailable.
   }
   return catalog;
 }
 
-export function rawTemplateFile(commit: string, id: string, file: string) {
-  return `${RAW_REPOSITORY}/${commit}/templates/${encodeURIComponent(id)}/${file}`;
+export function rawTemplateFile(commit: string, id: string, file: string, source?: TemplateCommunitySource | null) {
+  return `${sourceRawBase(source)}/${commit}/templates/${encodeURIComponent(id)}/${file}`;
 }
 
-export function templateSource(commit: string, id: string) {
-  return `${TEMPLATE_REPOSITORY}/tree/${commit}/templates/${encodeURIComponent(id)}`;
+export function templateSource(commit: string, id: string, source?: TemplateCommunitySource | null) {
+  return `${sourceRepositoryUrl(source)}/tree/${commit}/templates/${encodeURIComponent(id)}`;
 }
 
-export async function loadTemplateWorkflow(commit: string, id: string, signal: AbortSignal) {
-  const content = await readText(rawTemplateFile(commit, id, "workflow.gflow.json"), signal, false, true);
+export async function loadTemplateWorkflow(commit: string, id: string, signal: AbortSignal, source?: TemplateCommunitySource | null) {
+  const content = await readText(rawTemplateFile(commit, id, "workflow.gflow.json", source), signal, false, true);
   return parseWorkflow(JSON.parse(content ?? ""));
 }
 
-export async function downloadTemplateWorkflow(template: CommunityTemplate) {
+export async function downloadTemplateWorkflow(template: CommunityTemplate, source?: TemplateCommunitySource | null) {
+  const s = resolveSource(source);
+  if (!s.isOfficial) return null;
   const readDownload = window.geefoxDesktop?.downloadCommunityTemplate;
   if (!readDownload || !template.workflowSha256) return null;
   try {
-    const content = await readDownload(template.id, template.workflowSha256);
+    const content = await readDownload(template.id, template.workflowSha256, s.id);
     return content ? parseWorkflow(JSON.parse(content)) : null;
   } catch {
     // The already loaded preview is an editable copy of the same published commit.
@@ -195,8 +293,8 @@ export async function downloadTemplateWorkflow(template: CommunityTemplate) {
   }
 }
 
-export async function loadTemplateInstructions(commit: string, entry: CommunityTemplate, signal: AbortSignal) {
-  const readme = await readText(rawTemplateFile(commit, entry.id, "README.md"), signal, true, true);
+export async function loadTemplateInstructions(commit: string, entry: CommunityTemplate, signal: AbortSignal, source?: TemplateCommunitySource | null) {
+  const readme = await readText(rawTemplateFile(commit, entry.id, "README.md", source), signal, true, true);
   if (!readme) return "";
   const sections = readme.replace(/\r\n/g, "\n").trim().split(/\n\s*\n/);
   if (sections[0] === `# ${entry.title}`) sections.shift();

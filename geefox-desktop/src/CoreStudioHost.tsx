@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Input } from "@arco-design/web-react";
 import {
-  ArrowLeft, AudioLines, CalendarClock, Check, CircleAlert, Focus, Info, LayoutDashboard, LoaderCircle, Lock,
+  ArrowLeft, AudioLines, CalendarClock, Check, CircleAlert, Focus, History, Info, LayoutDashboard, LoaderCircle, Lock,
   Monitor, Moon, PanelRight, Pause, Play, Plus, Redo2, Save, ScanLine, Share2, ShieldAlert, Sparkles, Square, Sun, Undo2, Waypoints, X,
 } from "lucide-react";
 import { AgentCopilotPanel } from "@/components/agent/AgentCopilotPanel";
@@ -29,6 +29,8 @@ import { AgentApiKeyField, getAgentKeyPlaceholder } from "./AgentApiKeyField";
 import { useI18n } from "@/i18n";
 import { TemplateSetupPanel } from "./TemplateSetupPanel";
 import type { TemplateLocalConnections } from "./templateSetupChecks";
+import { RuleVersionsModal } from "./components/RuleVersionsModal";
+import type { DesktopRuleRecord } from "./desktopTypes";
 
 export interface CoreStudioProps extends TemplateLocalConnections {
   mode: "edit" | "readonly";
@@ -36,6 +38,7 @@ export interface CoreStudioProps extends TemplateLocalConnections {
   onToggleTheme: () => void;
   onBack: () => void;
   onSaveRule: (workflow: GFlowWorkflow, options?: { source?: string; note?: string; createVersion?: boolean }) => Promise<boolean>;
+  onRuleUpdated?: (updated: DesktopRuleRecord) => void;
   onShareWorkflow: (workflow: GFlowWorkflow) => void;
   onWorkflowOperation: (operation: WorkflowOperation, originWorkflowId: string) => Promise<WorkflowOperationResult>;
   onNotice: (notice: OperationNotice) => void;
@@ -164,6 +167,7 @@ export default function CoreStudioHost({
   onToggleTheme,
   onBack,
   onSaveRule,
+  onRuleUpdated,
   onShareWorkflow,
   onWorkflowOperation,
   onNotice,
@@ -214,6 +218,7 @@ export default function CoreStudioHost({
   const catalog = useNodeCatalog();
 
   const pendingAutoSave = useRef<GFlowWorkflow | null>(null);
+  const suppressNextAutoSaveRef = useRef(false);
   const saveProgress = useRef({ request: 0, timer: 0, mounted: false });
   const [lastSave, setLastSave] = useState<{ workflowId: string; state: "saving" | "saved" | "error" } | null>(null);
   const saveState = lastSave?.workflowId === workflow.id ? lastSave.state : "idle";
@@ -275,6 +280,10 @@ export default function CoreStudioHost({
       });
     }
     const unsubscribe = useWorkflowStore.subscribe((next, previous) => {
+      if (suppressNextAutoSaveRef.current) {
+        pendingAutoSave.current = null;
+        return;
+      }
       if (next.workflow === previous.workflow || isAgentEditing(next)) return;
       window.clearTimeout(timer);
       if (next.workflow.id !== previous.workflow.id) {
@@ -302,6 +311,7 @@ export default function CoreStudioHost({
   const [quickDrop, setQuickDrop] = useState<QuickNodeDrop | null>(null);
   const [focused, setFocused] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [versionsOpen, setVersionsOpen] = useState(false);
   const [openTaskDetailsId, setOpenTaskDetailsId] = useState<string | null>(null);
   const [narrow, setNarrow] = useState(() => matchMedia("(max-width: 740px)").matches);
 
@@ -599,6 +609,15 @@ export default function CoreStudioHost({
           <StudioButton className="studio-icon-button" aria-label={t("重做")} title={t("重做")} disabled={busy || !canRedo}
             onClick={() => useWorkflowStore.getState().redo()}><Redo2 size={16} /></StudioButton>
           <span className="rail-divider" aria-hidden="true" />
+          <StudioButton
+            className="studio-icon-button"
+            aria-label={t("版本历史")}
+            title={t("版本历史")}
+            disabled={busy || !workflow.id}
+            onClick={() => setVersionsOpen(true)}
+          >
+            <History size={16} />
+          </StudioButton>
           <StudioButton className="studio-icon-button" aria-label={t("自动排版")} title={t("自动排版")} disabled={busy || !workflow.nodes.length}
             onClick={() => useWorkflowStore.getState().autoLayout()}><LayoutDashboard size={16} /></StudioButton>
           <StudioButton className="studio-icon-button follow-control" aria-label={t("自动跟随")} aria-pressed={autoFollow}
@@ -745,6 +764,30 @@ export default function CoreStudioHost({
         </div>
 
       </main>
+      {!isReadOnly && versionsOpen && (
+        <RuleVersionsModal
+          rule={{ id: workflow.id, name: workflow.name }}
+          onClose={() => setVersionsOpen(false)}
+          onBeforeRollback={async () => {
+            const current = useWorkflowStore.getState().workflow;
+            pendingAutoSave.current = null;
+            await onSaveRule(current, { source: "manual", note: t("回滚前自动备份"), createVersion: true });
+          }}
+          onRolledBack={(updated) => {
+            onRuleUpdated?.(updated);
+            if (updated.workflow) {
+              pendingAutoSave.current = null;
+              suppressNextAutoSaveRef.current = true;
+              try {
+                useWorkflowStore.getState().loadWorkflow(updated.workflow, false);
+              } finally {
+                suppressNextAutoSaveRef.current = false;
+              }
+            }
+          }}
+          onNotice={onNotice}
+        />
+      )}
     </div>
   );
 }

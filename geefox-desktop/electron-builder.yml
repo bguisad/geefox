@@ -15,6 +15,7 @@ files:
   - template-intake.mjs
   - template-bindings.mjs
   - template-package.mjs
+  - template-sources.mjs
   - template-update.mjs
   - preload.cjs
   - package.json
