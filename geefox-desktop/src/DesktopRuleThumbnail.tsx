@@ -2,9 +2,16 @@ import { NODE_CARD_WIDTH, nodeCardHeight } from "@/components/canvas/NodeCards";
 import { scopeSize } from "@/components/canvas/flowgramDocument";
 import { orderNodesByParent } from "@/engine/autoLayout";
 import { CATEGORY_MAP, NODE_SPEC_MAP, type GFlowWorkflow } from "@/protocol/types";
+import type { DesktopRulePreview } from "./desktopTypes";
 
-export function DesktopRuleThumbnail({ workflow, showLabels = false }: { workflow: GFlowWorkflow; showLabels?: boolean }) {
-  if (!workflow.nodes.length) return null;
+export function DesktopRuleThumbnail({
+  workflow,
+  showLabels = false,
+}: {
+  workflow?: GFlowWorkflow | DesktopRulePreview | null;
+  showLabels?: boolean;
+}) {
+  if (!workflow?.nodes?.length) return null;
 
   const geometry = new Map<string, {
     x: number;
@@ -20,11 +27,11 @@ export function DesktopRuleThumbnail({ workflow, showLabels = false }: { workflo
   let right = -Infinity;
   let bottom = -Infinity;
 
-  for (const node of orderNodesByParent(workflow.nodes)) {
+  for (const node of orderNodesByParent(workflow.nodes as any)) {
     const parent = node.parentId ? geometry.get(node.parentId) : undefined;
     const spec = NODE_SPEC_MAP[node.type];
     const container = Boolean(spec?.isContainer);
-    const { width, height } = container ? scopeSize(node, false) : {
+    const { width, height } = container ? scopeSize(node as any, false) : {
       width: NODE_CARD_WIDTH,
       height: nodeCardHeight(spec?.outputHandles.length ?? 1),
     };

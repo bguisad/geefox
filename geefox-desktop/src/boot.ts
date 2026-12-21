@@ -179,7 +179,7 @@ async function waitForLiveBootstrap(
       }
     }
     try {
-      const response = await fetch("/api/actuator/desktop/bootstrap", {
+      const response = await fetch("/api/actuator/desktop/bootstrap?summary=1", {
         cache: "no-store",
         signal: AbortSignal.timeout(2200),
       });

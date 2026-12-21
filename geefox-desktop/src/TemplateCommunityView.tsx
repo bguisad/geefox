@@ -9,6 +9,7 @@ import { StudioSelect } from "@/components/ui/StudioSelect";
 import { useI18n } from "@/i18n";
 import type { GFlowWorkflow } from "@/protocol/types";
 import { DesktopPageHeading } from "./DesktopPageHeading";
+import { DesktopCardGridSkeleton } from "./components/DesktopLoading";
 import { DesktopRuleThumbnail } from "./DesktopRuleThumbnail";
 import { TemplateCommunityCard, TemplateCoverImage } from "./TemplateCommunityCard";
 import { compareVersions } from "./updatePreferences";
@@ -272,19 +273,23 @@ export default function TemplateCommunityView({ currentVersion, onOpenExternal, 
           <StudioButton className="studio-button" onClick={refreshCatalog}>{t("重试")}</StudioButton>
         </div>}
         <div className="desktop-rules-grid" ref={grid} role="region" tabIndex={0} aria-label={t("模板列表")}>
-          {visible.length === 0 && <div className="desktop-rules-empty desktop-template-community-empty" role="status">
-            {status === "loading" && !catalog
-              ? <><LoaderCircle size={16} className="motion-safe:animate-spin" />{t("正在加载模板社区…")}</>
-              : status === "error" && !catalog
-                ? <>{t("暂时无法加载模板社区。")} <StudioButton className="studio-button" onClick={refreshCatalog}>{t("重试")}</StudioButton></>
-                : t(templates.length ? "没有匹配的模板。" : "社区暂无已发布的模板。")}
-          </div>}
-          {catalog && visible.map((template) => <CatalogCard key={`${catalog.commit}:${template.id}`} commit={catalog.commit}
-            template={template} onOpen={() => setDialog({ kind: "details", commit: catalog.commit, template })} />)}
+          {status === "loading" && !catalog ? (
+            <DesktopCardGridSkeleton count={6} />
+          ) : (
+            <>
+              {visible.length === 0 && <div className="desktop-rules-empty desktop-template-community-empty" role="status">
+                {status === "error" && !catalog
+                  ? <>{t("暂时无法加载模板社区。")} <StudioButton className="studio-button" onClick={refreshCatalog}>{t("重试")}</StudioButton></>
+                  : t(templates.length ? "没有匹配的模板。" : "社区暂无已发布的模板。")}
+              </div>}
+              {catalog && visible.map((template) => <CatalogCard key={`${catalog.commit}:${template.id}`} commit={catalog.commit}
+                template={template} onOpen={() => setDialog({ kind: "details", commit: catalog.commit, template })} />)}
+            </>
+          )}
         </div>
-        {lastPage > 1 && <StudioPagination as="footer" className="desktop-pagination" ariaLabel={t("模板分页")}
+        <StudioPagination as="footer" className="desktop-pagination" ariaLabel={t("模板分页")}
           page={currentPage} totalPages={lastPage} totalItems={filtered.length} itemUnit={t("个模板")}
-          onPageChange={setPage} />}
+          onPageChange={setPage} />
       </div>
       {dialog?.kind === "details" && <TemplateDetailsModal commit={dialog.commit} template={dialog.template}
         currentVersion={currentVersion} onUse={onUse} onOpenExternal={onOpenExternal} onClose={() => setDialog(null)} />}

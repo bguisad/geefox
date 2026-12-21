@@ -35,7 +35,7 @@ export interface CoreStudioProps extends TemplateLocalConnections {
   theme: "light" | "dark";
   onToggleTheme: () => void;
   onBack: () => void;
-  onSaveRule: (workflow: GFlowWorkflow) => Promise<boolean>;
+  onSaveRule: (workflow: GFlowWorkflow, options?: { source?: string; note?: string; createVersion?: boolean }) => Promise<boolean>;
   onShareWorkflow: (workflow: GFlowWorkflow) => void;
   onWorkflowOperation: (operation: WorkflowOperation, originWorkflowId: string) => Promise<WorkflowOperationResult>;
   onNotice: (notice: OperationNotice) => void;
@@ -234,15 +234,18 @@ export default function CoreStudioHost({
     };
   }, []);
 
-  const persistWorkflow = useCallback(async (draft: GFlowWorkflow) => {
+  const persistWorkflow = useCallback(async (
+    draft: GFlowWorkflow,
+    options?: { source?: string; note?: string; createVersion?: boolean },
+  ) => {
     const progress = saveProgress.current;
-    if (!progress.mounted || draft.id !== useWorkflowStore.getState().workflow.id) return onSaveRule(draft);
+    if (!progress.mounted || draft.id !== useWorkflowStore.getState().workflow.id) return onSaveRule(draft, options);
 
     const request = ++progress.request;
     window.clearTimeout(progress.timer);
     const startedAt = performance.now();
     setLastSave({ workflowId: draft.id, state: "saving" });
-    const saved = await onSaveRule(draft);
+    const saved = await onSaveRule(draft, options);
     if (request !== progress.request) return saved;
 
     progress.timer = window.setTimeout(() => {
@@ -259,11 +262,15 @@ export default function CoreStudioHost({
   useEffect(() => {
     if (isReadOnly || !autoSaveWorkflow) return;
     let timer: number | undefined;
-    function flush() {
+    function flush(createVersion = false, note = "") {
       const draft = pendingAutoSave.current;
       if (!draft) return;
       pendingAutoSave.current = null;
-      void persistWorkflow(draft).then((saved) => {
+      void persistWorkflow(draft, {
+        source: createVersion ? "manual" : "autosave",
+        note,
+        createVersion,
+      }).then((saved) => {
         if (!saved) onNotice({ state: "error", title: t("流程保存失败，请重试。") });
       });
     }
@@ -271,16 +278,18 @@ export default function CoreStudioHost({
       if (next.workflow === previous.workflow || isAgentEditing(next)) return;
       window.clearTimeout(timer);
       if (next.workflow.id !== previous.workflow.id) {
-        flush();
+        // Switching away from a workflow: snapshot the leaving workflow if modified.
+        pendingAutoSave.current = pendingAutoSave.current ?? previous.workflow;
+        flush(true, t("退出保存"));
         return;
       }
       pendingAutoSave.current = next.workflow;
-      timer = window.setTimeout(flush, 420);
+      timer = window.setTimeout(() => flush(false), 420);
     });
     return () => {
       unsubscribe();
       window.clearTimeout(timer);
-      flush();
+      flush(true, t("退出保存"));
     };
   }, [autoSaveWorkflow, isReadOnly, onNotice, persistWorkflow, t]);
 
@@ -364,11 +373,20 @@ export default function CoreStudioHost({
     const state = useWorkflowStore.getState();
     if (isReadOnly || state.isRunning || isAgentEditing(state)) return;
     if (pendingAutoSave.current === state.workflow) pendingAutoSave.current = null;
-    const ok = await persistWorkflow(state.workflow);
+    const ok = await persistWorkflow(state.workflow, { source: "manual", createVersion: true });
     onNotice(ok
       ? { state: "success", title: t("流程已保存") }
       : { state: "error", title: t("流程保存失败"), detail: t("请检查服务状态后重新保存。") });
   }, [isReadOnly, persistWorkflow, onNotice, t]);
+
+  const handleBack = useCallback(async () => {
+    const state = useWorkflowStore.getState();
+    if (!isReadOnly && !state.isRunning && !isAgentEditing(state)) {
+      pendingAutoSave.current = null;
+      await onSaveRule(state.workflow, { source: "manual", note: t("退出保存"), createVersion: true });
+    }
+    onBack();
+  }, [isReadOnly, onBack, onSaveRule, t]);
 
   useEffect(() => {
     if (isReadOnly) return;
@@ -395,7 +413,7 @@ export default function CoreStudioHost({
     >
       <header className="workbench-header">
         <div className="workbench-identity">
-          <div className="workbench-brand cursor-pointer" onClick={onBack}>
+          <div className="workbench-brand cursor-pointer" onClick={() => void handleBack()}>
             <span className="brand-mark"><img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" /></span>
             <h1>GeeFox <span className="desktop-brand-edition">Desktop</span></h1>
           </div>
@@ -504,7 +522,7 @@ export default function CoreStudioHost({
             </>
           ) : (
             <>
-              <StudioButton className="studio-button" onClick={onBack} title={t("返回流程管理")}>
+              <StudioButton className="studio-button" onClick={() => void handleBack()} title={t("返回流程管理")}>
                 <ArrowLeft size={14} />
                 <span>{t("返回流程管理")}</span>
               </StudioButton>

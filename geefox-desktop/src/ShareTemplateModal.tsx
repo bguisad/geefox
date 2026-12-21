@@ -100,7 +100,7 @@ async function encodeCover(file: File) {
 export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [], onClose, onOpenHistory }: {
   workflow?: GFlowWorkflow;
   initialTemplateId?: string;
-  localRules?: readonly { id: string; name: string; workflow: GFlowWorkflow }[];
+  localRules?: readonly { id: string; name: string; workflow?: GFlowWorkflow }[];
   onClose: () => void;
   onOpenHistory: () => void;
 }) {
@@ -475,9 +475,23 @@ export function ShareTemplateModal({ workflow, initialTemplateId, localRules = [
             <StudioSelect aria-labelledby="template-update-workflow" value={localSnapshot?.id ?? "@published"} disabled={Boolean(working)}
               onChange={(id: string) => {
                 const selected = localRules.find((rule) => rule.id === id);
-                setLocalSnapshot(selected && structuredClone(selected.workflow));
                 setPreserved(new Set());
                 setError(null);
+                if (!selected) {
+                  setLocalSnapshot(undefined);
+                  return;
+                }
+                if (selected.workflow) {
+                  setLocalSnapshot(structuredClone(selected.workflow));
+                  return;
+                }
+                void fetch(`/api/actuator/desktop/rules/${encodeURIComponent(selected.id)}`, { cache: "no-store" })
+                  .then((resp) => (resp.ok ? resp.json() : null))
+                  .then((detail) => {
+                    if (detail?.workflow) setLocalSnapshot(structuredClone(detail.workflow));
+                    else setError({ error: t("读取流程详情失败") });
+                  })
+                  .catch(() => setError({ error: t("读取流程详情失败") }));
               }}>
               <StudioSelect.Option value="@published">{t("保留已上架的流程")}</StudioSelect.Option>
               <StudioSelect.OptGroup label={t("使用本地流程")}>{localRules.map((rule) =>

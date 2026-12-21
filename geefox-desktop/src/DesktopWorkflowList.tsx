@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { WorkflowThumbnail } from "@/components/WorkflowThumbnail";
+import { DesktopRuleThumbnail } from "./DesktopRuleThumbnail";
 import { StudioButton } from "@/components/ui/StudioButton";
 import { useI18n } from "@/i18n";
 import type { DesktopRuleRecord } from "./DesktopViews";
@@ -22,7 +22,7 @@ export function DesktopWorkflowList({
             <li key={rule.id} data-active={rule.id === activeId}>
               <StudioButton className="workflow-file-row" disabled={selectionDisabled}
                 onClick={() => onSelect(rule)}>
-                <WorkflowThumbnail key={theme} workflow={rule.workflow} />
+                <DesktopRuleThumbnail key={theme} workflow={rule.workflow ?? rule.workflowPreview} />
                 <span className="workflow-file-info">
                   <strong data-tooltip={rule.name}>{rule.name}</strong>
                   <time dateTime={rule.updatedAt}>{formatDateTime(rule.updatedAt)}</time>

@@ -97,326 +97,22 @@ from geefox_actuator.server.app import create_actuator_app
 from geefox_actuator.server.sessions import SessionActivity, SessionHub
 
 
-class RuleSaveRequest(BaseModel):
-    workflow: dict[str, Any]
-    runtimeId: str | None = None
 
-
-class TaskTriggerRequest(BaseModel):
-    ruleId: str
-    runtimeId: str | None = None
-    inputs: dict[str, Any] = Field(default_factory=dict)
-    headless: bool | None = None
-    proxyMode: Literal["inherit", "default", "profile", "direct"] = "inherit"
-    proxyId: str | None = None
-
-
-class RuntimeUpdateRequest(BaseModel):
-    connectionMode: Literal["launch", "local-cdp", "connect"] | None = None
-    executablePath: str | None = None
-    cdpEndpoint: str | None = None
-    userDataDir: str | None = None
-    tabIsolation: str | None = None
-    headless: bool | None = None
-    proxyUrl: str | None = None
-    fingerprintConfig: dict[str, Any] | None = None
-    extensionConfig: dict[str, Any] | None = None
-
-
-class RuntimeProbeRequest(BaseModel):
-    liveLaunch: bool = False
-
-
-class ExtensionPairRequest(BaseModel):
-    targetBrowser: Literal["auto", "chrome", "edge"] | None = None
-    profileDirectory: str | None = None
-    executablePath: str | None = None
-    runtimeId: str | None = None
-    lang: str | None = None
-
-
-class ExtensionDisconnectRequest(BaseModel):
-    closeOwned: bool = False
-
-
-class SchedulerSettingsPatch(BaseModel):
-    recurringMisfirePolicy: Literal["skip", "run_once_if_within", "ask"] | None = None
-    misfireGraceMinutes: int | None = Field(default=None, strict=True, ge=0, le=10080)
-    detectSleepWakeMisfire: bool | None = None
-    startupCatchupDelaySec: int | None = Field(default=None, strict=True, ge=0, le=300)
-
-
-class TaskSettingsRequest(BaseModel):
-    maxParallel: int | None = Field(default=None, strict=True, ge=1, le=MAX_TASK_PARALLELISM)
-    captureStepScreenshots: bool | None = None
-    skipAgentRunData: bool | None = None
-    schedulerSettings: SchedulerSettingsPatch | None = None
-
-
-class MissedScheduleActionRequest(BaseModel):
-    scheduleIds: list[str] | None = None
-
-
-class AgentThreadSaveRequest(BaseModel):
-    title: str = "新对话"
-    messages: list[dict[str, Any]] = Field(default_factory=list)
-    lastStatus: str = "idle"
-    preview: str = ""
-
-
-class SchedulePreviewRequest(BaseModel):
-    mode: str
-    config: dict[str, Any] = Field(default_factory=dict)
-    timezone: str = "local"
-    count: int = Field(default=5, ge=1, le=20)
-
-
-class ScheduleUpsertRequest(BaseModel):
-    name: str | None = None
-    ruleId: str
-    workflow: dict[str, Any] | None = None
-    enabled: bool = True
-    mode: str
-    config: dict[str, Any] = Field(default_factory=dict)
-    timezone: str = "local"
-    runtimeId: str | None = None
-    inputs: dict[str, Any] = Field(default_factory=dict)
-    failureNotifyProfileIds: list[str] | None = None
-    headless: bool | None = None
-    overlapPolicy: Literal["skip", "queue"] = "skip"
-    misfirePolicy: Literal["skip", "run_once_if_within", "ask"] = "skip"
-    misfireGraceSec: int = Field(default=1800, ge=0, le=86400)
-    proxyMode: Literal["inherit", "default", "profile", "direct"] = "inherit"
-    proxyId: str | None = None
-    createdBy: str = "user"
-
-
-class ProxySaveRequest(BaseModel):
-    name: str = ""
-    protocol: Literal["http", "https", "socks5", "socks5h", "socks4"] = "http"
-    host: str = Field(min_length=1, max_length=240)
-    port: int = Field(ge=1, le=65535)
-    username: str = ""
-    password: str | None = None
-    clearPassword: bool = False
-    bypass: str = ""
-    groupName: str = ""
-    enabled: bool = True
-    isDefault: bool = False
-
-
-class ProxyUpdateRequest(BaseModel):
-    name: str | None = None
-    protocol: Literal["http", "https", "socks5", "socks5h", "socks4"] | None = None
-    host: str | None = None
-    port: int | None = Field(default=None, ge=1, le=65535)
-    username: str | None = None
-    password: str | None = None
-    clearPassword: bool = False
-    bypass: str | None = None
-    groupName: str | None = None
-    enabled: bool | None = None
-    isDefault: bool | None = None
-
-
-class ProxyImportRequest(BaseModel):
-    text: str = Field(min_length=1)
-    defaultProtocol: Literal["http", "https", "socks5", "socks5h", "socks4"] = "http"
-    groupName: str = ""
-    enabled: bool = True
-
-
-class ProxyTestRequest(BaseModel):
-    proxyId: str | None = None
-    rawLine: str | None = None
-    protocol: Literal["http", "https", "socks5", "socks5h", "socks4"] = "http"
-    host: str = ""
-    port: int = 0
-    username: str = ""
-    password: str | None = None
-    clearPassword: bool = False
-
-
-class ProxyBatchIdsRequest(BaseModel):
-    ids: list[str] = Field(min_length=1)
-
-
-class ProxyBatchEnabledRequest(ProxyBatchIdsRequest):
-    enabled: bool
-
-
-class ScheduleEnabledRequest(BaseModel):
-    enabled: bool
-
-
-class UpdaterCheckRequest(BaseModel):
-    currentVersion: str = Field(min_length=1, max_length=64)
-    targetKey: str = Field(min_length=1, max_length=64)
-    networkMode: Literal["system", "direct"] = "system"
-    source: Literal["auto", "manual"] = "manual"
-
-
-class UpdaterDownloadRequest(BaseModel):
-    networkMode: Literal["system", "direct"] | None = None
-
-
-class UpdaterCleanupRequest(BaseModel):
-    currentVersion: str = Field(min_length=1, max_length=64)
-
-
-class StorageConfigRequest(BaseModel):
-    engine: Literal["sqlite", "mysql", "postgresql"]
-    host: str = "127.0.0.1"
-    port: int = 3306
-    database: str = "geefox"
-    username: str = ""
-    password: str | None = None
-    clearPassword: bool = False
-    ssl: bool = False
-    tablePrefix: str = ""
-    migrateData: bool = True
-
-
-class OutputTargetSaveRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=240)
-    kind: Literal["kafka", "rabbitmq", "redis_stream", "webhook"]
-    config: dict[str, Any] = Field(default_factory=dict)
-    isDefault: bool = False
-
-
-class OutputTargetUpdateRequest(BaseModel):
-    name: str | None = None
-    config: dict[str, Any] | None = None
-    isDefault: bool | None = None
-
-
-class OutputTargetTestRequest(BaseModel):
-    kind: Literal["kafka", "rabbitmq", "redis_stream", "webhook"]
-    targetId: str | None = None
-    config: dict[str, Any] = Field(default_factory=dict)
-
-
-class NotificationTestSendRequest(BaseModel):
-    profileId: str | None = None
-    values: dict[str, str | bool | int | float | None] = Field(default_factory=dict)
-    clearSecrets: list[str] = Field(default_factory=list)
-
-
-class DataRecordsFilterPayload(BaseModel):
-    ids: list[str] | None = None
-    query: str = ""
-    ruleId: str | None = None
-    datasetName: str | None = None
-    runId: str | None = None
-    triggerSource: str | None = None
-    sourceGroup: DataSourceGroup | None = None
-    hasDeliveryError: bool | None = None
-    dateFrom: str | None = None
-    dateTo: str | None = None
-
-
-class DataRecordsDeleteRequest(DataRecordsFilterPayload):
-    deleteCache: bool = True
-
-
-class DataRecordsExportRequest(DataRecordsFilterPayload):
-    format: Literal["xlsx", "csv", "json", "jsonl"] = "xlsx"
-
-
-class DataRecordsRedeliverRequest(DataRecordsFilterPayload):
-    targetId: str
-    overrides: dict[str, Any] = Field(default_factory=dict)
-    deliveryMode: Literal["per_record", "batch"] = "per_record"
-    wrapEnvelope: bool = True
-
-
-_ILLEGAL_XLSX_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-_ILLEGAL_SHEET_TITLE_RE = re.compile(r"[\[\]:*?/\\]")
-
-
-def _sanitize_excel_sheet_title(raw_name: str, used_lower: set[str]) -> str:
-    cleaned = _ILLEGAL_XLSX_RE.sub("", str(raw_name or ""))
-    cleaned = _ILLEGAL_SHEET_TITLE_RE.sub("_", cleaned).strip(" '")
-    base = (cleaned or "数据表")[:31].rstrip(" '") or "数据表"
-    candidate = base
-    idx = 2
-    while candidate.lower() in used_lower:
-        suffix = f"_{idx}"
-        prefix = base[: max(1, 31 - len(suffix))].rstrip(" '") or "sheet"
-        candidate = f"{prefix}{suffix}"
-        idx += 1
-    used_lower.add(candidate.lower())
-    return candidate
-
-
-def _build_tabular_columns(rows: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
-    payload_cols: list[str] = []
-    seen_cols: set[str] = set()
-    has_scalar = False
-    for r in rows:
-        p = r.get("payload")
-        if isinstance(p, dict):
-            for k in p.keys():
-                ks = str(k)
-                if ks not in seen_cols:
-                    seen_cols.add(ks)
-                    payload_cols.append(ks)
-        else:
-            has_scalar = True
-    if has_scalar and "value" not in seen_cols:
-        payload_cols.append("value")
-        seen_cols.add("value")
-    meta_cols = [c for c in ("_dataset", "_ruleName", "_runId", "_emittedAt") if c not in seen_cols]
-    return payload_cols, meta_cols
-
-
-def _make_emit_context(
-    store: DesktopStore,
-    *,
-    run_id: str | None,
-    rule_id: str,
-    rule_name: str,
-    schedule_id: str | None = None,
-    trigger_source: str = "manual",
-) -> OutputEmitContext:
-    return OutputEmitContext(
-        run_id=run_id,
-        rule_id=rule_id,
-        rule_name=rule_name,
-        schedule_id=schedule_id,
-        trigger_source=trigger_source,
-        persist_records=store.insert_emitted_records,
-        attach_cache_refs=store.attach_emitted_record_cache_refs,
-        resolve_target=store.resolve_output_target,
-        storage_summary=lambda: store.storage_status()["activeSummary"],
-    )
-
-
-def _resolve_dispatch_proxy(
-    store: DesktopStore,
-    proxy_mode: str | None,
-    proxy_id: str | None,
-) -> tuple[str, str | None, str | None]:
-    pm = str(proxy_mode or "inherit").strip().lower()
-    if pm not in ("inherit", "default", "profile", "direct"):
-        raise ValueError("代理策略无效。")
-    if pm == "direct":
-        return "direct", None, "强制直连"
-    if pm == "default":
-        prof = store.resolve_proxy("__default__")
-        if not prof:
-            raise ValueError("当前未设置默认代理，或默认代理已被停用。")
-        return "default", None, f"默认 · {prof['name']}"
-    if pm == "profile":
-        pid = str(proxy_id or "").strip()
-        if not pid:
-            raise ValueError("请选择具体代理网络配置。")
-        prof = store.resolve_proxy(pid)
-        if not prof:
-            raise ValueError("所选代理网络不存在或已被停用。")
-        return "profile", prof["id"], prof["name"]
-    return "inherit", None, None
-
+from backend.context import (
+    DesktopContext,
+    make_emit_context as _make_emit_context,
+    resolve_dispatch_proxy as _resolve_dispatch_proxy,
+)
+from backend.events import DesktopEventBus
+from backend.routers import (
+    build_data_router,
+    build_proxies_router,
+    build_rules_router,
+    build_runtimes_router,
+    build_schedules_router,
+    build_tasks_router,
+)
+from backend.schemas import *  # noqa: F403
 
 def _make_proxy_context(
     store: DesktopStore,
@@ -562,6 +258,8 @@ async def execute_desktop_task(
         pool=browsers,
         data_dir=store.data_dir,
         extension_hub=extension_hub,
+        task_group_key=run_id,
+        task_group_title=str(record.get("ruleName") or workflow.name or "").strip() or run_id,
     )
     provider.validate()
     enabled_nodes = {node.id for node in workflow.nodes if not node.disabled}
@@ -661,6 +359,8 @@ async def execute_desktop_task(
         if evt.event not in ("item.emitted", "node.started", "node.completed", "node.failed", "node.waiting_human", "node.resumed"):
             return
         if evt.event in ("node.failed", "node.waiting_human", "node.resumed") or time.monotonic() - last_checkpoint >= 1:
+            if events is not None:
+                events.publish("tasks.changed", {"runId": run_id, "event": evt.event})
             if checkpoint_timer is not None:
                 checkpoint_timer.cancel()
             write_progress(checkpoint=True)
@@ -698,6 +398,7 @@ async def execute_desktop_task(
         proxy_context=_make_proxy_context(store, execution.request),
     )
 
+    events = getattr(hub, '_desktop_events', None)
     execution.session_id = session_id
     execution.runner = runner
     execution.stop_browser_run = runner.request_stop
@@ -743,6 +444,10 @@ async def execute_desktop_task(
             session_id,
             {"event": "browser.reclaimed", "sessionId": session_id, "generation": session.generation},
         )
+        if events is not None:
+            events.publish("tasks.changed", {"runId": run_id, "event": "task.finished"})
+
+
 
 
 
@@ -756,12 +461,21 @@ def create_desktop_router(
     updater_service: DesktopUpdaterService | None = None,
     geoip_manager: GeoIpDbManager | None = None,
     extension_hub: ExtensionBridgeHub | None = None,
+    events: DesktopEventBus | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/desktop", tags=["desktop"])
-    installer = cloak_installer if cloak_installer is not None else CloakBrowserInstaller()
-    updater = updater_service if updater_service is not None else DesktopUpdaterService(store.data_dir)
-    geoip_mgr = geoip_manager if geoip_manager is not None else GeoIpDbManager(store.data_dir)
-    ext_hub = extension_hub if extension_hub is not None else ExtensionBridgeHub(store=store)
+    ctx = DesktopContext(
+        store=store,
+        queue=queue,
+        browsers=browsers,
+        installer=cloak_installer if cloak_installer is not None else CloakBrowserInstaller(),
+        scheduler=scheduler,
+        node_manager=node_manager,
+        updater=updater_service if updater_service is not None else DesktopUpdaterService(store.data_dir),
+        geoip_mgr=geoip_manager if geoip_manager is not None else GeoIpDbManager(store.data_dir),
+        ext_hub=extension_hub if extension_hub is not None else ExtensionBridgeHub(store=store),
+        events=events if events is not None else DesktopEventBus(),
+    )
 
     @router.get("/ready")
     async def desktop_ready(request: Request) -> dict[str, Any]:
@@ -786,54 +500,54 @@ def create_desktop_router(
                 "id": active_rt.get("id"),
                 "name": active_rt.get("name"),
                 "kind": active_rt.get("kind"),
-                "extensionConnected": bool(ext_hub.pick_client(target_browser) is not None) if is_ext else False,
+                "extensionConnected": bool(ctx.ext_hub.pick_client(target_browser) is not None) if is_ext else False,
                 "targetBrowser": target_browser if is_ext else None,
             }
         except Exception:
             pass
         return health
 
-    def _enrich_task_page(page_data: dict[str, Any]) -> dict[str, Any]:
-        pending = queue.pending_checkpoints()
-        for item in page_data.get("tasks", ()):
-            active = item.get("status") in ("queued", "running", "pausing", "paused")
-            live = queue.live_summary(item["runId"]) if active else None
-            item["sessionId"] = live["sessionId"] if live else None
-            item["activeCheckpoint"] = live["activeCheckpoint"] if live else None
-        stats = dict(page_data.get("stats") or {})
-        stats["waitingHuman"] = len(pending)
-        page_data["stats"] = stats
-        page_data["pendingCheckpoints"] = pending
-        return page_data
+    @router.get("/events")
+    async def desktop_events(request: Request) -> StreamingResponse:
+        async def event_stream():
+            yield "event: connected\ndata: {}\n\n"
+            agen = ctx.events.subscribe()
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        item = await asyncio.wait_for(agen.__anext__(), timeout=20.0)
+                    except TimeoutError:
+                        yield ": keepalive\n\n"
+                        continue
+                    except StopAsyncIteration:
+                        break
+                    event_name, payload = item
+                    yield f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            finally:
+                await agen.aclose()
 
-    def _enrich_task_detail(detail: dict[str, Any]) -> dict[str, Any]:
-        active = detail.get("status") in ("queued", "running", "pausing", "paused")
-        live = queue.live_detail(detail["runId"]) if active else None
-        if live is None:
-            detail["sessionId"] = None
-            detail["activeCheckpoint"] = None
-            detail["liveState"] = None
-            return detail
-        detail["sessionId"] = live["sessionId"]
-        detail["activeCheckpoint"] = live["activeCheckpoint"]
-        detail["liveState"] = live["liveState"]
-        if live["traces"]:
-            detail["traces"] = live["traces"]
-        if live["datasets"] is not None:
-            detail["datasets"] = live["datasets"]
-            detail["totalRows"] = sum(len(rows) for rows in live["datasets"].values() if isinstance(rows, list))
-        return detail
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
-    def read_bootstrap() -> tuple[dict[str, Any], dict[str, Any]]:
+    def read_bootstrap(*, include_workflow: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
         store.refresh_browser_installations()
         runtimes = store.list_runtimes()
-        task_page = store.task_page()
+        task_page = store.task_page(page_size=10)
         schedule_data = store.list_schedules()
         active_rt = next((r for r in runtimes if r["isDefault"]), runtimes[0] if runtimes else None)
         return {
             "status": "ok",
             "dataDir": str(store.data_dir),
-            "rules": store.list_rules(),
+            "rules": store.list_rules(include_workflow=include_workflow),
             "taskTotal": task_page["total"],
             "taskMaxParallel": task_page["maxParallel"],
             "taskCaptureStepScreenshots": task_page["captureStepScreenshots"],
@@ -851,1360 +565,22 @@ def create_desktop_router(
         }, task_page
 
     @router.get("/bootstrap")
-    async def desktop_bootstrap() -> dict[str, Any]:
-        snapshot, task_page = await asyncio.to_thread(read_bootstrap)
-        # Live queue state belongs to the event loop.
-        _enrich_task_page(task_page)
-        return {**snapshot, "tasks": task_page["tasks"], "taskStats": task_page["stats"],
-                "pendingCheckpoints": task_page["pendingCheckpoints"]}
-
-    @router.get("/rules")
-    async def list_rules() -> dict[str, Any]:
-        return {"rules": store.list_rules()}
-
-    @router.get("/rules/{rule_id}")
-    async def get_rule(rule_id: str) -> dict[str, Any]:
-        try:
-            return store.get_rule(rule_id)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="找不到指定的流程。") from exc
-
-    @router.post("/rules")
-    async def create_or_save_rule(req: RuleSaveRequest) -> dict[str, Any]:
-        return save_workflow(req.workflow, req.runtimeId)
-
-    @router.put("/rules/{rule_id}")
-    async def update_rule(rule_id: str, req: RuleSaveRequest) -> dict[str, Any]:
-        wf = {**req.workflow, "id": rule_id}
-        return save_workflow(wf, req.runtimeId)
-
-    def save_workflow(workflow: dict[str, Any], runtime_id: str | None) -> dict[str, Any]:
-        try:
-            normalized = GFlowWorkflow.model_validate(workflow).model_dump(mode="json")
-            if normalized["version"] != "1.0":
-                raise HTTPException(status_code=422, detail="流程文件需要使用 GeeFox 1.0 格式。")
-            for key in ("id", "name"):
-                if key not in workflow:
-                    normalized.pop(key)
-            return store.save_rule(normalized, runtime_id=runtime_id)
-        except ValidationError as exc:
-            first = exc.errors(include_input=False)[0]
-            field = ".".join(map(str, first["loc"]))
-            raise HTTPException(status_code=422, detail=f"流程文件的数据格式不正确（{field}）。") from exc
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="所选浏览器运行环境不存在。") from exc
-
-    @router.delete("/rules/{rule_id}")
-    async def delete_rule(rule_id: str) -> dict[str, Any]:
-        if not store.delete_rule(rule_id):
-            raise HTTPException(status_code=404, detail="找不到要删除的流程。")
-        return {"deleted": rule_id}
-
-    @router.get("/rules/{rule_id}/agent-threads")
-    async def list_agent_threads(rule_id: str) -> dict[str, Any]:
-        return {"threads": store.list_agent_threads(rule_id)}
-
-    @router.get("/rules/{rule_id}/agent-threads/{thread_id}")
-    async def get_agent_thread(rule_id: str, thread_id: str) -> dict[str, Any]:
-        record = store.get_agent_thread(rule_id, thread_id)
-        if record is None:
-            raise HTTPException(status_code=404, detail="找不到该对话记录。")
-        return record
-
-    @router.put("/rules/{rule_id}/agent-threads/{thread_id}")
-    async def save_agent_thread(rule_id: str, thread_id: str, req: AgentThreadSaveRequest) -> dict[str, Any]:
-        return store.save_agent_thread(
-            rule_id,
-            thread_id,
-            title=req.title,
-            messages=req.messages,
-            last_status=req.lastStatus,
-            preview=req.preview,
-        )
-
-    @router.delete("/rules/{rule_id}/agent-threads/{thread_id}")
-    async def delete_agent_thread(rule_id: str, thread_id: str) -> dict[str, Any]:
-        deleted = store.delete_agent_thread(rule_id, thread_id)
-        return {"deleted": thread_id if deleted else None, "ruleId": rule_id}
-
-    @router.get("/tasks")
-    async def list_tasks(page: int = Query(1, ge=1), pageSize: int = Query(30, ge=1, le=100),
-                         q: str = Query("", max_length=200),
-                         status: Literal["queued", "running", "pausing", "paused", "completed", "failed", "stopped"] | None = None) -> dict[str, Any]:
-        task_page = await asyncio.to_thread(store.task_page, page=page, page_size=pageSize, query=q, status=status)
-        return _enrich_task_page(task_page)
-
-    @router.get("/tasks/settings")
-    def get_task_settings() -> dict[str, Any]:
+    async def desktop_bootstrap(summary: bool = Query(False)) -> dict[str, Any]:
+        snapshot, task_page = await asyncio.to_thread(read_bootstrap, include_workflow=not summary)
+        ctx.enrich_task_page(task_page)
         return {
-            "maxParallel": store.max_parallel_tasks(),
-            "captureStepScreenshots": store.capture_step_screenshots(),
-            "skipAgentRunData": store.skip_agent_run_data(),
-            "schedulerSettings": store.scheduler_settings(),
+            **snapshot,
+            "tasks": task_page["tasks"],
+            "taskStats": task_page["stats"],
+            "pendingCheckpoints": task_page["pendingCheckpoints"],
         }
 
-    @router.put("/tasks/settings")
-    async def update_task_settings(req: TaskSettingsRequest) -> dict[str, Any]:
-        scheduler_patch = (
-            req.schedulerSettings.model_dump(exclude_none=True)
-            if req.schedulerSettings is not None
-            else {}
-        )
-        task_values = (req.maxParallel, req.captureStepScreenshots, req.skipAgentRunData)
-        if not scheduler_patch and all(value is None for value in task_values):
-            raise HTTPException(status_code=422, detail="请至少提供一项需要更新的任务设置。")
-        if req.maxParallel is not None:
-            store.set_max_parallel_tasks(req.maxParallel)
-            queue.kick()
-        if req.captureStepScreenshots is not None:
-            store.set_capture_step_screenshots(req.captureStepScreenshots)
-        if scheduler_patch:
-            try:
-                store.set_scheduler_settings(scheduler_patch)
-            except ValueError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-            if scheduler is not None:
-                scheduler.notify()
-        if req.skipAgentRunData is not None:
-            store.set_skip_agent_run_data(req.skipAgentRunData)
-        return get_task_settings()
-
-    @router.get("/tasks/{run_id}")
-    async def get_task(run_id: str) -> dict[str, Any]:
-        try:
-            return _enrich_task_detail(await asyncio.to_thread(store.get_task, run_id))
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="找不到该任务执行记录。") from exc
-
-    @router.post("/tasks/run", status_code=202)
-    async def trigger_task_run(req: TaskTriggerRequest) -> dict[str, Any]:
-        if not queue.accepting:
-            raise HTTPException(status_code=503, detail="任务队列暂时不可用，请稍后重试。")
-        try:
-            rule = store.get_rule(req.ruleId)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="找不到要执行的流程。") from exc
-
-        try:
-            runtime = store.get_runtime(req.runtimeId)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="所选浏览器运行环境不存在。") from exc
-        if req.headless is not None:
-            runtime = {**runtime, "headless": req.headless}
-        workflow_snapshot = rule["workflow"]
-        try:
-            workflow = GFlowWorkflow.model_validate(workflow_snapshot)
-            for field in workflow.inputs:
-                value = req.inputs.get(field.name, field.default)
-                if field.required and isinstance(value, str) and not value.strip():
-                    value = None
-                validate_output(value, field, field.name)
-            provider = create_provider_from_profile(runtime, pool=browsers, data_dir=store.data_dir)
-            ensure_cloak_engine(workflow, provider.kind, node_manager=node_manager)
-            provider.validate()
-            pm, pid, pname = _resolve_dispatch_proxy(store, req.proxyMode, req.proxyId)
-        except ValidationError as exc:
-            raise HTTPException(status_code=422, detail="流程结构无效，请在编排器检查后再运行。") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        run_id = f"run_{uuid.uuid4().hex[:16]}"
-        task_record = store.create_task_run(
-            run_id=run_id, rule_id=rule["id"], rule_name=rule["name"],
-            runtime_id=runtime["id"], runtime_name=runtime["name"], workflow_snapshot=workflow_snapshot,
-            queued_request={
-                "inputs": req.inputs,
-                "headless": req.headless,
-                "proxyMode": pm,
-                "proxyId": pid,
-            },
-            proxy_mode=pm,
-            proxy_id=pid,
-            proxy_name=pname,
-        )
-        queue.kick()
-        return task_record
-
-    @router.post("/tasks/stop-all")
-    async def stop_all_active_tasks() -> dict[str, Any]:
-        stopped_ids: set[str] = set()
-        # 1. Cancel all queued tasks first so they do not claim freed slots.
-        while True:
-            queued_batch = store.task_page(page=1, page_size=200, status="queued").get("tasks") or []
-            if not queued_batch:
-                break
-            progressed = False
-            for item in queued_batch:
-                rid = item.get("runId")
-                if rid and store.cancel_queued_task(rid):
-                    stopped_ids.add(rid)
-                    progressed = True
-            if not progressed:
-                break
-
-        # 2. Request stop on every active running/paused task and wait briefly for cleanup.
-        active_tasks: list[asyncio.Task[Any]] = []
-        for rid, (_, task) in list(queue._active.items()):  # noqa: SLF001
-            if queue.stop(rid):
-                stopped_ids.add(rid)
-                active_tasks.append(task)
-        if active_tasks:
-            try:
-                await asyncio.wait_for(asyncio.gather(*active_tasks, return_exceptions=True), timeout=3.0)
-            except asyncio.TimeoutError:
-                pass
-
-        # 3. Clean up any remaining non-queued active rows not tracked by the in-memory pool.
-        for status_filter in ("running", "pausing", "paused"):
-            remaining = store.task_page(page=1, page_size=200, status=status_filter).get("tasks") or []
-            for item in remaining:
-                rid = item.get("runId")
-                if not rid or queue.stop(rid):
-                    if rid:
-                        stopped_ids.add(rid)
-                    continue
-                try:
-                    store.finalize_task_run(
-                        rid,
-                        rule_id=item["ruleId"],
-                        status="stopped",
-                        duration_ms=0.0,
-                        traces=[],
-                        datasets={},
-                    )
-                    stopped_ids.add(rid)
-                except Exception:
-                    pass
-        return {"stoppedCount": len(stopped_ids)}
-
-    @router.post("/tasks/{run_id}/stop")
-    async def stop_task_run(run_id: str) -> dict[str, Any]:
-        return {"stopping": queue.stop(run_id)}
-
-    @router.post("/tasks/{run_id}/pause")
-    async def pause_task_run(run_id: str) -> dict[str, bool]:
-        if not queue.pause(run_id):
-            raise HTTPException(status_code=409, detail="任务已结束或当前无法暂停。")
-        return {"accepted": True}
-
-    @router.post("/tasks/{run_id}/resume")
-    async def resume_task_run(run_id: str) -> dict[str, bool]:
-        if not queue.resume(run_id):
-            raise HTTPException(status_code=409, detail="任务已结束或当前无需继续。")
-        return {"accepted": True}
-
-    @router.delete("/tasks/{run_id}")
-    async def delete_task_run(run_id: str) -> dict[str, str]:
-        try:
-            if not store.delete_task(run_id):
-                raise HTTPException(status_code=409, detail="请先取消排队或中断任务，再删除该记录。")
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="找不到该任务执行记录。") from exc
-        return {"deleted": run_id}
-
-    @router.post("/notification-profiles/test-send")
-    async def send_test_notification(req: NotificationTestSendRequest) -> dict[str, bool]:
-        if node_manager is None:
-            raise HTTPException(status_code=503, detail="通知配置服务暂不可用。")
-        try:
-            values, existing_id = node_manager.prepare_profile_test_values(
-                "net.notify", req.values, profile_id=req.profileId, clear_secrets=req.clearSecrets,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail="无法读取已保存的通知凭据，请重新配置。") from exc
-        if req.profileId is not None and existing_id is None:
-            raise HTTPException(status_code=404, detail="所选通知配置已删除。")
-        provider = values.get("provider")
-        if provider not in ("feishu", "dingtalk", "wecom", "webhook", "smtp", "tuitui"):
-            raise HTTPException(status_code=422, detail="不支持此通知通道类型。")
-        missing = node_manager.validate_profile_values("net.notify", values)
-        if missing:
-            raise HTTPException(status_code=422, detail=f"缺少通知配置必填项：{', '.join(missing)}。")
-        if provider == "smtp":
-            port = str(values["smtpPort"])
-            if not port.isascii() or not port.isdigit() or len(port) > 5 or not 1 <= int(port) <= 65535:
-                raise HTTPException(status_code=422, detail="SMTP 端口必须是 1 到 65535 之间的整数。")
-        elif provider != "tuitui":
-            try:
-                url = httpx.URL(str(values["webhookUrl"]).strip())
-            except httpx.InvalidURL as exc:
-                raise HTTPException(status_code=422, detail="Webhook URL 格式无效。") from exc
-            if url.scheme not in ("http", "https") or not url.host:
-                raise HTTPException(status_code=422, detail="Webhook URL 必须是完整的 HTTP 或 HTTPS 地址。")
-        try:
-            await send_profile_notification(
-                values, "GeeFox 任务失败测试", "这是一条测试通知，用于验证计划任务失败通知。", verify_receipt=True,
-            )
-        except NotificationReceiptError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-        except httpx.HTTPStatusError as exc:
-            raise HTTPException(status_code=502, detail=f"通知服务返回 HTTP {exc.response.status_code}。") from exc
-        except smtplib.SMTPResponseException as exc:
-            raise HTTPException(status_code=502, detail=f"邮件服务返回 SMTP {exc.smtp_code}。") from exc
-        except (httpx.TimeoutException, TimeoutError) as exc:
-            raise HTTPException(status_code=504, detail="发送超时，请检查通知渠道是否已收到消息。") from exc
-        except Exception as exc:
-            # Remote replies and transport exceptions can contain a signed URL or SMTP credentials.
-            raise HTTPException(status_code=502, detail="通知渠道未确认接收，请检查通道地址、凭据和接收设置。") from exc
-        return {"ok": True}
-
-    def _prepare_schedule_payload(req: ScheduleUpsertRequest) -> dict[str, Any]:
-        notify_ids = None
-        if req.failureNotifyProfileIds is not None:
-            notify_ids = list(dict.fromkeys(i.strip() for i in req.failureNotifyProfileIds if i.strip()))
-            if notify_ids:
-                profiles = node_manager.list_masked_profiles("net.notify") if node_manager else []
-                available = {p["id"] for p in profiles if p["valid"]}
-                if any(profile_id not in available for profile_id in notify_ids):
-                    raise HTTPException(status_code=422, detail="所选通知配置已删除或缺少必填项，请重新选择。")
-        if req.workflow is not None:
-            wf = {**req.workflow, "id": req.ruleId}
-            rule = save_workflow(wf, None)
-        else:
-            try:
-                rule = store.get_rule(req.ruleId)
-            except KeyError as exc:
-                raise HTTPException(status_code=404, detail="找不到关联的采集流程。") from exc
-
-        runtime_id = req.runtimeId or None
-        if runtime_id is not None:
-            try:
-                store.get_runtime(runtime_id)
-            except KeyError as exc:
-                raise HTTPException(status_code=404, detail="所选浏览器运行环境不存在。") from exc
-
-        try:
-            pm, pid, _pname = _resolve_dispatch_proxy(store, req.proxyMode, req.proxyId)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        try:
-            workflow = GFlowWorkflow.model_validate(rule["workflow"])
-            for field in workflow.inputs:
-                value = req.inputs.get(field.name, field.default)
-                if field.required and isinstance(value, str) and not value.strip():
-                    value = None
-                validate_output(value, field, field.name)
-        except ValidationError as exc:
-            raise HTTPException(status_code=422, detail="流程结构无效，请在编排器检查后再配置计划。") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        try:
-            normalized_config = normalize_schedule_config(req.mode, req.config, timezone_name=req.timezone)
-            preview = compute_preview_runs(req.mode, normalized_config, timezone_name=req.timezone, count=5)
-            next_dt = (
-                compute_next_run(req.mode, normalized_config, timezone_name=req.timezone, apply_jitter=True)
-                if req.enabled
-                else None
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        if req.enabled and next_dt is None:
-            raise HTTPException(status_code=422, detail="计划任务的下一次触发时间已过，请调整时间范围后再启用。")
-
-        summary = preview["summary"]
-        name = (req.name or "").strip() or f"{rule['name']} · {summary}"
-        if len(name) > 120:
-            name = name[:117] + "..."
-        return {
-            "name": name,
-            "rule_id": rule["id"],
-            "enabled": req.enabled,
-            "status": "active" if req.enabled else "paused",
-            "mode": req.mode,
-            "config": normalized_config,
-            "summary": summary,
-            "timezone_name": req.timezone or "local",
-            "runtime_id": runtime_id,
-            "inputs": req.inputs,
-            "headless": req.headless,
-            "overlap_policy": req.overlapPolicy,
-            "misfire_policy": req.misfirePolicy,
-            "misfire_grace_sec": req.misfireGraceSec,
-            "next_run_at": _to_utc_iso(next_dt) if next_dt is not None else None,
-            "created_by": req.createdBy or "user",
-            "failure_notify_profile_ids": notify_ids,
-            "proxy_mode": pm,
-            "proxy_id": pid,
-            "previewRuns": preview["nextRuns"],
-        }
-
-    @router.post("/schedules/preview")
-    async def preview_schedule(req: SchedulePreviewRequest) -> dict[str, Any]:
-        try:
-            return compute_preview_runs(req.mode, req.config, timezone_name=req.timezone, count=req.count)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    @router.get("/schedules")
-    def list_schedules(
-        rule_id: str | None = None,
-        status: Literal["all", "active", "paused", "completed", "missed"] | None = None,
-        q: str = Query("", max_length=200),
-    ) -> dict[str, Any]:
-        data = store.list_schedules(rule_id=rule_id, status=status, query=q)
-        data["missedSchedules"] = store.list_missed_alerts()
-        return data
-
-    @router.get("/schedules/{schedule_id}")
-    async def get_schedule(schedule_id: str) -> dict[str, Any]:
-        try:
-            return store.get_schedule(schedule_id)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="找不到指定的计划任务。") from exc
-
-    @router.post("/schedules", status_code=201)
-    async def create_schedule(req: ScheduleUpsertRequest) -> dict[str, Any]:
-        prepared = _prepare_schedule_payload(req)
-        preview_runs = prepared.pop("previewRuns")
-        created = store.create_schedule(**prepared)
-        if scheduler is not None:
-            scheduler.notify()
-        return {**created, "previewRuns": preview_runs}
-
-    @router.put("/schedules/{schedule_id}")
-    async def update_schedule(schedule_id: str, req: ScheduleUpsertRequest) -> dict[str, Any]:
-        prepared = _prepare_schedule_payload(req)
-        preview_runs = prepared.pop("previewRuns")
-        prepared.pop("created_by", None)
-        try:
-            updated = store.update_schedule(schedule_id, **prepared)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="找不到指定的计划任务。") from exc
-        if scheduler is not None:
-            scheduler.notify()
-        return {**updated, "previewRuns": preview_runs}
-
-    @router.patch("/schedules/{schedule_id}/enabled")
-    async def set_schedule_enabled(schedule_id: str, req: ScheduleEnabledRequest) -> dict[str, Any]:
-        try:
-            current = store.get_schedule(schedule_id)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="找不到指定的计划任务。") from exc
-
-        if req.enabled:
-            try:
-                anchor = _parse_dt(current["createdAt"], _resolve_tz(current.get("timezone")))
-            except Exception:
-                anchor = None
-            try:
-                next_dt = compute_next_run(
-                    current["mode"],
-                    current["config"],
-                    timezone_name=current.get("timezone") or "local",
-                    anchor=anchor,
-                    apply_jitter=True,
-                )
-            except ValueError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-            if next_dt is None:
-                raise HTTPException(status_code=422, detail="该计划任务的触发时间已过期，请编辑时间配置后再启用。")
-            updated = store.set_schedule_enabled(
-                schedule_id,
-                True,
-                status="active",
-                next_run_at=_to_utc_iso(next_dt),
-            )
-        else:
-            updated = store.set_schedule_enabled(
-                schedule_id,
-                False,
-                status="paused",
-                next_run_at=None,
-            )
-
-        if scheduler is not None:
-            scheduler.notify()
-        return updated
-
-    @router.post("/schedules/{schedule_id}/run-now", status_code=202)
-    async def run_schedule_now(schedule_id: str) -> dict[str, Any]:
-        if scheduler is None or not queue.accepting:
-            raise HTTPException(status_code=503, detail="任务调度器暂时不可用，请稍后重试。")
-        try:
-            return await scheduler.trigger_now(schedule_id)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="找不到指定的计划任务。") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-    @router.post("/schedules/missed/run", status_code=202)
-    async def run_missed_schedules(req: MissedScheduleActionRequest) -> dict[str, Any]:
-        if scheduler is None or not queue.accepting:
-            raise HTTPException(status_code=503, detail="任务调度器暂时不可用，请稍后重试。")
-        alerts = store.list_missed_alerts()
-        if req.scheduleIds is not None:
-            target_set = set(req.scheduleIds)
-            targets = [item for item in alerts if item["scheduleId"] in target_set]
-        else:
-            targets = alerts
-
-        dispatched: list[dict[str, Any]] = []
-        errors: list[dict[str, str]] = []
-        for item in targets:
-            sid = item["scheduleId"]
-            try:
-                res = await scheduler.trigger_now(sid)
-                task = res["task"]
-                dispatched.append(
-                    {
-                        "scheduleId": sid,
-                        "scheduleName": item["scheduleName"],
-                        "runId": task["runId"],
-                    }
-                )
-            except (KeyError, ValueError, RuntimeError) as exc:
-                errors.append({"scheduleId": sid, "error": str(exc)})
-        return {
-            "dispatched": dispatched,
-            "errors": errors,
-            "missedSchedules": store.list_missed_alerts(),
-        }
-
-    @router.post("/schedules/missed/dismiss")
-    async def dismiss_missed_schedules(req: MissedScheduleActionRequest) -> dict[str, Any]:
-        dismissed = store.dismiss_missed_alerts(req.scheduleIds)
-        return {
-            "dismissed": dismissed,
-            "missedSchedules": store.list_missed_alerts(),
-        }
-
-    @router.delete("/schedules/{schedule_id}")
-    async def delete_schedule(schedule_id: str) -> dict[str, str]:
-        if not store.delete_schedule(schedule_id):
-            raise HTTPException(status_code=404, detail="找不到要删除的计划任务。")
-        if scheduler is not None:
-            scheduler.notify()
-        return {"deleted": schedule_id}
-
-    @router.get("/runtimes")
-    def list_runtimes() -> dict[str, Any]:
-        store.refresh_browser_installations()
-        return {"runtimes": store.list_runtimes()}
-
-    @router.put("/runtimes/{runtime_id}")
-    async def update_runtime(runtime_id: str, req: RuntimeUpdateRequest) -> dict[str, Any]:
-        try:
-            patch = {k: v for k, v in req.model_dump().items() if v is not None}
-            return store.update_runtime(runtime_id, patch)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="找不到指定的运行环境。") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    @router.post("/runtimes/{runtime_id}/default")
-    async def set_default_runtime(runtime_id: str) -> dict[str, Any]:
-        try:
-            runtimes = store.set_default_runtime(runtime_id)
-            active = next((r for r in runtimes if r["isDefault"]), runtimes[0])
-            return {"runtimes": runtimes, "activeRuntime": active}
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="找不到指定的运行环境。") from exc
-
-    @router.post("/runtimes/{runtime_id}/probe")
-    async def probe_single_runtime(runtime_id: str, req: RuntimeProbeRequest | None = None) -> dict[str, Any]:
-        try:
-            await asyncio.to_thread(store.refresh_browser_installations)
-            return await store.probe_runtime(
-                runtime_id,
-                live_launch=bool(req and req.liveLaunch),
-                pool=browsers,
-                extension_hub=ext_hub,
-            )
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail="找不到指定的运行环境。") from exc
-
-    @router.post("/runtimes/probe-all")
-    async def probe_all_runtimes(req: RuntimeProbeRequest | None = None) -> dict[str, Any]:
-        live_launch = True if req is None else bool(req.liveLaunch)
-        await asyncio.to_thread(store.refresh_browser_installations)
-        runtimes = store.list_runtimes()
-
-        async def _probe_one(rt: dict[str, Any]) -> None:
-            use_live = live_launch
-            if rt.get("kind") == "extension-bridge" and use_live:
-                ext_cfg = rt.get("extensionConfig") if isinstance(rt.get("extensionConfig"), dict) else {}
-                if ext_hub.pick_client(str(ext_cfg.get("targetBrowser") or "auto")) is None:
-                    use_live = False
-            await store.probe_runtime(rt["id"], live_launch=use_live, pool=browsers, extension_hub=ext_hub)
-
-        await asyncio.gather(*(_probe_one(rt) for rt in runtimes))
-        return {"runtimes": store.list_runtimes()}
-
-    @router.websocket("/ws/extension")
-    async def extension_bridge_ws(websocket: WebSocket) -> None:
-        await ext_hub.handle_websocket(websocket)
-
-    @router.get("/extension/wake", response_class=HTMLResponse)
-    async def extension_wake_page(
-        request: Request,
-        token: str = "",
-        runtimeId: str = "rt_extension_bridge",
-        lang: str = "",
-    ) -> HTMLResponse:
-        if request.url.port:
-            ext_hub.set_listen_port(request.url.port)
-        port = request.url.port or ext_hub.listen_port or 8765
-        effective_lang = _resolve_wake_lang(lang, request.headers.get("accept-language"))
-        return HTMLResponse(
-            ext_hub.render_wake_html(
-                wake_token=token,
-                port=port,
-                runtime_id=runtimeId or "rt_extension_bridge",
-                lang=effective_lang,
-            )
-        )
-
-    @router.get("/extension/status")
-    async def extension_bridge_status(request: Request) -> dict[str, Any]:
-        if ext_hub.listen_port is None and request.url.port:
-            ext_hub.set_listen_port(request.url.port)
-        return ext_hub.status_snapshot()
-
-    @router.post("/extension/pair")
-    async def pair_extension(request: Request, req: ExtensionPairRequest | None = None) -> dict[str, Any]:
-        if ext_hub.listen_port is None and request.url.port:
-            ext_hub.set_listen_port(request.url.port)
-        rt_id = req.runtimeId if req and req.runtimeId else "rt_extension_bridge"
-        rt_cfg: dict[str, Any] = {}
-        exe_path = ""
-        try:
-            rt = store.get_runtime(rt_id)
-            if isinstance(rt.get("extensionConfig"), dict):
-                rt_cfg = rt["extensionConfig"]
-            exe_path = str(rt.get("executablePath") or "").strip()
-        except KeyError:
-            pass
-        target_browser = req.targetBrowser if (req and req.targetBrowser is not None) else str(rt_cfg.get("targetBrowser") or "auto")
-        profile_dir = req.profileDirectory if (req and req.profileDirectory is not None) else str(rt_cfg.get("profileDirectory") or "")
-        executable = req.executablePath if (req and req.executablePath is not None) else (exe_path or None)
-        try:
-            return await ext_hub.trigger_one_click_pair(
-                target_browser=target_browser,
-                profile_directory=profile_dir,
-                executable_path=executable,
-                runtime_id=rt_id,
-                port_override=ext_hub.listen_port or request.url.port,
-                lang=req.lang if req else None,
-            )
-        except (RuntimeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @router.post("/extension/open-folder")
-    async def open_extension_folder() -> dict[str, Any]:
-        try:
-            target = ext_hub.prepare_extension_dir()
-        except OSError as exc:
-            raise HTTPException(status_code=500, detail=f"打开扩展目录失败: {exc}") from exc
-        if not target.is_dir():
-            raise HTTPException(status_code=404, detail="找不到内置扩展目录。")
-        try:
-            if sys.platform == "win32" and hasattr(os, "startfile"):
-                os.startfile(str(target))
-            elif sys.platform == "darwin":
-                subprocess.Popen(["open", str(target)])
-            else:
-                subprocess.Popen(["xdg-open", str(target)])
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"打开扩展目录失败: {exc}") from exc
-        return {"ok": True, "path": str(target)}
-
-    @router.post("/extension/disconnect")
-    async def disconnect_extension_tabs(req: ExtensionDisconnectRequest | None = None) -> dict[str, Any]:
-        await ext_hub.disconnect_all(close_owned=bool(req and req.closeOwned))
-        return {"ok": True}
-
-    def _require_cloak_runtime(runtime_id: str) -> None:
-        if runtime_id != "rt_cloakbrowser":
-            raise HTTPException(status_code=400, detail="仅 CloakBrowser 支持自动安装。")
-
-    def _on_cloak_installed(_executable_path: str) -> None:
-        store.clear_stale_executable_path("rt_cloakbrowser")
-        store.refresh_browser_installations()
-
-    @router.get("/runtimes/{runtime_id}/install")
-    async def get_runtime_install_status(runtime_id: str) -> dict[str, Any]:
-        _require_cloak_runtime(runtime_id)
-        return installer.snapshot()
-
-    @router.post("/runtimes/{runtime_id}/install")
-    async def start_runtime_install(runtime_id: str) -> dict[str, Any]:
-        _require_cloak_runtime(runtime_id)
-        return installer.start(on_complete=_on_cloak_installed)
-
-    @router.delete("/runtimes/{runtime_id}/install")
-    async def cancel_runtime_install(runtime_id: str) -> dict[str, Any]:
-        _require_cloak_runtime(runtime_id)
-        return installer.cancel()
-
-    @router.post("/runtimes/{runtime_id}/reset-seed")
-    async def reset_runtime_persistent_seed(runtime_id: str) -> dict[str, Any]:
-        if runtime_id != "rt_cloakbrowser":
-            raise HTTPException(status_code=400, detail="仅 CloakBrowser 支持持久设备指纹种子管理。")
-        rt = store.get_runtime(runtime_id)
-        udd = str(rt.get("userDataDir") or "").strip()
-        if not udd:
-            raise HTTPException(status_code=422, detail="请先配置 CloakBrowser 的浏览器数据目录。")
-        seed = await asyncio.to_thread(reset_profile_seed, Path(udd).expanduser())
-        return {"seed": seed, "runtime": store.get_runtime(runtime_id)}
-
-    @router.get("/geoip/status")
-    async def get_geoip_status() -> dict[str, Any]:
-        return geoip_mgr.snapshot()
-
-    @router.post("/geoip/download")
-    async def start_geoip_download() -> dict[str, Any]:
-        return geoip_mgr.start_download()
-
-    @router.delete("/geoip/download")
-    async def cancel_geoip_download() -> dict[str, Any]:
-        return geoip_mgr.cancel()
-
-    @router.delete("/geoip/database")
-    async def delete_geoip_database() -> dict[str, Any]:
-        try:
-            return geoip_mgr.delete()
-        except RuntimeError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-    @router.post("/shutdown")
-    async def shutdown_desktop_backend(request: Request) -> dict[str, Any]:
-        token = os.environ.get("GEEFOX_DESKTOP_SHUTDOWN_TOKEN", "")
-        supplied = request.headers.get("X-Geefox-Desktop-Shutdown", "")
-        if not token or not compare_digest(token.encode(), supplied.encode()):
-            raise HTTPException(status_code=403, detail="无权关闭桌面服务。")
-        shutdown = getattr(request.app.state, "request_shutdown", None)
-        if shutdown is None:
-            raise HTTPException(status_code=503, detail="桌面服务未提供关闭控制。")
-        queue.accepting = False
-        shutdown()
-        return {"shuttingDown": True}
-
-    # ── Storage Engine & Connector Profiles ──────────────────────────────────
-
-    @router.get("/storage")
-    def get_storage_status() -> dict[str, Any]:
-        return store.storage_status()
-
-    @router.post("/storage/test")
-    async def test_storage_connection(req: StorageConfigRequest) -> dict[str, Any]:
-        try:
-            return await asyncio.to_thread(
-                DatabaseAdapter.test_connection,
-                req.model_dump(exclude={"migrateData"}),
-                store.data_dir,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @router.put("/storage")
-    async def update_storage_engine(req: StorageConfigRequest) -> dict[str, Any]:
-        try:
-            return await asyncio.to_thread(
-                store.reconfigure_storage,
-                req.model_dump(exclude={"migrateData"}),
-                migrate_data=req.migrateData,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @router.get("/output-targets")
-    async def list_output_targets(kind: str | None = Query(default=None)) -> dict[str, Any]:
-        return {"targets": store.list_output_targets(kind=kind)}
-
-    @router.post("/output-targets", status_code=201)
-    async def create_output_target(req: OutputTargetSaveRequest) -> dict[str, Any]:
-        try:
-            target = store.create_output_target(
-                name=req.name,
-                kind=req.kind,
-                config=req.config,
-                is_default=req.isDefault,
-            )
-            return {"target": target}
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @router.put("/output-targets/{target_id}")
-    async def update_output_target(target_id: str, req: OutputTargetUpdateRequest) -> dict[str, Any]:
-        try:
-            target = store.update_output_target(
-                target_id,
-                name=req.name,
-                config=req.config,
-                is_default=req.isDefault,
-            )
-            return {"target": target}
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @router.delete("/output-targets/{target_id}")
-    async def delete_output_target(target_id: str) -> dict[str, Any]:
-        if not store.delete_output_target(target_id):
-            raise HTTPException(status_code=404, detail=f"未找到输出连接器 '{target_id}'。")
-        return {"deleted": True, "id": target_id}
-
-    @router.post("/output-targets/test")
-    async def test_output_target_profile(req: OutputTargetTestRequest) -> dict[str, Any]:
-        try:
-            existing_cfg: dict[str, Any] | None = None
-            if req.targetId:
-                saved = store.get_output_target(req.targetId, include_secrets=True)
-                if saved["kind"] != req.kind:
-                    raise ValueError("连接器类型与已保存配置不一致。")
-                existing_cfg = saved["config"]
-            cfg = store._normalize_output_target_config(req.kind, req.config, existing=existing_cfg)
-            return await test_output_target(req.kind, cfg)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    # ── Data Center ──────────────────────────────────────────────────────────
-
-    @router.get("/data/records")
-    async def list_data_records(
-        query: str = Query(default=""),
-        ruleId: str | None = Query(default=None),
-        datasetName: str | None = Query(default=None),
-        runId: str | None = Query(default=None),
-        triggerSource: str | None = Query(default=None),
-        sourceGroup: DataSourceGroup | None = Query(default=None),
-        hasDeliveryError: bool | None = Query(default=None),
-        dateFrom: str | None = Query(default=None),
-        dateTo: str | None = Query(default=None),
-        limit: int = Query(default=50, ge=1, le=200),
-        offset: int = Query(default=0, ge=0),
-    ) -> dict[str, Any]:
-        return store.query_emitted_records(
-            query=query,
-            rule_id=ruleId,
-            dataset_name=datasetName,
-            run_id=runId,
-            trigger_source=triggerSource,
-            source_group=sourceGroup,
-            has_delivery_error=hasDeliveryError,
-            date_from=dateFrom,
-            date_to=dateTo,
-            limit=limit,
-            offset=offset,
-        )
-
-    @router.get("/data/records/{record_id}")
-    async def get_data_record(record_id: str) -> dict[str, Any]:
-        try:
-            return {"record": store.get_emitted_record(record_id)}
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-    @router.post("/data/records/export")
-    async def export_data_records(req: DataRecordsExportRequest) -> Response:
-        records = store.select_emitted_records(
-            record_ids=req.ids,
-            query=req.query,
-            rule_id=req.ruleId,
-            dataset_name=req.datasetName,
-            run_id=req.runId,
-            trigger_source=req.triggerSource,
-            source_group=req.sourceGroup,
-            has_delivery_error=req.hasDeliveryError,
-            date_from=req.dateFrom,
-            date_to=req.dateTo,
-        )
-        if not records:
-            raise HTTPException(status_code=400, detail="没有可导出的采集数据。")
-
-        ext = req.format
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        ds_part = re.sub(r"[^a-zA-Z0-9_-]+", "_", (req.datasetName or "geefox_data"))[:32].strip("_") or "geefox_data"
-        ascii_filename = f"{ds_part}_{stamp}.{ext}"
-        utf8_filename = f"{(req.datasetName or 'geefox_data')}_{stamp}.{ext}".replace("/", "_").replace("\\", "_")
-
-        if ext in ("json", "jsonl"):
-            export_items = [
-                {
-                    "id": r["id"],
-                    "ruleId": r["ruleId"],
-                    "ruleName": r["ruleName"],
-                    "datasetName": r["datasetName"],
-                    "runId": r["runId"],
-                    "triggerSource": r["triggerSource"],
-                    "sourceGroup": r["sourceGroup"],
-                    "emittedAt": r["emittedAt"],
-                    "payload": r["payload"],
-                }
-                for r in records
-            ]
-            if ext == "jsonl":
-                content = "\n".join(json.dumps(item, ensure_ascii=False, default=str) for item in export_items).encode("utf-8")
-                mime = "application/x-ndjson; charset=utf-8"
-            else:
-                content = json.dumps(export_items, ensure_ascii=False, indent=2, default=str).encode("utf-8")
-                mime = "application/json; charset=utf-8"
-        else:
-            def _cell_str(v: Any) -> str:
-                if v is None:
-                    return ""
-                if isinstance(v, (dict, list)):
-                    raw_s = json.dumps(v, ensure_ascii=False, default=str)
-                else:
-                    raw_s = str(v)
-                return _ILLEGAL_XLSX_RE.sub("", raw_s)
-
-            if ext == "csv":
-                payload_cols, meta_cols = _build_tabular_columns(records)
-                headers = [*payload_cols, *meta_cols]
-                buf = io.StringIO()
-                writer = csv.DictWriter(buf, fieldnames=headers)
-                writer.writeheader()
-                for r in records:
-                    p = r.get("payload")
-                    row_dict: dict[str, Any] = {}
-                    if isinstance(p, dict):
-                        for c in payload_cols:
-                            if c == "value" and c not in p:
-                                row_dict[c] = ""
-                            else:
-                                v = p.get(c)
-                                row_dict[c] = json.dumps(v, ensure_ascii=False, default=str) if isinstance(v, (dict, list)) else v
-                    else:
-                        row_dict["value"] = json.dumps(p, ensure_ascii=False, default=str) if isinstance(p, (dict, list)) else p
-                    if "_dataset" in meta_cols:
-                        row_dict["_dataset"] = r["datasetName"]
-                    if "_ruleName" in meta_cols:
-                        row_dict["_ruleName"] = r["ruleName"]
-                    if "_runId" in meta_cols:
-                        row_dict["_runId"] = r["runId"]
-                    if "_emittedAt" in meta_cols:
-                        row_dict["_emittedAt"] = r["emittedAt"]
-                    writer.writerow(row_dict)
-                content = buf.getvalue().encode("utf-8-sig")
-                mime = "text/csv; charset=utf-8"
-            else:
-                from openpyxl import Workbook
-
-                grouped: dict[str, list[dict[str, Any]]] = {}
-                for r in records:
-                    ds_key = str(r.get("datasetName") or "").strip() or "default"
-                    grouped.setdefault(ds_key, []).append(r)
-
-                wb = Workbook(write_only=True)
-                used_titles: set[str] = set()
-                for ds_name, group_rows in grouped.items():
-                    group_payload_cols, group_meta_cols = _build_tabular_columns(group_rows)
-                    group_headers = [*group_payload_cols, *group_meta_cols]
-                    ws = wb.create_sheet(title=_sanitize_excel_sheet_title(ds_name, used_titles))
-                    ws.append([_ILLEGAL_XLSX_RE.sub("", h) for h in group_headers])
-                    for r in group_rows:
-                        p = r.get("payload")
-                        vals: list[Any] = []
-                        for c in group_payload_cols:
-                            if isinstance(p, dict):
-                                v = p.get(c)
-                            elif c == "value":
-                                v = p
-                            else:
-                                v = None
-                            if v is None or isinstance(v, (int, float, bool)):
-                                vals.append(v)
-                            else:
-                                vals.append(_cell_str(v))
-                        for mc in group_meta_cols:
-                            if mc == "_dataset":
-                                vals.append(_cell_str(r["datasetName"]))
-                            elif mc == "_ruleName":
-                                vals.append(_cell_str(r["ruleName"]))
-                            elif mc == "_runId":
-                                vals.append(_cell_str(r["runId"]))
-                            elif mc == "_emittedAt":
-                                vals.append(_cell_str(r["emittedAt"]))
-                        ws.append(vals)
-                out_buf = io.BytesIO()
-                wb.save(out_buf)
-                content = out_buf.getvalue()
-                mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                sheet_count = len(grouped)
-
-        resp_headers = {
-            "Content-Disposition": f'attachment; filename="{ascii_filename}"; filename*=UTF-8\'\'{quote(utf8_filename)}',
-            "X-Export-Count": str(len(records)),
-        }
-        if ext == "xlsx":
-            resp_headers["X-Export-Sheets"] = str(sheet_count)
-
-        return Response(
-            content=content,
-            media_type=mime,
-            headers=resp_headers,
-        )
-
-    @router.post("/data/records/delete")
-    async def delete_data_records(req: DataRecordsDeleteRequest) -> dict[str, Any]:
-        max_snapshot = 50000
-        records = store.select_emitted_records(
-            record_ids=req.ids,
-            query=req.query,
-            rule_id=req.ruleId,
-            dataset_name=req.datasetName,
-            run_id=req.runId,
-            trigger_source=req.triggerSource,
-            source_group=req.sourceGroup,
-            has_delivery_error=req.hasDeliveryError,
-            date_from=req.dateFrom,
-            date_to=req.dateTo,
-            max_rows=max_snapshot,
-        )
-        if not records:
-            return {
-                "deleted": 0,
-                "cacheDeleted": 0,
-                "cacheAttempted": 0,
-                "cacheErrors": [],
-                "stats": store.query_emitted_records(limit=1)["stats"],
-            }
-
-        if req.ids is None and len(records) >= max_snapshot:
-            deleted = store.delete_emitted_records(
-                query=req.query,
-                rule_id=req.ruleId,
-                dataset_name=req.datasetName,
-                run_id=req.runId,
-                trigger_source=req.triggerSource,
-                source_group=req.sourceGroup,
-                has_delivery_error=req.hasDeliveryError,
-                date_from=req.dateFrom,
-                date_to=req.dateTo,
-            )
-        else:
-            deleted = store.delete_emitted_records(record_ids=[str(r["id"]) for r in records])
-
-        cache_res: dict[str, Any] = {"attempted": 0, "deleted": 0, "errors": []}
-        if req.deleteCache and node_manager is not None:
-            all_refs: list[dict[str, Any]] = []
-            rules_cache: dict[str, dict[str, Any] | None] = {}
-            for rec in records:
-                stored_refs = rec.get("cacheRefs") or []
-                if stored_refs:
-                    all_refs.extend(stored_refs)
-                    continue
-                rid = str(rec.get("ruleId") or "").strip()
-                if not rid:
-                    continue
-                if rid not in rules_cache:
-                    try:
-                        rules_cache[rid] = store.get_rule(rid)
-                    except KeyError:
-                        rules_cache[rid] = None
-                rule_rec = rules_cache[rid]
-                wf = (rule_rec or {}).get("workflow") if isinstance(rule_rec, dict) else None
-                if isinstance(wf, dict):
-                    all_refs.extend(derive_cache_refs_from_workflow(wf, rec.get("payload"), node_manager))
-            if all_refs:
-                cache_res = await delete_cache_refs(node_manager, all_refs)
-
-        return {
-            "deleted": deleted,
-            "cacheDeleted": int(cache_res.get("deleted") or 0),
-            "cacheAttempted": int(cache_res.get("attempted") or 0),
-            "cacheErrors": list(cache_res.get("errors") or []),
-            "stats": store.query_emitted_records(limit=1)["stats"],
-        }
-
-    @router.post("/data/records/redeliver")
-    async def redeliver_data_records(req: DataRecordsRedeliverRequest) -> dict[str, Any]:
-        try:
-            profile = store.get_output_target(req.targetId, include_secrets=True)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-        records = store.select_emitted_records(
-            record_ids=req.ids,
-            query=req.query,
-            rule_id=req.ruleId,
-            dataset_name=req.datasetName,
-            run_id=req.runId,
-            trigger_source=req.triggerSource,
-            source_group=req.sourceGroup,
-            has_delivery_error=req.hasDeliveryError,
-            date_from=req.dateFrom,
-            date_to=req.dateTo,
-            max_rows=5000,
-        )
-        if not records:
-            raise HTTPException(status_code=400, detail="没有符合条件的待补推数据。")
-
-        groups: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = {}
-        for rec in records:
-            key = (
-                str(rec["ruleId"]),
-                str(rec["ruleName"]),
-                str(rec["datasetName"]),
-                str(rec["runId"]),
-                str(rec["nodeId"]),
-            )
-            groups.setdefault(key, []).append(rec)
-
-        succeeded = 0
-        failed = 0
-        summary_receipts: list[dict[str, Any]] = []
-        for (rule_id, rule_name, dataset_name, run_id, node_id), grp in groups.items():
-            ctx = _make_emit_context(
-                store,
-                run_id=run_id,
-                rule_id=rule_id,
-                rule_name=rule_name,
-                schedule_id=grp[0].get("scheduleId"),
-                trigger_source=grp[0].get("triggerSource") or "manual",
-            )
-            receipt = await deliver_to_profile(
-                profile,
-                [item["payload"] for item in grp],
-                context=ctx,
-                run_id=run_id,
-                dataset_name=dataset_name,
-                node_id=node_id,
-                overrides=req.overrides,
-                delivery_mode=req.deliveryMode,
-                wrap_envelope=req.wrapEnvelope,
-            )
-            summary_receipts.append(receipt)
-            is_ok = receipt.get("status") == "ok"
-            if is_ok:
-                succeeded += len(grp)
-            else:
-                failed += len(grp)
-            per_rec_receipt = {
-                **receipt,
-                "count": 1 if is_ok else 0,
-                "redelivery": True,
-            }
-            for item in grp:
-                store.append_record_delivery(item["id"], per_rec_receipt)
-
-        return {
-            "attempted": len(records),
-            "succeeded": succeeded,
-            "failed": failed,
-            "receipts": summary_receipts,
-        }
-
-    # ── Proxy Network Profiles ────────────────────────────────────────────────
-
-    @router.get("/proxies")
-    def list_proxies(
-        enabledOnly: bool = False,
-        groupName: str | None = None,
-        q: str = Query("", max_length=200),
-    ) -> dict[str, Any]:
-        return {
-            "proxies": store.list_proxies(
-                enabled_only=enabledOnly,
-                group_name=groupName,
-                query=q,
-            )
-        }
-
-    @router.post("/proxies", status_code=201)
-    def create_proxy(req: ProxySaveRequest) -> dict[str, Any]:
-        try:
-            proxy = store.create_proxy(
-                name=req.name,
-                protocol=req.protocol,
-                host=req.host,
-                port=req.port,
-                username=req.username,
-                password="" if req.clearPassword else (req.password or ""),
-                bypass=req.bypass,
-                group_name=req.groupName,
-                enabled=req.enabled,
-                is_default=req.isDefault,
-            )
-            return {"proxy": proxy, "proxies": store.list_proxies()}
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    @router.post("/proxies/import", status_code=201)
-    def import_proxies(req: ProxyImportRequest) -> dict[str, Any]:
-        try:
-            return store.bulk_create_proxies(
-                req.text,
-                default_protocol=req.defaultProtocol,
-                group_name=req.groupName,
-                enabled=req.enabled,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    @router.post("/proxies/test")
-    async def test_proxy_draft(req: ProxyTestRequest) -> dict[str, Any]:
-        try:
-            if req.rawLine and req.rawLine.strip():
-                spec = parse_proxy_url(req.rawLine.strip(), default_protocol=req.protocol)
-            else:
-                existing_pw = ""
-                if req.proxyId:
-                    try:
-                        saved = await asyncio.to_thread(store.get_proxy, req.proxyId, include_secrets=True)
-                        existing_pw = str(saved.get("password") or "")
-                    except KeyError as exc:
-                        raise HTTPException(status_code=404, detail=f"找不到代理网络 '{req.proxyId}'。") from exc
-                pw = "" if req.clearPassword else (req.password if req.password not in (None, "") else existing_pw)
-                host = req.host.strip()
-                if not host or not (1 <= int(req.port) <= 65535):
-                    raise ValueError("请填写有效的代理主机和端口（1–65535）。")
-                spec = ProxySpec(
-                    protocol=normalize_proxy_protocol(req.protocol),
-                    host=host,
-                    port=int(req.port),
-                    username=req.username.strip(),
-                    password=pw,
-                )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        result = await test_proxy_egress(spec)
-        return {"result": result}
-
-    @router.post("/proxies/test-all")
-    async def test_all_proxies() -> dict[str, Any]:
-        saved_list = await asyncio.to_thread(store.list_proxies, include_secrets=True)
-        sem = asyncio.Semaphore(5)
-
-        async def _probe(item: dict[str, Any]) -> None:
-            async with sem:
-                res = await test_proxy_egress(ProxySpec.from_dict(item))
-                await asyncio.to_thread(store.save_proxy_test_result, item["id"], res)
-
-        await asyncio.gather(*(_probe(item) for item in saved_list), return_exceptions=True)
-        return {"proxies": await asyncio.to_thread(store.list_proxies)}
-
-    @router.post("/proxies/batch/enabled")
-    def batch_set_proxies_enabled(req: ProxyBatchEnabledRequest) -> dict[str, Any]:
-        updated = store.bulk_set_proxies_enabled(req.ids, req.enabled)
-        return {"updated": updated, "enabled": req.enabled, "proxies": store.list_proxies()}
-
-    @router.post("/proxies/batch/delete")
-    def batch_delete_proxies(req: ProxyBatchIdsRequest) -> dict[str, Any]:
-        deleted = store.bulk_delete_proxies(req.ids)
-        return {"deleted": deleted, "proxies": store.list_proxies()}
-
-    @router.post("/proxies/batch/test")
-    async def batch_test_proxies(req: ProxyBatchIdsRequest) -> dict[str, Any]:
-        id_set = {str(pid).strip() for pid in req.ids if str(pid).strip()}
-        profiles = await asyncio.to_thread(store.list_proxies, include_secrets=True)
-        saved_list = [p for p in profiles if p["id"] in id_set]
-        sem = asyncio.Semaphore(5)
-        ok_count = 0
-        failed_count = 0
-
-        async def _probe(item: dict[str, Any]) -> None:
-            nonlocal ok_count, failed_count
-            async with sem:
-                try:
-                    res = await test_proxy_egress(ProxySpec.from_dict(item))
-                except Exception as exc:
-                    res = {"ok": False, "error": str(exc)}
-                await asyncio.to_thread(store.save_proxy_test_result, item["id"], res)
-                if res.get("ok"):
-                    ok_count += 1
-                else:
-                    failed_count += 1
-
-        await asyncio.gather(*(_probe(item) for item in saved_list), return_exceptions=True)
-        return {
-            "tested": len(saved_list),
-            "okCount": ok_count,
-            "failedCount": failed_count,
-            "proxies": await asyncio.to_thread(store.list_proxies),
-        }
-
-    @router.put("/proxies/{proxy_id}")
-    def update_proxy(proxy_id: str, req: ProxyUpdateRequest) -> dict[str, Any]:
-        try:
-            proxy = store.update_proxy(
-                proxy_id,
-                name=req.name,
-                protocol=req.protocol,
-                host=req.host,
-                port=req.port,
-                username=req.username,
-                password=req.password,
-                clear_password=req.clearPassword,
-                bypass=req.bypass,
-                group_name=req.groupName,
-                enabled=req.enabled,
-                is_default=req.isDefault,
-            )
-            return {"proxy": proxy, "proxies": store.list_proxies()}
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=f"找不到代理网络 '{proxy_id}'。") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    @router.delete("/proxies/{proxy_id}")
-    def delete_proxy(proxy_id: str) -> dict[str, Any]:
-        if not store.delete_proxy(proxy_id):
-            raise HTTPException(status_code=404, detail=f"找不到代理网络 '{proxy_id}'。")
-        return {"deleted": True, "id": proxy_id, "proxies": store.list_proxies()}
-
-    @router.post("/proxies/{proxy_id}/default")
-    def set_default_proxy(proxy_id: str) -> dict[str, Any]:
-        try:
-            proxies = store.set_default_proxy(proxy_id)
-            return {"proxies": proxies}
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=f"找不到代理网络 '{proxy_id}'。") from exc
-
-    @router.post("/proxies/{proxy_id}/test")
-    async def test_saved_proxy(proxy_id: str) -> dict[str, Any]:
-        try:
-            saved = await asyncio.to_thread(store.get_proxy, proxy_id, include_secrets=True)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=f"找不到代理网络 '{proxy_id}'。") from exc
-        result = await test_proxy_egress(ProxySpec.from_dict(saved))
-        updated = await asyncio.to_thread(store.save_proxy_test_result, proxy_id, result)
-        return {"proxy": updated, "result": result}
-
-    async def _updater_payload(state: dict[str, Any], include_active_tasks: bool) -> dict[str, Any]:
-        if not include_active_tasks:
-            return state
-        return {**state, "activeTaskCount": await asyncio.to_thread(store.active_task_count)}
-
-    @router.get("/updater/state")
-    async def get_updater_state(includeActiveTasks: bool = True) -> dict[str, Any]:
-        return await _updater_payload(updater.snapshot(), includeActiveTasks)
-
-    @router.post("/updater/check")
-    async def check_for_updates(req: UpdaterCheckRequest, includeActiveTasks: bool = True) -> dict[str, Any]:
-        state = await updater.check_for_updates(
-            current_version=req.currentVersion,
-            target_key=req.targetKey,
-            network_mode=req.networkMode,
-            source=req.source,
-        )
-        return await _updater_payload(state, includeActiveTasks)
-
-    @router.post("/updater/download")
-    async def download_update(req: UpdaterDownloadRequest | None = None, includeActiveTasks: bool = True) -> dict[str, Any]:
-        try:
-            state = await updater.start_download(network_mode=req.networkMode if req else None)
-            return await _updater_payload(state, includeActiveTasks)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    @router.post("/updater/cancel")
-    async def cancel_update_download(includeActiveTasks: bool = True) -> dict[str, Any]:
-        return await _updater_payload(await updater.cancel_download(), includeActiveTasks)
-
-    @router.post("/updater/cleanup")
-    async def cleanup_old_updates(req: UpdaterCleanupRequest) -> dict[str, Any]:
-        return await asyncio.to_thread(updater.cleanup_old_updates, req.currentVersion)
-
+    router.include_router(build_rules_router(ctx))
+    router.include_router(build_tasks_router(ctx))
+    router.include_router(build_schedules_router(ctx))
+    router.include_router(build_runtimes_router(ctx))
+    router.include_router(build_data_router(ctx))
+    router.include_router(build_proxies_router(ctx))
     return router
 
 
@@ -2233,6 +609,7 @@ def create_desktop_app(
     cloak_installer = CloakBrowserInstaller()
     updater_service = DesktopUpdaterService(resolved_data)
     geoip_manager = GeoIpDbManager(resolved_data)
+    events_bus = DesktopEventBus()
 
     core_app = create_actuator_app(
         artifact_dir=str(resolved_data / "artifacts"),
@@ -2249,6 +626,7 @@ def create_desktop_app(
         proxy_context_factory=lambda override=None: _make_proxy_context(store, override),
     )
     hub: SessionHub = core_app.state.hub
+    hub._desktop_events = events_bus
     bind_editor_runtime(hub, store, browsers, extension_hub=extension_hub)
     registry = core_app.state.registry
     node_manager = core_app.state.node_manager
@@ -2309,6 +687,7 @@ def create_desktop_app(
                 try:
                     yield
                 finally:
+                    events_bus.close()
                     unbind_runtime_hook()
                     cloak_installer.cancel()
                     geoip_manager.cancel()
@@ -2330,11 +709,13 @@ def create_desktop_app(
         updater_service=updater_service,
         geoip_manager=geoip_manager,
         extension_hub=extension_hub,
+        events=events_bus,
     )
     core_app.include_router(desktop_router)
     core_app.state.desktop_store = store
     core_app.state.desktop_scheduler = scheduler
     core_app.state.extension_hub = extension_hub
+    core_app.state.desktop_events = events_bus
 
     # Discover the owned Agent's bound port; do not forward requests to an unrelated listener.
     @core_app.api_route("/api/agent/{subpath:path}", methods=["GET", "POST", "PUT", "DELETE"])

@@ -89,6 +89,12 @@ export default async function afterPack(context) {
     if (!fs.existsSync(pythonExe)) {
       throw new Error("[afterPack] Missing the Windows Python runtime. Run pnpm run build:python.");
     }
+    const playwrightNodeExe = path.join(
+      pythonRoot, "Lib", "site-packages", "playwright", "driver", "node.exe",
+    );
+    if (!fs.existsSync(playwrightNodeExe)) {
+      throw new Error(`[afterPack] Missing Playwright Node.js executable at ${playwrightNodeExe}. Rebuild Windows Python runtime.`);
+    }
   } else if (electronPlatformName === "linux" || electronPlatformName === "darwin") {
     const python3Bin = path.join(pythonRoot, "bin", "python3");
     if (!fs.existsSync(python3Bin)) {

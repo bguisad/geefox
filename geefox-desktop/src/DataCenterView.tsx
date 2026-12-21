@@ -34,6 +34,7 @@ import { StudioPagination } from "@/components/ui/StudioPagination";
 import { JsonViewer } from "@/components/ui/JsonViewer";
 import { useI18n } from "@/i18n";
 import { DesktopPageHeading } from "./DesktopPageHeading";
+import { DesktopTableSkeleton } from "./components/DesktopLoading";
 import type { OperationNotice } from "./DesktopNotice";
 import {
   EMPTY_DATA_STATS,
@@ -47,7 +48,7 @@ import {
   type OutputTargetProfile,
 } from "./dataCenterTypes";
 
-const PAGE_SIZE = 40;
+const DATA_PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
 const BOLD_TOKEN = "\u0000";
 
 const DATE_TIME_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = {
@@ -123,6 +124,7 @@ export function DataCenterView({
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [viewMode, setViewMode] = useState<"summary" | "table">("summary");
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<DataCenterQueryResult>(() => ({
@@ -186,8 +188,8 @@ export function DataCenterView({
     setLoading(true);
     try {
       const params = new URLSearchParams({
-        limit: String(PAGE_SIZE),
-        offset: String((page - 1) * PAGE_SIZE),
+        limit: String(pageSize),
+        offset: String((page - 1) * pageSize),
       });
       if (debouncedQuery.trim()) params.set("query", debouncedQuery.trim());
       if (ruleFilter !== "all") params.set("ruleId", ruleFilter);
@@ -218,7 +220,7 @@ export function DataCenterView({
     } finally {
       setLoading(false);
     }
-  }, [page, debouncedQuery, ruleFilter, datasetFilter, sourceFilter, errorOnly, dateFrom, dateTo, onStatsChange, onNotice, t, translateRuntimeMessage]);
+  }, [page, pageSize, debouncedQuery, ruleFilter, datasetFilter, sourceFilter, errorOnly, dateFrom, dateTo, onStatsChange, onNotice, t, translateRuntimeMessage]);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -476,7 +478,7 @@ export function DataCenterView({
     }
   };
 
-  const totalPages = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(data.total / pageSize));
   const safePage = Math.min(totalPages, Math.max(1, page));
   useEffect(() => {
     if (page > totalPages) setPage(totalPages);
@@ -813,7 +815,12 @@ export function DataCenterView({
               </tr>
             </thead>
             <tbody>
-              {data.records.map((rec) => {
+              {loading && data.records.length === 0 ? (
+                <DesktopTableSkeleton
+                  columns={activeViewMode === "summary" ? 7 : Math.max(4, data.columns.length + 4)}
+                  rows={6}
+                />
+              ) : data.records.map((rec) => {
                 const checked = selectedIds.has(rec.id);
                 const latestDeliveries = summarizeDeliveries(rec.deliveries || []).filter((d) => d.kind !== "local_db");
                 const payloadObj = rec.payload && typeof rec.payload === "object" && !Array.isArray(rec.payload)
@@ -934,16 +941,14 @@ export function DataCenterView({
             </tbody>
           </table>
 
-          {data.records.length === 0 && (
+          {!loading && data.records.length === 0 && (
             <div className="desktop-task-empty">
               <div className="grid justify-items-center gap-2">
                 <Database size={26} className="text-[var(--muted-quiet)]" />
                 <p className="m-0">
-                  {loading
-                    ? t("正在读取采集数据…")
-                    : data.stats.totalRecords > 0
-                      ? t("当前筛选条件下暂无匹配数据。")
-                      : t("暂无持久化采集数据；在编排器「运行完整流程」、任务中心或计划任务执行含「标准结果输出」的流程后，结果将自动汇总至此。")}
+                  {data.stats.totalRecords > 0
+                    ? t("当前筛选条件下暂无匹配数据。")
+                    : t("暂无持久化采集数据；在编排器「运行完整流程」、任务中心或计划任务执行含「标准结果输出」的流程后，结果将自动汇总至此。")}
                 </p>
               </div>
             </div>
@@ -951,24 +956,28 @@ export function DataCenterView({
         </div>
 
         {/* Pagination */}
-        {data.total > PAGE_SIZE && (
-          <StudioPagination
-            as="footer"
-            className="desktop-data-pagination"
-            ariaLabel={t("数据中心分页")}
-            page={page}
-            totalPages={totalPages}
-            totalItems={data.total}
-            itemUnit={t("条记录")}
-            summary={t("第 {page} / {totalPages} 页 · 共 {total} 条记录", {
-              page: safePage,
-              totalPages,
-              total: data.total,
-            })}
-            disabled={loading}
-            onPageChange={setPage}
-          />
-        )}
+        <StudioPagination
+          as="footer"
+          className="desktop-data-pagination"
+          ariaLabel={t("数据中心分页")}
+          page={safePage}
+          totalPages={totalPages}
+          totalItems={data.total}
+          itemUnit={t("条记录")}
+          pageSize={pageSize}
+          pageSizeOptions={DATA_PAGE_SIZE_OPTIONS}
+          onPageSizeChange={(size) => {
+            setPageSize(size);
+            setPage(1);
+          }}
+          summary={t("第 {page} / {totalPages} 页 · 共 {total} 条记录", {
+            page: safePage,
+            totalPages,
+            total: data.total,
+          })}
+          disabled={loading}
+          onPageChange={setPage}
+        />
       </div>
 
       {/* Record Detail Modal */}

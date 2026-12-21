@@ -285,7 +285,7 @@ export function ScheduleEditorModal({
     );
     setTaskInputs(
       targetRule
-        ? parseScheduleInputsFromRecord(targetRule.workflow.inputs ?? [], editingSchedule?.inputs)
+        ? parseScheduleInputsFromRecord(targetRule.inputs ?? targetRule.workflow?.inputs ?? [], editingSchedule?.inputs)
         : {},
     );
   }, [visible, editingSchedule, initialRuleId, initialDraft]);
@@ -384,7 +384,7 @@ export function ScheduleEditorModal({
   const handleRuleChange = (nextRuleId: string) => {
     setRuleId(nextRuleId);
     const nextRule = rules.find((r) => r.id === nextRuleId);
-    setTaskInputs(nextRule ? parseScheduleInputsFromRecord(nextRule.workflow.inputs ?? [], undefined) : {});
+    setTaskInputs(nextRule ? parseScheduleInputsFromRecord(nextRule.inputs ?? nextRule.workflow?.inputs ?? [], undefined) : {});
   };
 
   const toggleWeekday = (day: number) => {
@@ -426,7 +426,7 @@ export function ScheduleEditorModal({
     setSubmitError("");
     let parsedInputs: Record<string, unknown> = {};
     try {
-      parsedInputs = parseTaskInputsStrict(selectedRule.workflow.inputs ?? [], taskInputs, t);
+      parsedInputs = parseTaskInputsStrict(selectedRule.inputs ?? selectedRule.workflow?.inputs ?? [], taskInputs, t);
     } catch (err) {
       setSubmitError(err instanceof Error ? translateRuntimeMessage(err.message) : t("请检查流程输入参数。"));
       return;
@@ -1033,10 +1033,10 @@ export function ScheduleEditorModal({
           </div>
         )}
 
-        {selectedRule && (selectedRule.workflow.inputs?.length ?? 0) > 0 && (
+        {selectedRule && ((selectedRule.inputs ?? selectedRule.workflow?.inputs ?? []).length > 0) && (
           <div className="desktop-task-inputs">
             <h3>{t("流程输入参数")}</h3>
-            {selectedRule.workflow.inputs.map((field, index) => {
+            {(selectedRule.inputs ?? selectedRule.workflow?.inputs ?? []).map((field, index) => {
               const id = `desktop-schedule-input-${index}`;
               const value = taskInputs[field.name] ?? "";
               const update = (val: string) => setTaskInputs((prev) => ({ ...prev, [field.name]: val }));

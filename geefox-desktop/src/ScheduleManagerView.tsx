@@ -22,6 +22,7 @@ import { StudioSelect } from "@/components/ui/StudioSelect";
 import { StudioPagination } from "@/components/ui/StudioPagination";
 import { useI18n } from "@/i18n";
 import { DesktopPageHeading } from "./DesktopPageHeading";
+import { DesktopTableSkeleton } from "./components/DesktopLoading";
 import { ScheduleNotificationProfiles } from "./ScheduleNotificationProfiles";
 import type { DesktopCloseBehavior } from "./desktopPreferences";
 import {
@@ -36,7 +37,7 @@ import {
 
 type ScheduleStatusFilter = "all" | ScheduleStatus;
 
-const SCHEDULE_PAGE_SIZE = 20;
+const SCHEDULE_PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
 
 const STATUS_OPTIONS: ReadonlyArray<{ value: ScheduleStatusFilter; label: string }> = [
   { value: "all", label: "全部状态" },
@@ -102,6 +103,7 @@ export function ScheduleManagerView({
   const [notificationProfilesOpen, setNotificationProfilesOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<ScheduleStatusFilter>("all");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -125,9 +127,9 @@ export function ScheduleManagerView({
     );
   });
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / SCHEDULE_PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const visiblePage = Math.min(page, totalPages);
-  const visibleSchedules = filtered.slice((visiblePage - 1) * SCHEDULE_PAGE_SIZE, visiblePage * SCHEDULE_PAGE_SIZE);
+  const visibleSchedules = filtered.slice((visiblePage - 1) * pageSize, visiblePage * pageSize);
 
   const nextSchedule = schedules.find((s) => s.enabled && s.status === "active" && s.nextRunAt) ?? null;
 
@@ -314,7 +316,9 @@ export function ScheduleManagerView({
               </tr>
             </thead>
             <tbody>
-              {visibleSchedules.map((sch) => {
+              {loading && filtered.length === 0 ? (
+                <DesktopTableSkeleton columns={7} rows={5} />
+              ) : visibleSchedules.map((sch) => {
                 const busy = pendingActionId === sch.id;
                 const toggleDisabled = busy || (sch.status === "completed" && !sch.enabled && sch.mode === "once");
                 return (
@@ -451,16 +455,15 @@ export function ScheduleManagerView({
             </tbody>
           </table>
 
-          {filtered.length === 0 && (
+          {!loading && filtered.length === 0 && (
             <div className="desktop-task-empty">
               <div className="grid justify-items-center gap-2">
                 <CalendarClock size={26} className="text-[var(--muted-quiet)]" />
                 <p className="m-0">
-                  {loading ? t("正在加载计划任务…")
-                    : schedules.length ? t("没有匹配的计划任务。")
-                      : t("暂无计划任务，点击右上角「新建计划任务」即可设置定时自动运行。")}
+                  {schedules.length ? t("没有匹配的计划任务。")
+                    : t("暂无计划任务，点击右上角「新建计划任务」即可设置定时自动运行。")}
                 </p>
-                {!loading && !schedules.length && (
+                {!schedules.length && (
                   <StudioButton className="studio-button primary-button" onClick={onCreateSchedule}>
                     <Plus size={14} /><span>{t("新建计划任务")}</span>
                   </StudioButton>
@@ -469,18 +472,22 @@ export function ScheduleManagerView({
             </div>
           )}
         </div>
-        {totalPages > 1 && (
-          <StudioPagination
-            as="footer"
-            className="desktop-pagination"
-            ariaLabel={t("计划任务分页")}
-            page={visiblePage}
-            totalPages={totalPages}
-            totalItems={filtered.length}
-            itemUnit={t("条计划")}
-            onPageChange={setPage}
-          />
-        )}
+        <StudioPagination
+          as="footer"
+          className="desktop-pagination"
+          ariaLabel={t("计划任务分页")}
+          page={visiblePage}
+          totalPages={totalPages}
+          totalItems={filtered.length}
+          itemUnit={t("条计划")}
+          pageSize={pageSize}
+          pageSizeOptions={SCHEDULE_PAGE_SIZE_OPTIONS}
+          onPageSizeChange={(size) => {
+            setPageSize(size);
+            setPage(1);
+          }}
+          onPageChange={setPage}
+        />
       </div>
       {notificationProfilesOpen && <ScheduleNotificationProfiles schedules={schedules} onClose={() => setNotificationProfilesOpen(false)} />}
     </section>

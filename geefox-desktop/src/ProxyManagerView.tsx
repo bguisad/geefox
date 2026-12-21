@@ -91,7 +91,7 @@ function broadcastProxyUpdate() {
   window.dispatchEvent(new CustomEvent("geefox:proxies-updated"));
 }
 
-const PROXY_PAGE_SIZE = 20;
+const PROXY_PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
 
 export function ProxyManagerView({
   proxies,
@@ -110,6 +110,7 @@ export function ProxyManagerView({
   const [groupFilter, setGroupFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [testingAll, setTestingAll] = useState(false);
@@ -192,9 +193,9 @@ export function ProxyManagerView({
     setPage(1);
   }, [query, protocolFilter, groupFilter, statusFilter]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredProxies.length / PROXY_PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(filteredProxies.length / pageSize));
   const visiblePage = Math.min(page, totalPages);
-  const visibleProxies = filteredProxies.slice((visiblePage - 1) * PROXY_PAGE_SIZE, visiblePage * PROXY_PAGE_SIZE);
+  const visibleProxies = filteredProxies.slice((visiblePage - 1) * pageSize, visiblePage * pageSize);
 
   useEffect(() => {
     const validIds = new Set(proxies.map((p) => p.id));
@@ -789,6 +790,11 @@ export function ProxyManagerView({
           </div>
         </div>
 
+        <div className="desktop-proxy-hint-bar" role="note">
+          <Info size={13} className="shrink-0" aria-hidden="true" />
+          <span>{t("默认代理不会全局接管直连流程，仅在选择「使用默认代理」或 Agent 探测遇阻自动回退时启用。")}</span>
+        </div>
+
         {/* Batch Action Bar */}
         <div className="desktop-data-actionbar">
           <div className="flex items-center gap-2.5 flex-wrap">
@@ -1035,21 +1041,19 @@ export function ProxyManagerView({
           ariaLabel={t("代理网络分页")}
           page={visiblePage}
           totalPages={totalPages}
-          hideControlsWhenSinglePage
+          pageSize={pageSize}
+          pageSizeOptions={PROXY_PAGE_SIZE_OPTIONS}
+          onPageSizeChange={(size) => {
+            setPageSize(size);
+            setPage(1);
+          }}
           onPageChange={setPage}
-          summary={(
-            <div className="flex items-center gap-3 flex-wrap">
-              <span className="inline-flex items-center gap-1.5 text-[var(--muted)]">
-                <Info size={13} />
-                <span>{t("默认代理不会全局接管直连流程，仅在选择「使用默认代理」或 Agent 探测遇阻自动回退时启用。")}</span>
-              </span>
-              <span>
-                {t("共 {filtered} / {total} 条")
-                  .replace("{filtered}", () => String(filteredProxies.length))
-                  .replace("{total}", () => String(proxies.length))}
-              </span>
-            </div>
-          )}
+          summary={t("第 {page} / {totalPages} 页 · 共 {filtered} / {total} 条", {
+            page: visiblePage,
+            totalPages,
+            filtered: filteredProxies.length,
+            total: proxies.length,
+          })}
         />
       </div>
 
