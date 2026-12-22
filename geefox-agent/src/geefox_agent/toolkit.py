@@ -929,7 +929,7 @@ class ActuatorToolkit:
         if not isinstance(detail, dict) or detail.get("errorCode") != "SESSION_RUN_BUSY":
             return None
         msg = str(detail.get("message") or "当前浏览器会话已有流程正在执行。").strip()
-        return {
+        res: dict[str, Any] = {
             "ok": False,
             "status": "busy",
             "stage": "busy",
@@ -940,9 +940,12 @@ class ActuatorToolkit:
             ),
             "activeRun": detail.get("activeRun"),
         }
+        if detail.get("lockHolder") is not None:
+            res["lockHolder"] = detail.get("lockHolder")
+        return res
 
     async def get_active_run(self) -> dict[str, Any] | None:
-        """Lock-free check for an active workflow run on the current browser session."""
+        """Lock-free check for an active workflow run or held browser lock on the current session."""
         try:
             if not await self._use_remote_actuator():
                 return None
@@ -951,8 +954,21 @@ class ActuatorToolkit:
                 if not resp.is_success:
                     return None
                 data = resp.json()
-                if isinstance(data, dict) and data.get("hasActiveRun") and isinstance(data.get("activeRun"), dict):
+                if not isinstance(data, dict):
+                    return None
+                if data.get("hasActiveRun") and isinstance(data.get("activeRun"), dict):
                     return data["activeRun"]
+                if data.get("executionLocked"):
+                    holder = data.get("lockHolder") if isinstance(data.get("lockHolder"), dict) else {}
+                    op = str(holder.get("operation") or "browser_operation").strip()
+                    return {
+                        "requestId": str(holder.get("requestId") or "session_lock"),
+                        "source": op,
+                        "elapsedMs": holder.get("elapsedMs") or 0,
+                        "currentNodeLabel": f"浏览器操作：{op}",
+                        "awaitingHuman": False,
+                        "lockOnly": True,
+                    }
         except (httpx.HTTPError, RuntimeError, ValueError):
             return None
         return None
@@ -1846,22 +1862,29 @@ class ActuatorToolkit:
 
         if await self._use_remote_actuator():
             self._debug_runner = None
+            req_id = f"agent_dry_{uuid.uuid4().hex[:12]}"
             async with httpx.AsyncClient(timeout=run_timeout, trust_env=False) as client:
-                resp = await client.post(
-                    f"{self.actuator_url}/runs",
-                    json={
-                        "workflow": wf_dict,
-                        "sessionId": self.session_id,
-                        "headless": True,
-                        "captureStepFrames": True,
-                        "captureStepInputs": True,
-                        "maxIterationsCap": cap,
-                        "autoSkipHumanCheckpoints": False,
-                        "requestId": f"agent_dry_{uuid.uuid4().hex[:12]}",
-                        "source": "agent_dry_run",
-                        "failIfBusy": True,
-                    },
-                )
+                try:
+                    resp = await client.post(
+                        f"{self.actuator_url}/runs",
+                        json={
+                            "workflow": wf_dict,
+                            "sessionId": self.session_id,
+                            "headless": True,
+                            "captureStepFrames": True,
+                            "captureStepInputs": True,
+                            "maxIterationsCap": cap,
+                            "autoSkipHumanCheckpoints": False,
+                            "requestId": req_id,
+                            "source": "agent_dry_run",
+                            "failIfBusy": True,
+                        },
+                    )
+                except asyncio.CancelledError:
+                    with suppress(Exception, asyncio.CancelledError):
+                        async with httpx.AsyncClient(timeout=2.0, trust_env=False) as stop_client:
+                            await stop_client.post(f"{self.actuator_url}/runs/{req_id}/stop")
+                    raise
                 if busy := self._parse_busy_response(resp):
                     return busy, [], None
                 status_code = getattr(resp, "status_code", None)

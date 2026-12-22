@@ -26,27 +26,58 @@ def workflow_session_id(workspace_id: str, workflow_id: str) -> str:
 
 
 class SessionBusyError(RuntimeError):
-    """Raised when a session is actively executing another workflow run."""
+    """Raised when a session is actively executing another workflow run or holding the browser lock."""
 
-    def __init__(self, active_run: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        active_run: dict[str, Any] | None = None,
+        *,
+        lock_holder: dict[str, Any] | None = None,
+    ) -> None:
         self.active_run = active_run
-        run_info = active_run or {}
-        req_id = str(run_info.get("requestId") or "").strip()
-        node_desc = str(
-            run_info.get("currentNodeLabel")
-            or run_info.get("currentNodeSlug")
-            or run_info.get("currentNodeId")
-            or ""
-        ).strip()
-        elapsed_sec = round(float(run_info.get("elapsedMs") or 0) / 1000.0, 1)
-        parts = [f"当前浏览器会话已有流程运行中（requestId={req_id or 'unknown'}"]
-        if node_desc:
-            parts.append(f"当前节点：{node_desc}")
-        if run_info.get("awaitingHuman"):
-            parts.append("正在等待人工介入")
-        parts.append(f"已运行 {elapsed_sec}s")
-        self.message = "，".join(parts) + "）。"
+        self.lock_holder = lock_holder
+        if active_run:
+            run_info = active_run
+            req_id = str(run_info.get("requestId") or "").strip()
+            node_desc = str(
+                run_info.get("currentNodeLabel")
+                or run_info.get("currentNodeSlug")
+                or run_info.get("currentNodeId")
+                or ""
+            ).strip()
+            elapsed_sec = round(float(run_info.get("elapsedMs") or 0) / 1000.0, 1)
+            parts = [f"当前浏览器会话已有流程运行中（requestId={req_id or 'unknown'}"]
+            if node_desc:
+                parts.append(f"当前节点：{node_desc}")
+            if run_info.get("awaitingHuman"):
+                parts.append("正在等待人工介入")
+            parts.append(f"已运行 {elapsed_sec}s")
+            self.message = "，".join(parts) + "）。"
+        else:
+            holder = lock_holder or {}
+            op_desc = str(holder.get("operation") or "unknown").strip()
+            elapsed_sec = round(float(holder.get("elapsedMs") or 0) / 1000.0, 1)
+            self.message = f"当前浏览器会话正在执行其他操作（{op_desc}，已耗时 {elapsed_sec}s），浏览器锁尚未释放。"
         super().__init__(self.message)
+
+
+@dataclass
+class SessionLockHolder:
+    """Tracks whichever coroutine currently holds a session's execution_lock."""
+
+    operation: str
+    task: asyncio.Task[Any]
+    started_at: str
+    started_monotonic: float
+    request_id: str | None = None
+
+    def to_summary(self) -> dict[str, Any]:
+        return {
+            "operation": self.operation,
+            "requestId": self.request_id,
+            "startedAt": self.started_at,
+            "elapsedMs": round(max(0.0, time.monotonic() - self.started_monotonic) * 1000, 1),
+        }
 
 
 @dataclass
@@ -108,6 +139,7 @@ class SessionHub:
         self.sessions: dict[str, BrowserSession] = {}
         self.runners: dict[str, tuple[ActuatorRunner, asyncio.Task]] = {}
         self.active_runs: dict[str, ActiveRunRecord] = {}
+        self.lock_holders: dict[str, SessionLockHolder] = {}
         self.checkpoints: dict[str, dict[str, StepCheckpoint]] = {}
         self.human_checkpoints: dict[str, tuple[asyncio.Event, dict[str, Any]]] = {}
         self.step_histories: dict[str, StepHistory] = {}
@@ -143,6 +175,15 @@ class SessionHub:
         record = self.active_runs.pop(request_id, None)
         if record is not None:
             record.finished_event.set()
+
+    def get_lock_holder(self, session_id: str) -> SessionLockHolder | None:
+        holder = self.lock_holders.get(session_id)
+        if holder is None:
+            return None
+        if holder.task.done():
+            self.lock_holders.pop(session_id, None)
+            return None
+        return holder
 
     def get_active_run_for_session(
         self,
@@ -201,36 +242,64 @@ class SessionHub:
         else:
             record = self.get_active_run_for_session(session_id)
 
-        if record is None:
+        before: dict[str, Any] | None = None
+        deadline = time.monotonic() + max(0.2, wait_timeout)
+        if record is not None:
+            before = record.to_summary()
+            self.request_stop_run(record.request_id)
+            remaining_timeout = max(0.0, deadline - time.monotonic())
+            with suppress(TimeoutError):
+                await asyncio.wait_for(record.finished_event.wait(), timeout=remaining_timeout)
+
+        sess = self.sessions.get(session_id)
+        while sess is not None and sess.execution_lock.locked() and time.monotonic() < deadline:
+            if record is not None:
+                await asyncio.sleep(0.02)
+                if not sess.execution_lock.locked():
+                    break
+            break
+
+        stopped_operation: dict[str, Any] | None = None
+        current_task = asyncio.current_task()
+        sess = self.sessions.get(session_id)
+        if sess is not None and sess.execution_lock.locked():
+            holder = self.get_lock_holder(session_id)
+            if holder is not None and holder.task is not current_task:
+                stopped_operation = holder.to_summary()
+                if not holder.task.cancelling() and not holder.task.done():
+                    holder.task.cancel()
+                grace_deadline = min(deadline, time.monotonic() + 2.0)
+                while sess.execution_lock.locked() and time.monotonic() < grace_deadline:
+                    await asyncio.sleep(0.02)
+                if sess.execution_lock.locked():
+                    with suppress(Exception):
+                        await asyncio.wait_for(sess.close(), timeout=2.0)
+                    while sess.execution_lock.locked() and time.monotonic() < deadline:
+                        await asyncio.sleep(0.02)
+
+        remaining = self.get_active_run_for_session(session_id)
+        cur_holder = self.get_lock_holder(session_id)
+        lock_released = sess is None or not sess.execution_lock.locked()
+        if record is None and stopped_operation is None:
             return {
                 "ok": True,
                 "stopped": False,
                 "hadActiveRun": False,
-                "lockReleased": sess is None or not sess.execution_lock.locked(),
+                "lockReleased": lock_released,
                 "stoppedRun": None,
                 "activeRun": None,
+                "lockHolder": cur_holder.to_summary() if cur_holder is not None else None,
             }
 
-        before = record.to_summary()
-        self.request_stop_run(record.request_id)
-        deadline = time.monotonic() + max(0.2, wait_timeout)
-        remaining_timeout = max(0.0, deadline - time.monotonic())
-        with suppress(TimeoutError):
-            await asyncio.wait_for(record.finished_event.wait(), timeout=remaining_timeout)
-
-        sess = self.sessions.get(session_id)
-        while sess is not None and sess.execution_lock.locked() and time.monotonic() < deadline:
-            await asyncio.sleep(0.02)
-
-        remaining = self.get_active_run_for_session(session_id)
-        lock_released = sess is None or not sess.execution_lock.locked()
         return {
             "ok": remaining is None and lock_released,
             "stopped": True,
-            "hadActiveRun": True,
+            "hadActiveRun": record is not None,
             "lockReleased": lock_released,
             "stoppedRun": before,
+            "stoppedOperation": stopped_operation,
             "activeRun": remaining.to_summary() if remaining is not None else None,
+            "lockHolder": cur_holder.to_summary() if cur_holder is not None else None,
         }
 
     @asynccontextmanager
@@ -242,6 +311,8 @@ class SessionHub:
         create: bool = True,
         fail_if_busy: bool = False,
         exclude_request_id: str | None = None,
+        operation: str = "session_op",
+        request_id: str | None = None,
     ):
         async with self.lock:
             if fail_if_busy and session_id:
@@ -249,8 +320,18 @@ class SessionHub:
                     session_id,
                     exclude_request_id=exclude_request_id,
                 )
+                holder = self.get_lock_holder(session_id)
                 if active is not None:
-                    raise SessionBusyError(active.to_summary())
+                    raise SessionBusyError(
+                        active.to_summary(),
+                        lock_holder=holder.to_summary() if holder is not None else None,
+                    )
+                existing_sess = self.sessions.get(session_id)
+                if existing_sess is not None and existing_sess.execution_lock.locked():
+                    raise SessionBusyError(
+                        None,
+                        lock_holder=holder.to_summary() if holder is not None else {"operation": "unknown"},
+                    )
             session = self.sessions.get(session_id) if session_id else None
             if session is None and create:
                 session = BrowserSession(session_id=session_id, headless=headless, artifact_dir=self.artifact_dir)
@@ -269,10 +350,28 @@ class SessionHub:
                     if session_id
                     else None
                 )
-                if active is not None:
-                    raise SessionBusyError(active.to_summary())
+                holder = self.get_lock_holder(session.session_id)
+                raise SessionBusyError(
+                    active.to_summary() if active is not None else None,
+                    lock_holder=holder.to_summary() if holder is not None else {"operation": "unknown"},
+                )
             async with session.execution_lock:
-                yield session
+                current_task = asyncio.current_task()
+                holder: SessionLockHolder | None = None
+                if current_task is not None:
+                    holder = SessionLockHolder(
+                        operation=operation,
+                        task=current_task,
+                        started_at=utc_now_iso(),
+                        started_monotonic=time.monotonic(),
+                        request_id=request_id,
+                    )
+                    self.lock_holders[session.session_id] = holder
+                try:
+                    yield session
+                finally:
+                    if holder is not None and self.lock_holders.get(session.session_id) is holder:
+                        self.lock_holders.pop(session.session_id, None)
         finally:
             # No suspension between the count and deadline updates.
             activity.pending -= 1

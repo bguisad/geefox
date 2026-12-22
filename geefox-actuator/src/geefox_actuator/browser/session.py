@@ -570,7 +570,7 @@ class BrowserSession:
                 saved_storage: dict[str, Any] | None = None
                 if preserve_state:
                     with suppress(Exception):
-                        saved_storage = await self.context.storage_state(indexed_db=True)
+                        saved_storage = await asyncio.wait_for(self.context.storage_state(indexed_db=True), timeout=5.0)
 
                 old_ctx = self.context
                 old_pending = dict(self._pending_browser_config or {})
@@ -589,7 +589,7 @@ class BrowserSession:
                 for p in list(self._page_stack):
                     if not p.is_closed():
                         with suppress(Exception):
-                            await p.close()
+                            await asyncio.wait_for(p.close(), timeout=3.0)
                 self._page_stack.clear()
                 self._owned_pages.clear()
                 self._retained_pages.clear()
@@ -603,12 +603,12 @@ class BrowserSession:
                         ctx_opts["custom_profile_dir"] = self._cloak_profile_dir
                     if self._cloak_profile_name is not None:
                         ctx_opts["profile_name"] = self._cloak_profile_name
-                    self.context = await self.provider.recreate_browser(old_ctx, **ctx_opts)
+                    self.context = await asyncio.wait_for(self.provider.recreate_browser(old_ctx, **ctx_opts), timeout=25.0)
                     self.active_fingerprint = getattr(self.provider, "active_fingerprint", None)
                     process_restarted = True
                 else:
-                    self.context = await self.provider.recreate_context(old_ctx, **ctx_opts)
-                new_page = await self.context.new_page()
+                    self.context = await asyncio.wait_for(self.provider.recreate_context(old_ctx, **ctx_opts), timeout=25.0)
+                new_page = await asyncio.wait_for(self.context.new_page(), timeout=10.0)
                 self.push_page(new_page)
                 self.browser_revision += 1
                 context_restarted = True
@@ -1095,15 +1095,21 @@ class BrowserSession:
         frame_chain: list[str] | None = None,
     ) -> dict[str, Any]:
         page = await self.ensure_started()
-        return await inspect_dom_subtree(
-            page,
-            selector=selector,
-            max_depth=max_depth,
-            max_children=max_children,
-            max_nodes=max_nodes,
-            include_attributes=include_attributes,
-            frame_chain=frame_chain,
-        )
+        try:
+            return await asyncio.wait_for(
+                inspect_dom_subtree(
+                    page,
+                    selector=selector,
+                    max_depth=max_depth,
+                    max_children=max_children,
+                    max_nodes=max_nodes,
+                    include_attributes=include_attributes,
+                    frame_chain=frame_chain,
+                ),
+                timeout=15.0,
+            )
+        except TimeoutError as exc:
+            raise TimeoutError("读取页面 DOM 超时（15s），页面可能仍在加载或主线程阻塞。") from exc
 
     def inspect_captured_apis(
         self,

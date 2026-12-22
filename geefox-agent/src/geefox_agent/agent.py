@@ -522,6 +522,17 @@ def build_agent_system_prompt(
 """
 
 
+def _format_tool_exception(exc: Exception) -> str:
+    msg = str(exc).strip()
+    if isinstance(exc, httpx.TimeoutException):
+        if msg:
+            return f"请求超时（{type(exc).__name__}）：{msg}"
+        return f"请求超时（{type(exc).__name__}）：浏览器操作耗时过长或会话锁被占用，请先调用 actuator_get_active_run 检查锁状态。"
+    if msg:
+        return msg
+    return f"{type(exc).__name__}（未返回详细错误信息）"
+
+
 class GeeFoxRuleAgent:
     """Streams recon findings, progressive GraphPatch ops, and dry-run verification events."""
 
@@ -759,7 +770,7 @@ class GeeFoxRuleAgent:
                             raise ValueError("当前流程尚有未完成试跑或数据验收的改动，请先完成试跑与验收后再配置计划任务。")
                     result, patches, extra = await toolkit.execute_tool(name, args)
             except Exception as exc:
-                result = {"ok": False, "error": str(exc)}
+                result = {"ok": False, "error": _format_tool_exception(exc)}
                 patches = []
                 extra = None
                 if name == DRY_RUN_TOOL:

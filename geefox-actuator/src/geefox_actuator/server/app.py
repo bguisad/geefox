@@ -319,6 +319,7 @@ def create_actuator_app(
                 "errorCode": "SESSION_RUN_BUSY",
                 "message": err.message,
                 "activeRun": err.active_run,
+                "lockHolder": err.lock_holder,
             },
         )
 
@@ -326,9 +327,17 @@ def create_actuator_app(
         raw = request.headers.get("x-geefox-fail-if-busy") or request.query_params.get("failIfBusy") or ""
         return str(raw).strip().lower() in ("1", "true", "yes")
 
+    def _request_operation_label(request: Request) -> str:
+        tail = request.url.path.rstrip("/").rsplit("/", 1)[-1] or "session"
+        return f"{request.method} {tail}"
+
     async def active_session(session_id: str, request: Request):
         try:
-            async with hub.use(session_id, fail_if_busy=_wants_fail_if_busy(request)) as session:
+            async with hub.use(
+                session_id,
+                fail_if_busy=_wants_fail_if_busy(request),
+                operation=_request_operation_label(request),
+            ) as session:
                 async with session.temporary_pages():
                     yield session
         except SessionBusyError as exc:
@@ -336,7 +345,12 @@ def create_actuator_app(
 
     async def existing_session(session_id: str, request: Request):
         try:
-            async with hub.use(session_id, create=False, fail_if_busy=_wants_fail_if_busy(request)) as session:
+            async with hub.use(
+                session_id,
+                create=False,
+                fail_if_busy=_wants_fail_if_busy(request),
+                operation=_request_operation_label(request),
+            ) as session:
                 if session is None:
                     raise HTTPException(status_code=409, detail="浏览器现场已回收，请重新打开页面或试跑。")
                 yield session
@@ -1249,8 +1263,23 @@ def create_actuator_app(
         if request_id in hub.runners:
             raise HTTPException(status_code=409, detail="这个运行请求已启动。")
         if req.failIfBusy and req.sessionId:
-            if existing := hub.get_active_run_for_session(req.sessionId):
-                raise _session_busy_http_exception(SessionBusyError(existing.to_summary()))
+            existing = hub.get_active_run_for_session(req.sessionId)
+            holder = hub.get_lock_holder(req.sessionId)
+            if existing is not None:
+                raise _session_busy_http_exception(
+                    SessionBusyError(
+                        existing.to_summary(),
+                        lock_holder=holder.to_summary() if holder is not None else None,
+                    )
+                )
+            existing_sess = hub.sessions.get(req.sessionId)
+            if existing_sess is not None and existing_sess.execution_lock.locked():
+                raise _session_busy_http_exception(
+                    SessionBusyError(
+                        None,
+                        lock_holder=holder.to_summary() if holder is not None else {"operation": "unknown"},
+                    )
+                )
         task = asyncio.current_task()
         assert task is not None
         record = ActiveRunRecord(
@@ -1273,6 +1302,8 @@ def create_actuator_app(
                         headless=req.headless,
                         fail_if_busy=req.failIfBusy,
                         exclude_request_id=request_id,
+                        operation=f"workflow:{source}",
+                        request_id=request_id,
                     ) as sess:
                         runner.step_history = StepHistory(workflow.id, req.inputs)
                         hub.step_histories[sess.session_id] = runner.step_history
@@ -1301,11 +1332,13 @@ def create_actuator_app(
     async def get_session_active_run(session_id: str) -> dict[str, Any]:
         record = hub.get_active_run_for_session(session_id)
         sess = hub.sessions.get(session_id)
+        holder = hub.get_lock_holder(session_id)
         return {
             "sessionId": session_id,
             "hasActiveRun": record is not None,
             "executionLocked": bool(sess and sess.execution_lock.locked()),
             "activeRun": record.to_summary() if record is not None else None,
+            "lockHolder": holder.to_summary() if holder is not None else None,
         }
 
     @app.post("/sessions/{session_id}/stop-active-run")
@@ -1347,8 +1380,23 @@ def create_actuator_app(
     @app.post("/runs/stream")
     async def run_workflow_stream(req: WorkflowRunRequest) -> EventSourceResponse:
         if req.failIfBusy and req.sessionId:
-            if existing := hub.get_active_run_for_session(req.sessionId):
-                raise _session_busy_http_exception(SessionBusyError(existing.to_summary()))
+            existing = hub.get_active_run_for_session(req.sessionId)
+            holder = hub.get_lock_holder(req.sessionId)
+            if existing is not None:
+                raise _session_busy_http_exception(
+                    SessionBusyError(
+                        existing.to_summary(),
+                        lock_holder=holder.to_summary() if holder is not None else None,
+                    )
+                )
+            existing_sess = hub.sessions.get(req.sessionId)
+            if existing_sess is not None and existing_sess.execution_lock.locked():
+                raise _session_busy_http_exception(
+                    SessionBusyError(
+                        None,
+                        lock_holder=holder.to_summary() if holder is not None else {"operation": "unknown"},
+                    )
+                )
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
         async def _on_evt(evt: ActuatorEvent) -> None:

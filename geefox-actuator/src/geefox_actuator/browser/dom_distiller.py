@@ -6,6 +6,7 @@ using computed styles, bounding boxes, and structural sibling clustering — nev
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 from urllib.parse import urlsplit
@@ -556,7 +557,10 @@ _POINT_PICKER_JS = r"""
 
 async def distill_live_dom(page: Page) -> dict[str, Any]:
     """Execute live DOM structural distillation inside the rendered Chromium page."""
-    return await page.evaluate(_DOM_DISTILLER_JS)
+    try:
+        return await asyncio.wait_for(page.evaluate(_DOM_DISTILLER_JS), timeout=15.0)
+    except TimeoutError as exc:
+        raise TimeoutError("页面 DOM 蒸馏超时（15s），页面可能仍在加载或主线程阻塞。") from exc
 
 
 async def pick_element_at_point(
@@ -910,7 +914,7 @@ async def detect_page_diagnostics(
     console_errors: list[str] | None = None,
 ) -> dict[str, Any]:
     """Detect login walls, bot challenges, HTTP errors, redirects, and skeleton pages."""
-    snap = await page.evaluate(_PAGE_DIAGNOSTICS_JS)
+    snap = await asyncio.wait_for(page.evaluate(_PAGE_DIAGNOSTICS_JS), timeout=8.0)
     final_url = str(snap.get("finalUrl") or page.url or "")
     title = str(snap.get("title") or "")
     text_length = int(snap.get("textLength") or 0)

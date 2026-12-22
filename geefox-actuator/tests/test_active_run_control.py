@@ -290,3 +290,158 @@ async def test_legacy_stop_endpoint_preserves_exact_response_shape(tmp_path: Pat
                 if not req_task.done():
                     req_task.cancel()
                     await asyncio.gather(req_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_non_run_lock_holder_fails_fast_and_stop_releases_lock(tmp_path: Path):
+    app = create_actuator_app(str(tmp_path))
+    async with app.router.lifespan_context(app):
+        hub = app.state.hub
+        started = asyncio.Event()
+
+        async def _hung_recon() -> None:
+            async with hub.use("recon_lock_sess", operation="POST recon"):
+                started.set()
+                await asyncio.sleep(60)
+
+        holder_task = asyncio.create_task(_hung_recon())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5.0)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://actuator.test",
+                timeout=15.0,
+            ) as client:
+                ar = (await client.get("/sessions/recon_lock_sess/active-run")).json()
+                assert ar["hasActiveRun"] is False
+                assert ar["executionLocked"] is True
+                assert ar["lockHolder"]["operation"] == "POST recon"
+
+                t0 = time.monotonic()
+                busy_run = await client.post(
+                    "/runs",
+                    json={
+                        "workflow": _fast_workflow(),
+                        "sessionId": "recon_lock_sess",
+                        "requestId": "ghost_check_run",
+                        "failIfBusy": True,
+                        "captureStepFrames": False,
+                    },
+                )
+                assert time.monotonic() - t0 < 2.0
+                assert busy_run.status_code == 409
+                assert busy_run.json()["detail"]["errorCode"] == "SESSION_RUN_BUSY"
+                assert busy_run.json()["detail"]["lockHolder"]["operation"] == "POST recon"
+                assert "ghost_check_run" not in hub.active_runs
+
+                t1 = time.monotonic()
+                busy_stream = await client.post(
+                    "/runs/stream",
+                    json={
+                        "workflow": _fast_workflow(),
+                        "sessionId": "recon_lock_sess",
+                        "failIfBusy": True,
+                        "captureStepFrames": False,
+                    },
+                )
+                assert time.monotonic() - t1 < 2.0
+                assert busy_stream.status_code == 409
+                assert busy_stream.json()["detail"]["errorCode"] == "SESSION_RUN_BUSY"
+
+                t2 = time.monotonic()
+                busy_dom = await client.post(
+                    "/sessions/recon_lock_sess/inspect-dom",
+                    json={"selector": "body"},
+                    headers={"X-Geefox-Fail-If-Busy": "1"},
+                )
+                assert time.monotonic() - t2 < 2.0
+                assert busy_dom.status_code == 409
+                assert busy_dom.json()["detail"]["errorCode"] == "SESSION_RUN_BUSY"
+
+                stop_res = (await client.post("/sessions/recon_lock_sess/stop-active-run")).json()
+                assert stop_res["ok"] is True
+                assert stop_res["stopped"] is True
+                assert stop_res["hadActiveRun"] is False
+                assert stop_res["lockReleased"] is True
+                assert stop_res["stoppedOperation"]["operation"] == "POST recon"
+
+                after = (await client.get("/sessions/recon_lock_sess/active-run")).json()
+                assert after["hasActiveRun"] is False
+                assert after["executionLocked"] is False
+                assert after["lockHolder"] is None
+
+                rerun = await client.post(
+                    "/runs",
+                    json={
+                        "workflow": _fast_workflow(),
+                        "sessionId": "recon_lock_sess",
+                        "failIfBusy": True,
+                        "captureStepFrames": False,
+                    },
+                )
+                assert rerun.status_code == 200
+                assert rerun.json()["status"] == "completed"
+        finally:
+            if not holder_task.done():
+                holder_task.cancel()
+            await asyncio.gather(holder_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_stop_active_run_clears_queued_run_and_stuck_non_run_holder(tmp_path: Path):
+    app = create_actuator_app(str(tmp_path))
+    async with app.router.lifespan_context(app):
+        hub = app.state.hub
+        started = asyncio.Event()
+
+        async def _hung_op() -> None:
+            async with hub.use("queued_sess", operation="PUT proxy"):
+                started.set()
+                await asyncio.sleep(60)
+
+        holder_task = asyncio.create_task(_hung_op())
+        queued_req_task: asyncio.Task | None = None
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5.0)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://actuator.test",
+                timeout=15.0,
+            ) as client:
+                # Queue a workflow run behind the non-run lock holder (failIfBusy=False)
+                queued_req_task = asyncio.create_task(
+                    client.post(
+                        "/runs",
+                        json={
+                            "workflow": _slow_wait_workflow(),
+                            "sessionId": "queued_sess",
+                            "requestId": "queued_dry_1",
+                            "source": "agent_dry_run",
+                            "failIfBusy": False,
+                            "captureStepFrames": False,
+                        },
+                    )
+                )
+                async with asyncio.timeout(5):
+                    while "queued_dry_1" not in hub.active_runs:
+                        await asyncio.sleep(0.02)
+
+                stop_res = (await client.post("/sessions/queued_sess/stop-active-run")).json()
+                assert stop_res["ok"] is True
+                assert stop_res["stopped"] is True
+                assert stop_res["hadActiveRun"] is True
+                assert stop_res["lockReleased"] is True
+                assert stop_res["activeRun"] is None
+                assert stop_res["stoppedOperation"]["operation"] == "PUT proxy"
+
+                after = (await client.get("/sessions/queued_sess/active-run")).json()
+                assert after["hasActiveRun"] is False
+                assert after["executionLocked"] is False
+                assert after["lockHolder"] is None
+        finally:
+            if queued_req_task is not None and not queued_req_task.done():
+                queued_req_task.cancel()
+                await asyncio.gather(queued_req_task, return_exceptions=True)
+            if not holder_task.done():
+                holder_task.cancel()
+            await asyncio.gather(holder_task, return_exceptions=True)

@@ -1320,13 +1320,13 @@ class DesktopChromiumProvider(BrowserProvider):
             if context is not None:
                 try:
                     if profile is not None and directory is not None and initial is not None and not profile.closed:
-                        after = await context.storage_state(indexed_db=True)
+                        after = await asyncio.wait_for(context.storage_state(indexed_db=True), timeout=5.0)
                         await self._pool.persist_storage(directory, profile, initial, after)
                 except Exception as error:
                     logger.warning("Could not preserve browser storage: %s", type(error).__name__)
                 finally:
                     with suppress(Exception):
-                        await context.close()
+                        await asyncio.wait_for(context.close(), timeout=5.0)
         finally:
             if bridge is not None:
                 with suppress(Exception):

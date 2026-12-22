@@ -988,3 +988,170 @@ async def test_agent_detects_busy_lingering_run_stops_and_reruns_end_to_end(monk
             await asyncio.gather(lingering_task, return_exceptions=True)
         srv.should_exit = True
         th.join(timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_empty_read_timeout_formatted_non_empty(monkeypatch):
+    from geefox_agent.toolkit import ActuatorToolkit
+
+    async def boom_execute_tool(self, _name: str, _args: dict):
+        raise httpx.ReadTimeout("")
+
+    monkeypatch.setattr(ActuatorToolkit, "execute_tool", boom_execute_tool)
+
+    seen_tool_results: list[dict] = []
+    step = 0
+
+    async def create_timeout_flow(*, messages, **_kwargs):
+        nonlocal step
+        step += 1
+        if step == 2:
+            seen_tool_results.extend(
+                json.loads(m["content"]) for m in messages if m.get("role") == "tool"
+            )
+
+        async def stream():
+            if step == 1:
+                call = SimpleNamespace(
+                    index=0,
+                    id="call_timeout_1",
+                    function=SimpleNamespace(name="actuator_recon_page", arguments='{"url":"https://example.com"}'),
+                )
+                yield SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="", tool_calls=[call]), finish_reason="tool_calls")]
+                )
+            else:
+                yield SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="探测超时。", tool_calls=[]), finish_reason="stop")]
+                )
+
+        return stream()
+
+    monkeypatch.setattr(
+        "geefox_agent.agent.AsyncOpenAI",
+        lambda **_kwargs: SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create_timeout_flow)),
+            close=_noop_aclose,
+        ),
+    )
+
+    agent = GeeFoxRuleAgent(LLMSettings(apiKey="test", actuatorUrl="http://127.0.0.1:9", autoQualityTest=False))
+    events = [
+        ev
+        async for ev in agent.stream_session(
+            [{"role": "user", "content": "探测 example.com"}],
+            current_workflow={"version": "1.0", "id": "wf_t", "name": "t", "nodes": [], "edges": []},
+            session_id="sess_timeout",
+        )
+    ]
+    assert events[-1]["type"] == "done"
+    assert len(seen_tool_results) == 1
+    assert seen_tool_results[0]["ok"] is False
+    err_msg = seen_tool_results[0]["error"]
+    assert err_msg and "ReadTimeout" in err_msg and "超时" in err_msg
+
+
+@pytest.mark.asyncio
+async def test_dry_run_cancellation_notifies_actuator_stop(monkeypatch):
+    from geefox_agent.graph_builder import CanvasGraphBuilder
+    from geefox_agent.toolkit import ActuatorToolkit
+
+    stopped_paths: list[str] = []
+    started_post = asyncio.Event()
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url: str, **_kwargs):
+            if url.endswith("/stop"):
+                stopped_paths.append(url)
+                return httpx.Response(200, json={"stopping": True})
+            started_post.set()
+            await asyncio.sleep(30)
+            return httpx.Response(200, json={})
+
+    monkeypatch.setattr("geefox_agent.toolkit.httpx.AsyncClient", _FakeAsyncClient)
+
+    wf = {
+        "version": "1.0",
+        "id": "wf_cancel",
+        "name": "Cancel Flow",
+        "nodes": [{"id": "s", "slug": "s", "label": "Start", "type": "flow.start", "config": {"browserMode": "lazy"}}],
+        "edges": [],
+    }
+    tk = ActuatorToolkit(
+        graph_builder=CanvasGraphBuilder(wf),
+        actuator_url="http://actuator.mock",
+        session_id="sess_cancel",
+    )
+
+    async def _always_remote():
+        return True
+
+    monkeypatch.setattr(tk, "_use_remote_actuator", _always_remote)
+
+    task = asyncio.create_task(tk._tool_dry_run({"maxIterationsCap": 1}))
+    await asyncio.wait_for(started_post.wait(), timeout=3.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert len(stopped_paths) == 1
+    assert "/runs/agent_dry_" in stopped_paths[0]
+    assert stopped_paths[0].endswith("/stop")
+
+
+@pytest.mark.asyncio
+async def test_get_active_run_surfaces_non_run_execution_lock(monkeypatch):
+    from geefox_agent.graph_builder import CanvasGraphBuilder
+    from geefox_agent.toolkit import ActuatorToolkit
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, _url: str):
+            return httpx.Response(
+                200,
+                json={
+                    "sessionId": "sess_lock",
+                    "hasActiveRun": False,
+                    "executionLocked": True,
+                    "activeRun": None,
+                    "lockHolder": {"operation": "POST recon", "requestId": None, "elapsedMs": 12500.0},
+                },
+            )
+
+    monkeypatch.setattr("geefox_agent.toolkit.httpx.AsyncClient", _FakeAsyncClient)
+
+    wf = {"version": "1.0", "id": "wf_l", "name": "Lock Flow", "nodes": [], "edges": []}
+    tk = ActuatorToolkit(
+        graph_builder=CanvasGraphBuilder(wf),
+        actuator_url="http://actuator.mock",
+        session_id="sess_lock",
+    )
+
+    async def _always_remote():
+        return True
+
+    monkeypatch.setattr(tk, "_use_remote_actuator", _always_remote)
+
+    info = await tk.get_active_run()
+    assert isinstance(info, dict)
+    assert info["lockOnly"] is True
+    assert info["source"] == "POST recon"
+    assert info["elapsedMs"] == 12500.0
+    assert "POST recon" in info["currentNodeLabel"]
