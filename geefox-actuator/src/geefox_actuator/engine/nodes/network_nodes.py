@@ -64,6 +64,7 @@ async def exec_net_http_request(
     node_manager: Any = None,
     proxy_context: Any = None,
     allow_default_profile: bool = True,
+    allow_remote_upload: bool = True,
 ) -> dict[str, Any]:
     cfg = node.config
     method = str(resolve_value(cfg.get("method", "GET"), scope) or "GET").strip().upper()
@@ -195,9 +196,19 @@ async def exec_net_http_request(
     ) or "attachment" in (resp.headers.get("content-disposition") or "").lower()
 
     if response_type == "artifact" or (response_type == "auto" and is_binary_ctype):
+        from geefox_actuator.storage import persist_artifact_with_storage  # noqa: PLC0415
+
         url_name = Path(urlsplit(str(resp.url)).path).name or "download.bin"
-        artifact_meta = await session.artifacts.save_bytes_async(
-            resp.content, url_name, mime_type=ctype.split(";")[0].strip() or None,
+        artifact_meta = await persist_artifact_with_storage(
+            session,
+            filename=url_name,
+            mime_type=ctype.split(";")[0].strip() or None,
+            raw_bytes=resp.content,
+            node_cfg=cfg,
+            scope=scope,
+            node_manager=node_manager,
+            allow_remote_upload=allow_remote_upload,
+            slug=node.slug,
         )
         data_val = artifact_meta
     else:

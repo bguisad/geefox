@@ -14,7 +14,7 @@ from typing import Any, Callable, Literal
 from anyio import CancelScope
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from playwright.async_api import Error as PlaywrightError
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
@@ -446,6 +446,91 @@ def create_actuator_app(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {**result, "catalog": await node_catalog()}
+
+    @app.get("/node-manager/storage/profiles")
+    async def list_storage_profiles() -> dict[str, Any]:
+        profiles = node_manager.list_masked_profiles("storage.backend")
+        return {
+            "profiles": [
+                {
+                    "id": p["id"],
+                    "name": p["name"],
+                    "driver": str((p.get("values") or {}).get("driver") or "s3"),
+                    "isDefault": p["isDefault"],
+                    "valid": p["valid"],
+                    "lastTestStatus": p.get("lastTestStatus"),
+                }
+                for p in profiles
+            ]
+        }
+
+    @app.post("/node-manager/storage/gdrive/oauth/start")
+    async def start_gdrive_oauth(request: Request) -> dict[str, Any]:
+        from geefox_actuator.storage.gdrive_oauth import start_oauth  # noqa: PLC0415
+
+        body = await request.json()
+        client_id = str(body.get("clientId") or "").strip()
+        client_secret = str(body.get("clientSecret") or "").strip()
+        profile_id = str(body.get("profileId") or "").strip() or None
+        scopes = str(body.get("scopes") or "https://www.googleapis.com/auth/drive.file").strip()
+        if not client_secret and profile_id:
+            merged, _ = node_manager.prepare_profile_test_values(
+                "storage.backend",
+                {"oauthClientId": client_id, "driver": "google_drive", "gdriveAuthMode": "oauth2"},
+                profile_id=profile_id,
+            )
+            client_secret = str(merged.get("oauthClientSecret") or "").strip()
+            if not client_id:
+                client_id = str(merged.get("oauthClientId") or "").strip()
+        redirect_uri = str(request.base_url).rstrip("/") + "/node-manager/storage/gdrive/oauth/callback"
+        custom_redirect = str(body.get("redirectUri") or "").strip()
+        if custom_redirect.startswith(("http://", "https://")):
+            redirect_uri = custom_redirect
+        try:
+            kwargs: dict[str, Any] = {
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "redirect_uri": redirect_uri,
+                "scopes": scopes,
+            }
+            return start_oauth(**kwargs)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/node-manager/storage/gdrive/oauth/callback", response_class=HTMLResponse)
+    async def gdrive_oauth_callback(state: str = "", code: str = "", error: str = "") -> HTMLResponse:
+        from geefox_actuator.storage.gdrive_oauth import complete_oauth_callback  # noqa: PLC0415
+
+        result = await complete_oauth_callback(state=state, code=code, error=error)
+        if result.get("ok"):
+            email = str(result.get("email") or "").replace("<", "&lt;").replace(">", "&gt;")
+            html = (
+                "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Google Drive 授权成功</title>"
+                "<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;"
+                "align-items:center;justify-content:center;height:100vh;margin:0}"
+                ".card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:24px 32px;text-align:center}"
+                "h2{color:#34d399;margin:0 0 8px}p{color:#94a3b8;margin:4px 0}</style></head><body><div class='card'>"
+                f"<h2>授权成功</h2><p>{email or 'Google Drive 已完成授权'}</p>"
+                "<p>可以关闭此窗口并返回 GeeFox 节点管理器保存配置。</p>"
+                "<script>setTimeout(()=>window.close(),1500)</script></div></body></html>"
+            )
+            return HTMLResponse(content=html, status_code=200)
+        err_safe = str(result.get("error") or "授权失败").replace("<", "&lt;").replace(">", "&gt;")
+        html = (
+            "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Google Drive 授权失败</title>"
+            "<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;"
+            "align-items:center;justify-content:center;height:100vh;margin:0}"
+            ".card{background:#1e293b;border:1px solid #7f1d1d;border-radius:12px;padding:24px 32px;text-align:center}"
+            "h2{color:#fb7185;margin:0 0 8px}p{color:#cbd5e1;margin:4px 0}</style></head><body><div class='card'>"
+            f"<h2>授权未完成</h2><p>{err_safe}</p></div></body></html>"
+        )
+        return HTMLResponse(content=html, status_code=400)
+
+    @app.get("/node-manager/storage/gdrive/oauth/status/{state}")
+    async def gdrive_oauth_status(state: str) -> dict[str, Any]:
+        from geefox_actuator.storage.gdrive_oauth import get_oauth_status  # noqa: PLC0415
+
+        return get_oauth_status(state)
 
     @app.get("/node-manager/cloak/profiles")
     async def list_cloak_profiles() -> dict[str, Any]:

@@ -124,6 +124,130 @@ function isFieldVisible(field: ConfigFieldSpec, values: Record<string, any>) {
   );
 }
 
+function GoogleDriveOAuthHelper({
+  clientId,
+  clientSecret,
+  scopes,
+  profileId,
+  onAuthorized,
+}: {
+  clientId: string;
+  clientSecret: string;
+  scopes: string;
+  profileId: string | null;
+  onAuthorized: (refreshToken: string, email: string) => void;
+}) {
+  const { t } = useI18n();
+  const [status, setStatus] = useState<"idle" | "authorizing" | "ok" | "error">("idle");
+  const [message, setMessage] = useState("");
+  const [redirectUri, setRedirectUri] = useState(
+    () => `${window.location.origin}/api/actuator/node-manager/storage/gdrive/oauth/callback`,
+  );
+  const pollRef = useRef<number | null>(null);
+  const stopPolling = () => {
+    if (pollRef.current != null) {
+      window.clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  };
+  useEffect(() => () => stopPolling(), []);
+
+  const startAuth = async () => {
+    stopPolling();
+    setStatus("authorizing");
+    setMessage(t("正在发起 Google 授权..."));
+    try {
+      const resp = await fetch("/api/actuator/node-manager/storage/gdrive/oauth/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId,
+          clientSecret,
+          scopes,
+          profileId: profileId && profileId !== "new" && profileId !== "__creating__" ? profileId : null,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.state || !data?.authUrl) {
+        throw new Error(String(data?.detail || t("发起授权失败")));
+      }
+      if (data.redirectUri) {
+        setRedirectUri(String(data.redirectUri));
+      }
+      window.open(String(data.authUrl), "_blank", "noopener,noreferrer");
+      setMessage(t("已打开 Google 授权页，请在浏览器中完成授权..."));
+      const deadline = Date.now() + 180_000;
+      pollRef.current = window.setInterval(() => {
+        if (Date.now() > deadline) {
+          stopPolling();
+          setStatus("error");
+          setMessage(t("授权已超时，请重试。"));
+          return;
+        }
+        void fetch(`/api/actuator/node-manager/storage/gdrive/oauth/status/${encodeURIComponent(String(data.state))}`, {
+          cache: "no-store",
+        })
+          .then((r) => r.json())
+          .then((st) => {
+            if (st?.status === "authorized" && st?.refreshToken) {
+              stopPolling();
+              setStatus("ok");
+              setMessage(t("授权成功：{email}", { email: st.email || "Google Drive" }));
+              onAuthorized(String(st.refreshToken), String(st.email || ""));
+            } else if (st?.status === "error") {
+              stopPolling();
+              setStatus("error");
+              setMessage(String(st.error || t("授权失败")));
+            }
+          })
+          .catch(() => {
+            // Transient poll failure; keep waiting until deadline
+          });
+      }, 1500);
+    } catch (err) {
+      setStatus("error");
+      setMessage(err instanceof Error ? err.message : t("发起授权失败"));
+    }
+  };
+
+  return (
+    <div className="mt-1.5 rounded-lg border border-slate-700/80 bg-slate-900/70 p-2.5 text-[11px] space-y-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <StudioButton
+          type="button"
+          className="studio-button primary-button"
+          disabled={status === "authorizing"}
+          onClick={() => void startAuth()}
+        >
+          {status === "authorizing" && <Loader2 size={12} className="animate-spin" />}
+          <span>{t("一键获取 Google Drive Refresh Token")}</span>
+        </StudioButton>
+        {status === "authorizing" && (
+          <StudioButton
+            type="button"
+            className="studio-button"
+            onClick={() => {
+              stopPolling();
+              setStatus("idle");
+              setMessage(t("已取消等待授权"));
+            }}
+          >
+            {t("取消")}
+          </StudioButton>
+        )}
+      </div>
+      <p className="text-slate-400 break-all">
+        {t("回调地址 (需在 Google Cloud Console 添加)：")} <code>{redirectUri}</code>
+      </p>
+      {message && (
+        <p className={status === "ok" ? "text-emerald-300" : status === "error" ? "text-rose-300" : "text-sky-300"}>
+          {message}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function defaultFormValues(schema: ConfigSchemaSpec) {
   const out: Record<string, any> = {};
   for (const field of schema.fields) {
@@ -1839,6 +1963,21 @@ export function NodeManagerModal({
                               <KvConfigEditor
                                 value={Array.isArray(val) ? val : []}
                                 onChange={(nextKv) => setFormValues((prev) => ({ ...prev, [field.key]: nextKv }))}
+                              />
+                            )}
+                            {activeConfigTarget.targetId === "storage.backend"
+                              && field.key === "oauthRefreshToken"
+                              && formValues.driver === "google_drive"
+                              && formValues.gdriveAuthMode === "oauth2" && (
+                              <GoogleDriveOAuthHelper
+                                clientId={String(formValues.oauthClientId || "")}
+                                clientSecret={String(formValues.oauthClientSecret || "")}
+                                scopes={String(formValues.oauthScopes || "https://www.googleapis.com/auth/drive.file")}
+                                profileId={activeProfileId}
+                                onAuthorized={(refreshToken) => {
+                                  setFormValues((prev) => ({ ...prev, oauthRefreshToken: refreshToken }));
+                                  setClearSecrets((prev) => prev.filter((k) => k !== "oauthRefreshToken"));
+                                }}
                               />
                             )}
                           </div>

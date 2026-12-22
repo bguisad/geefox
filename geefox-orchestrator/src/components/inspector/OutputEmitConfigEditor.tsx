@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { t, useI18n } from "@/i18n";
 import type { GFlowNode } from "@/protocol/types";
+import { StorageConfigEditor } from "./StorageConfigEditor";
 
 export type OutputTargetKind = "kafka" | "rabbitmq" | "redis_stream" | "webhook";
 export type OutputTargetChoice = "local_db" | OutputTargetKind | "local_file";
@@ -451,6 +452,14 @@ export function OutputEmitConfigEditor({
                   onChange={(e) => onChangeConfig({ exportPath: e.target.value })}
                 />
               </div>
+            </div>
+            <div className="mt-2.5">
+              <StorageConfigEditor
+                node={node}
+                onChangeConfig={onChangeConfig}
+                keyPrefix="export"
+                compact
+              />
             </div>
           </div>
         )}

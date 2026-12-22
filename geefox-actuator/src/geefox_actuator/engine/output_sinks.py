@@ -655,6 +655,8 @@ async def dispatch_output_targets(
     webhook_url: str,
     cache_refs_per_item: list[list[dict[str, Any]]] | None = None,
     allow_default_target: bool = True,
+    scope: Any = None,
+    node_manager: Any = None,
 ) -> dict[str, Any]:
     targets = normalize_output_targets(node_cfg, export_format=export_fmt, webhook_url=webhook_url)
     if context and context.local_db_only:
@@ -667,6 +669,7 @@ async def dispatch_output_targets(
 
     deliveries: list[dict[str, Any]] = []
     export_file = ""
+    export_remote_url = ""
     errors: list[str] = []
 
     for kind in targets:
@@ -679,13 +682,30 @@ async def dispatch_output_targets(
                     art = session.artifacts.export_dataset(
                         bucket, dataset_name=dataset_name, fmt=fmt, custom_path=export_path
                     )
+                    if scope is not None:
+                        from geefox_actuator.storage import upload_artifact_meta  # noqa: PLC0415
+
+                        await upload_artifact_meta(
+                            art,
+                            session,
+                            node_cfg,
+                            scope,
+                            node_manager,
+                            allow_remote_upload=True,
+                            key_prefix="export",
+                            slug=dataset_name,
+                        )
                     export_file = art["path"]
+                    export_remote_url = str(art.get("remoteUrl") or "")
+                    storage_meta = art.get("storage") if isinstance(art.get("storage"), dict) else None
                     deliveries.append(
                         {
                             "kind": "local_file",
                             "label": TARGET_LABELS["local_file"],
                             "targetId": None,
-                            "destination": art["filename"],
+                            "destination": str(art.get("remotePath") or art["filename"]),
+                            "remoteUrl": export_remote_url,
+                            "storage": storage_meta,
                             "status": "ok",
                             "count": len(bucket),
                             "deliveredAt": utc_now_iso(),
@@ -693,7 +713,7 @@ async def dispatch_output_targets(
                         }
                     )
                 except Exception as exc:
-                    err_msg = f"本地文件导出失败：{exc}"
+                    err_msg = f"文件导出失败：{exc}"
                     errors.append(err_msg)
                     deliveries.append(
                         {
@@ -843,6 +863,7 @@ async def dispatch_output_targets(
 
     return {
         "exportFile": export_file,
+        "exportRemoteUrl": export_remote_url,
         "deliveries": deliveries,
         "persistedCount": persisted_count,
         "persistedIds": persisted_ids,

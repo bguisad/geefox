@@ -474,6 +474,7 @@ async def exec_output_emit(
     emit_context: OutputEmitContext | None = None,
     run_id: str | None = None,
     allow_default_target: bool = True,
+    node_manager: Any = None,
 ) -> dict[str, Any]:
     cfg = node.config
     raw_src = resolve_value(cfg.get("source"), scope)
@@ -500,6 +501,7 @@ async def exec_output_emit(
             "emittedCount": len(records),
             "datasetStart": start,
             "exportFile": "",
+            "exportRemoteUrl": "",
             "deliveries": [],
             "persistedCount": 0,
             "deliverySkipped": True,
@@ -522,6 +524,8 @@ async def exec_output_emit(
         webhook_url=webhook_url,
         cache_refs_per_item=cache_refs_per_item,
         allow_default_target=allow_default_target,
+        scope=scope,
+        node_manager=node_manager,
     )
     persisted_ids = dispatched.get("persistedIds") or []
     if persisted_ids:
@@ -532,6 +536,7 @@ async def exec_output_emit(
         "emittedCount": len(records),
         "datasetStart": start,
         "exportFile": dispatched["exportFile"],
+        "exportRemoteUrl": dispatched.get("exportRemoteUrl", ""),
         "deliveries": dispatched["deliveries"],
         "persistedCount": dispatched["persistedCount"],
         "deliverySkipped": dispatched["deliverySkipped"],

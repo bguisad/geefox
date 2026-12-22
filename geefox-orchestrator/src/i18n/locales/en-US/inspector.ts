@@ -513,6 +513,34 @@ export const ORCHESTRATOR_INSPECTOR_EN_US: Record<string, string> = {
   "多指纹并发上下文 ($swarm)": "Multi-Identity Swarm Context ($swarm)",
   "item (当前并发任务项)": "item (current swarm task item)",
   "index (任务序号 0..N)": "index (task index 0..N)",
+
+  // Storage Backend Config Editor
+  "文件存储位置": "File Storage Location",
+  "存储方式": "Storage Mode",
+  "本机产物仓": "Local Artifacts",
+  "本机产物仓 (默认)": "Local Artifact Store (Default)",
+  "本机指定目录": "Local Directory",
+  "本机指定目录 / 挂载盘 (兼容 CloudDrive2 挂载)": "Local Directory / Mounted Drive (CloudDrive2 Compatible)",
+  "对象存储 / 云盘 (S3 / WebDAV / Google Drive / CloudDrive2)": "Object Storage / Cloud Drive (S3 / WebDAV / Google Drive / CloudDrive2)",
+  "远端存储": "Remote Storage",
+  "本机保存目录绝对路径": "Local Directory Absolute Path",
+  "D:/GeeFoxMedia 或 Z:/115/geefox": "D:/GeeFoxMedia or Z:/115/geefox",
+  "远端存储配置": "Remote Storage Profile",
+  "管理存储配置": "Manage Storage",
+  "尚未配置远端存储，请点击右上角管理配置": "No remote storage configured; click Manage Storage",
+  "暂无远端存储配置。点击「管理存储配置」可添加 S3 / R2 / MinIO、WebDAV、Google Drive 或 CloudDrive2 gRPC。":
+    "No remote storage profiles yet. Click \"Manage Storage\" to add S3 / R2 / MinIO, WebDAV, Google Drive, or CloudDrive2 gRPC.",
+  "子目录 / 路径模板 (可选)": "Subdirectory / Path Template (Optional)",
+  "screenshots/{{ date }}": "screenshots/{{ date }}",
+  "同名文件策略": "Conflict Policy",
+  "追加后缀防覆盖": "Unique Suffix",
+  "覆盖旧文件": "Overwrite",
+  "已存在则跳过": "Skip Existing",
+  "本机临时副本": "Local Temp Copy",
+  "保留本机副本": "Keep Local",
+  "流程结束后清理": "Cleanup After Run",
+  "整次流程运行期间本机副本仍保留，供 OCR / LLM 等下游节点读取；流程结束时自动清理。":
+    "Local copy remains available during the run for downstream OCR / LLM nodes, then is removed when the run finishes.",
 };
 
 export const ORCHESTRATOR_INSPECTOR_CONTEXT_EN_US: Record<string, Record<string, string>> = {

@@ -33,6 +33,16 @@ import { SmartLocatorEditor } from "./SmartLocatorEditor";
 import { FieldExtractorTable } from "./FieldExtractorTable";
 import { OutputEmitConfigEditor } from "./OutputEmitConfigEditor";
 import { ProxyConfigEditor } from "./ProxyConfigEditor";
+import { StorageConfigEditor } from "./StorageConfigEditor";
+
+const STORAGE_EDITOR_KEYS = new Set([
+  "storageMode",
+  "localDir",
+  "storageProfileId",
+  "remoteDir",
+  "conflictPolicy",
+  "localRetention",
+]);
 
 function extractTemplateTokens(str: string): string[] {
   const out: string[] = [];
@@ -855,7 +865,12 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
                     ].includes(param.key);
                   }
                   if (node.type === "net.http_request" || node.type === "cloak.profile_scope") {
-                    return !["proxyMode", "proxyProfileId", "proxyUrl", "syncProxyTimezone"].includes(param.key);
+                    if (["proxyMode", "proxyProfileId", "proxyUrl", "syncProxyTimezone"].includes(param.key)) {
+                      return false;
+                    }
+                  }
+                  if ((node.type === "extract.media" || node.type === "net.http_request") && STORAGE_EDITOR_KEYS.has(param.key)) {
+                    return false;
                   }
                   return true;
                 })
@@ -923,6 +938,16 @@ export function NodeInspector({ onClose }: { onClose: () => void }) {
               })()}
               {(node.type === "flow.start" || node.type === "net.http_request" || node.type === "cloak.profile_scope") && (
                 <ProxyConfigEditor
+                  node={node}
+                  onChangeConfig={(patch) => updateNodeConfig(node.id, patch)}
+                  renderParamByKey={(key) => {
+                    const p = params.find((entry) => entry.key === key);
+                    return p ? renderParam(p) : null;
+                  }}
+                />
+              )}
+              {(node.type === "extract.media" || (node.type === "net.http_request" && ["auto", "artifact"].includes(String(node.config?.responseType ?? "auto")))) && (
+                <StorageConfigEditor
                   node={node}
                   onChangeConfig={(patch) => updateNodeConfig(node.id, patch)}
                   renderParamByKey={(key) => {

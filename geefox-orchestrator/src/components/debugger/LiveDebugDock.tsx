@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Image, ResizeBox } from "@arco-design/web-react";
-import { AlertCircle, CheckCircle2, ListTree, Loader2, Table2, X, XCircle, ZoomIn } from "lucide-react";
+import { AlertCircle, CheckCircle2, Copy, ExternalLink, ListTree, Loader2, Table2, X, XCircle, ZoomIn } from "lucide-react";
 import { Disclosure, DisclosureIndicator } from "@/components/ui/Disclosure";
 import { JsonViewer } from "@/components/ui/JsonViewer";
 import { DatasetInspector } from "@/components/debugger/DatasetInspector";
@@ -32,6 +32,77 @@ function TraceScreenshot({ url }: { url: string }) {
   </Disclosure>;
 }
 
+function extractRemoteStorageSummary(output: any): {
+  remoteUrl: string;
+  remotePath: string;
+  provider: string;
+} | null {
+  if (!output || typeof output !== "object") return null;
+  if (typeof output.remoteUrl === "string" && output.remoteUrl) {
+    return {
+      remoteUrl: output.remoteUrl,
+      remotePath: String(output.remotePath || output.storage?.remotePath || ""),
+      provider: String(output.storage?.provider || "remote"),
+    };
+  }
+  if (output.artifact && typeof output.artifact === "object" && typeof output.artifact.remoteUrl === "string" && output.artifact.remoteUrl) {
+    return {
+      remoteUrl: output.artifact.remoteUrl,
+      remotePath: String(output.artifact.remotePath || output.artifact.storage?.remotePath || ""),
+      provider: String(output.artifact.storage?.provider || "remote"),
+    };
+  }
+  if (typeof output.exportRemoteUrl === "string" && output.exportRemoteUrl) {
+    return {
+      remoteUrl: output.exportRemoteUrl,
+      remotePath: String(output.exportFile || ""),
+      provider: "remote",
+    };
+  }
+  return null;
+}
+
+function RemoteStorageBar({ output }: { output: any }) {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  const info = extractRemoteStorageSummary(output);
+  if (!info) return null;
+  const isHttp = /^https?:\/\//i.test(info.remoteUrl);
+  const handleCopy = () => {
+    void navigator.clipboard?.writeText(info.remoteUrl).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    });
+  };
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[11px]">
+      <div className="min-w-0 flex-1">
+        <span className="mr-1.5 rounded bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
+          {info.provider}
+        </span>
+        <span className="break-all text-slate-200">{info.remotePath || info.remoteUrl}</span>
+      </div>
+      <div className="flex items-center gap-1">
+        <StudioButton type="button" className="studio-button" onClick={handleCopy}>
+          <Copy size={11} />
+          <span>{copied ? t("已复制") : t("复制链接")}</span>
+        </StudioButton>
+        {isHttp && (
+          <a
+            href={info.remoteUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="studio-button inline-flex items-center gap-1 no-underline"
+          >
+            <ExternalLink size={11} />
+            <span>{t("打开")}</span>
+          </a>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function TraceValues({
   trace,
   stepScreenshotsEnabled = true,
@@ -53,6 +124,7 @@ function TraceValues({
     {preview && <Disclosure defaultOpen label={trace.iteration != null ? t("实际输入 · 第 {iteration} 轮", { iteration: trace.iteration + 1 }) : t("实际输入")}>
       <JsonViewer data={preview} compact defaultExpandDepth={2} maxHeight={240} />
     </Disclosure>}
+    <RemoteStorageBar output={trace.output} />
     {trace.output != null && <Disclosure defaultOpen label={t("输出")}><JsonViewer data={trace.output} compact defaultExpandDepth={2} maxHeight={240} /></Disclosure>}
     {!!trace.children?.length && (
       isSwarmTrace ? (() => {

@@ -113,7 +113,6 @@ _LINEAR_EXECUTORS = {
     "extract.structured": exec_extract_structured,
     "extract.scalar": exec_extract_scalar,
     "extract.api_tap": exec_extract_api_tap,
-    "extract.media": exec_extract_media,
     "extract.element_info": exec_extract_element_info,
     "extract.table": exec_extract_table,
     "data.transform": exec_data_transform,
@@ -124,6 +123,7 @@ _LINEAR_EXECUTORS = {
 }
 
 _MANAGER_EXECUTORS = {
+    "extract.media": exec_extract_media,
     "net.http_request": exec_net_http_request,
     "net.proxy": exec_net_proxy,
     "net.notify": exec_net_notify,
@@ -360,6 +360,7 @@ class ActuatorRunner:
             status = "stopped" if self._stop_requested else "completed"
             duration_ms = round((time.perf_counter() - t0) * 1000, 1)
             shot = await active_session.capture_viewport_base64() if self.capture_step_frames else None
+            active_session.artifacts.cleanup_marked()
             await self._emit(
                 ActuatorEvent(
                     event="run.stopped" if self._stop_requested else "run.completed",
@@ -425,6 +426,7 @@ class ActuatorRunner:
                     pass
             active_session.set_browser_disabled(False)
             active_session.clear_preview_source(run_id)
+            active_session.artifacts.cleanup_marked()
             if owns_session:
                 await active_session.close()
 
@@ -1009,10 +1011,19 @@ class ActuatorRunner:
             return await exec_extract_structured(node, session, scope, preview_limit=self.preview_limit), "out"
         if nt == "flow.start":
             return await exec_flow_start(node, session, scope, proxy_context=self.proxy_context), "out"
+        if nt == "extract.media":
+            return await exec_extract_media(
+                node,
+                session,
+                scope,
+                node_manager=self.node_manager,
+                allow_remote_upload=(self.preview_limit is None),
+            ), "out"
         if nt == "net.http_request":
             return await exec_net_http_request(
                 node, session, scope, node_manager=self.node_manager, proxy_context=self.proxy_context,
                 allow_default_profile=not getattr(compiled.workflow, "templateSetup", False),
+                allow_remote_upload=(self.preview_limit is None),
             ), "out"
         if nt in ("net.proxy", "cloak.identity_switch", "cloak.fingerprint_probe", "cloak.human_action"):
             mgr_executor = _MANAGER_EXECUTORS[nt]
@@ -1082,6 +1093,7 @@ class ActuatorRunner:
                     run_id=run_id,
                     allow_default_target=not (getattr(compiled.workflow, "templateSetup", False)
                                               and (getattr(node, "templateSetup", None) or node.config.get("webhookUrl"))),
+                    node_manager=self.node_manager,
                 )
             await self._emit(
                 ActuatorEvent(

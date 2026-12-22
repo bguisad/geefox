@@ -392,6 +392,7 @@ export const ORCHESTRATOR_AGENT_DEBUGGER_EN_US: Record<string, string> = {
   "上下文已自动压缩（约 {before} → {after} tokens）": "Context compacted (~{before} → {after} tokens)",
   "上下文超限应急压缩（约 {before} → {after} tokens）": "Context emergency-compacted (~{before} → {after} tokens)",
   "保留 {count} 项节点契约": "{count} node specs pinned",
+  "复制链接": "Copy URL",
 };
 
 export const ORCHESTRATOR_AGENT_DEBUGGER_CONTEXT_EN_US: Record<string, Record<string, string>> = {

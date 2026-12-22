@@ -174,12 +174,13 @@ def matches_url_pattern(url: str, pattern: str) -> bool:
 
 
 class ArtifactStore:
-    """Pure local filesystem artifact repository (zero S3/cloud lock-in)."""
+    """Local-first artifact repository with optional sync to local directories or remote storage."""
 
     def __init__(self, root_dir: str | Path = "artifacts") -> None:
         self.root_dir = Path(root_dir).resolve()
         self.root_dir.mkdir(parents=True, exist_ok=True)
         self._records: list[dict[str, Any]] = []
+        self._cleanup_ids: set[str] = set()
 
     def save_bytes(self, data: bytes, filename: str, mime_type: str | None = None) -> dict[str, Any]:
         meta = self._write_bytes(data, filename, mime_type)
@@ -196,6 +197,68 @@ class ArtifactStore:
             raise
         self._records.append(meta)
         return meta
+
+    async def save_file_async(self, source_path: str | Path, filename: str, mime_type: str | None = None) -> dict[str, Any]:
+        src = Path(source_path)
+        write = asyncio.create_task(asyncio.to_thread(self._copy_file_stream, src, filename, mime_type))
+        try:
+            meta = await asyncio.shield(write)
+        except asyncio.CancelledError:
+            self._records.append(await write)
+            raise
+        self._records.append(meta)
+        return meta
+
+    def _copy_file_stream(self, source_path: Path, filename: str, mime_type: str | None) -> dict[str, Any]:
+        safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", filename) or "artifact.bin"
+        artifact_id = f"{uuid.uuid4().hex[:10]}_{safe_name}"
+        dest = self.root_dir / artifact_id
+        hasher = hashlib.sha256()
+        total = 0
+        with source_path.open("rb") as src_fp, dest.open("wb") as dst_fp:
+            while True:
+                chunk = src_fp.read(1024 * 1024)
+                if not chunk:
+                    break
+                dst_fp.write(chunk)
+                hasher.update(chunk)
+                total += len(chunk)
+        guessed_mime = mime_type or mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+        return {
+            "artifactId": artifact_id,
+            "filename": safe_name,
+            "path": str(dest),
+            "url": f"/artifacts/{artifact_id}",
+            "mimeType": guessed_mime,
+            "sizeBytes": total,
+            "sha256": hasher.hexdigest(),
+            "createdAt": utc_now_iso(),
+        }
+
+    def mark_for_cleanup(self, artifact_id: str) -> None:
+        clean = str(artifact_id or "").strip()
+        if clean:
+            self._cleanup_ids.add(clean)
+
+    def cleanup_marked(self) -> int:
+        if not self._cleanup_ids:
+            return 0
+        cleaned = 0
+        pending = set(self._cleanup_ids)
+        self._cleanup_ids.clear()
+        for rec in self._records:
+            aid = str(rec.get("artifactId") or "")
+            if aid not in pending:
+                continue
+            p = Path(str(rec.get("path") or ""))
+            if p.exists():
+                try:
+                    p.unlink(missing_ok=True)
+                    cleaned += 1
+                except OSError:
+                    continue
+            rec["localCleaned"] = True
+        return cleaned
 
     def _write_bytes(self, data: bytes, filename: str, mime_type: str | None) -> dict[str, Any]:
         safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", filename) or "artifact.bin"

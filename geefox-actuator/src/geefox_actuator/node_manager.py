@@ -215,6 +215,7 @@ BUILTIN_PACKAGE_MAP: dict[str, dict[str, Any]] = {pkg["id"]: pkg for pkg in BUIL
 
 # Mapping from built-in nodeType -> (packageId, requiresConfig, configScope, configTargetId)
 NODE_PACKAGE_BINDINGS: dict[str, tuple[str, bool, str, str | None]] = {
+    "extract.media": ("builtin.core", False, "node", "storage.backend"),
     "net.http_request": ("builtin.network", False, "node", "net.http_request"),
     "net.notify": ("builtin.network", True, "node", "net.notify"),
     "io.cache": ("builtin.cache", True, "package", "builtin.cache"),
@@ -719,6 +720,308 @@ CONFIG_SCHEMAS: dict[str, dict[str, Any]] = {
                 "label": "作用域结束后自动清理临时隔离目录",
                 "kind": "boolean",
                 "default": True,
+            },
+        ],
+    },
+    "storage.backend": {
+        "targetId": "storage.backend",
+        "title": "对象存储与云盘配置 (S3 / WebDAV / Google Drive / CloudDrive2)",
+        "description": "集中管理远端对象存储与云盘凭证（本地加密存储）。截图 / PDF / 文件下载与导出节点默认存本机，可按需选择这些配置同步上传。",
+        "supportsProfiles": True,
+        "allowNodeOverride": True,
+        "testable": True,
+        "fields": [
+            {
+                "key": "driver",
+                "label": "存储驱动类型",
+                "kind": "select",
+                "required": True,
+                "default": "s3",
+                "options": [
+                    {"label": "S3 兼容对象存储 (AWS S3 / R2 / MinIO / OSS / COS)", "value": "s3"},
+                    {"label": "WebDAV (CloudDrive2 / Alist / Nextcloud / NAS)", "value": "webdav"},
+                    {"label": "Google Drive (Service Account / OAuth 2.0)", "value": "google_drive"},
+                    {"label": "CloudDrive2 原生 gRPC", "value": "clouddrive2_grpc"},
+                ],
+            },
+            # --- S3 compatible ---
+            {
+                "key": "endpoint",
+                "label": "S3 Endpoint 地址",
+                "kind": "string",
+                "required": True,
+                "default": "",
+                "placeholder": "https://s3.amazonaws.com 或 http://127.0.0.1:9000",
+                "showWhen": {"driver": ["s3"]},
+            },
+            {
+                "key": "region",
+                "label": "Region 区域",
+                "kind": "string",
+                "default": "us-east-1",
+                "placeholder": "us-east-1 / auto / cn-hangzhou",
+                "showWhen": {"driver": ["s3"]},
+            },
+            {
+                "key": "bucket",
+                "label": "Bucket 存储桶名称",
+                "kind": "string",
+                "required": True,
+                "default": "",
+                "placeholder": "geefox-assets",
+                "showWhen": {"driver": ["s3"]},
+            },
+            {
+                "key": "accessKeyId",
+                "label": "Access Key ID",
+                "kind": "string",
+                "required": True,
+                "default": "",
+                "showWhen": {"driver": ["s3"]},
+            },
+            {
+                "key": "secretAccessKey",
+                "label": "Secret Access Key (加密存储)",
+                "kind": "secret",
+                "required": True,
+                "default": "",
+                "showWhen": {"driver": ["s3"]},
+            },
+            {
+                "key": "sessionToken",
+                "label": "Session Token / STS 临时凭证 (可选，加密存储)",
+                "kind": "secret",
+                "default": "",
+                "showWhen": {"driver": ["s3"]},
+            },
+            {
+                "key": "pathPrefix",
+                "label": "默认对象路径前缀 (可选)",
+                "kind": "string",
+                "default": "",
+                "placeholder": "geefox/artifacts",
+                "showWhen": {"driver": ["s3"]},
+            },
+            {
+                "key": "forcePathStyle",
+                "label": "使用 Path-Style 寻址 (MinIO / 本地测试建议开启)",
+                "kind": "boolean",
+                "default": True,
+                "showWhen": {"driver": ["s3"]},
+            },
+            {
+                "key": "acl",
+                "label": "对象 ACL 权限 (可选)",
+                "kind": "select",
+                "default": "",
+                "options": [
+                    {"label": "跟随存储桶默认", "value": ""},
+                    {"label": "私有 (private)", "value": "private"},
+                    {"label": "公共读 (public-read)", "value": "public-read"},
+                ],
+                "showWhen": {"driver": ["s3"]},
+            },
+            {
+                "key": "presignExpiresSeconds",
+                "label": "预签名访问链接有效期 (秒，0=不生成，仅无 CDN 域名时生效)",
+                "kind": "number",
+                "default": 0,
+                "showWhen": {"driver": ["s3"]},
+            },
+            # --- WebDAV ---
+            {
+                "key": "baseUrl",
+                "label": "WebDAV Base URL",
+                "kind": "string",
+                "required": True,
+                "default": "",
+                "placeholder": "http://127.0.0.1:19798/dav",
+                "showWhen": {"driver": ["webdav"]},
+            },
+            {
+                "key": "username",
+                "label": "用户名 (可选)",
+                "kind": "string",
+                "default": "",
+                "showWhen": {"driver": ["webdav"]},
+            },
+            {
+                "key": "password",
+                "label": "密码 / 应用专用密码 (加密存储)",
+                "kind": "secret",
+                "default": "",
+                "showWhen": {"driver": ["webdav"]},
+            },
+            {
+                "key": "rootPath",
+                "label": "默认根目录 (可选)",
+                "kind": "string",
+                "default": "",
+                "placeholder": "/115/geefox 或 /geefox",
+                "showWhen": {"driver": ["webdav", "google_drive"]},
+            },
+            # --- Google Drive ---
+            {
+                "key": "gdriveAuthMode",
+                "label": "Google Drive 鉴权方式",
+                "kind": "select",
+                "required": True,
+                "default": "service_account",
+                "options": [
+                    {"label": "Service Account JSON (适合无头/定时任务)", "value": "service_account"},
+                    {"label": "OAuth 2.0 Refresh Token (个人 Google 账号)", "value": "oauth2"},
+                ],
+                "showWhen": {"driver": ["google_drive"]},
+            },
+            {
+                "key": "serviceAccountJson",
+                "label": "Service Account JSON 密钥内容 (加密存储)",
+                "kind": "secret",
+                "required": True,
+                "default": "",
+                "placeholder": '{"type":"service_account","client_email":"...","private_key":"..."}',
+                "showWhen": {"driver": ["google_drive"], "gdriveAuthMode": ["service_account"]},
+            },
+            {
+                "key": "oauthClientId",
+                "label": "Google OAuth Client ID",
+                "kind": "string",
+                "required": True,
+                "default": "",
+                "showWhen": {"driver": ["google_drive"], "gdriveAuthMode": ["oauth2"]},
+            },
+            {
+                "key": "oauthClientSecret",
+                "label": "Google OAuth Client Secret (加密存储)",
+                "kind": "secret",
+                "required": True,
+                "default": "",
+                "showWhen": {"driver": ["google_drive"], "gdriveAuthMode": ["oauth2"]},
+            },
+            {
+                "key": "oauthRefreshToken",
+                "label": "OAuth Refresh Token (加密存储，可点下方一键获取)",
+                "kind": "secret",
+                "required": True,
+                "default": "",
+                "showWhen": {"driver": ["google_drive"], "gdriveAuthMode": ["oauth2"]},
+            },
+            {
+                "key": "oauthScopes",
+                "label": "OAuth Scope",
+                "kind": "string",
+                "default": "https://www.googleapis.com/auth/drive.file",
+                "showWhen": {"driver": ["google_drive"], "gdriveAuthMode": ["oauth2"]},
+            },
+            {
+                "key": "rootFolderId",
+                "label": "根目录 Folder ID (留空或 root 为我的云端硬盘根目录)",
+                "kind": "string",
+                "default": "root",
+                "placeholder": "root 或共享云端硬盘文件夹 ID",
+                "showWhen": {"driver": ["google_drive"]},
+            },
+            {
+                "key": "makePublic",
+                "label": "上传后设为「知道链接的任何人可查看」",
+                "kind": "boolean",
+                "default": False,
+                "showWhen": {"driver": ["google_drive"]},
+            },
+            # --- CloudDrive2 gRPC ---
+            {
+                "key": "cd2Endpoint",
+                "label": "CloudDrive2 gRPC 服务地址",
+                "kind": "string",
+                "required": True,
+                "default": "http://127.0.0.1:19798",
+                "placeholder": "http://127.0.0.1:19798",
+                "showWhen": {"driver": ["clouddrive2_grpc"]},
+            },
+            {
+                "key": "cd2Transport",
+                "label": "gRPC 传输协议",
+                "kind": "select",
+                "default": "grpc",
+                "options": [
+                    {"label": "原生 gRPC (HTTP/2 h2c / TLS h2，推荐)", "value": "grpc"},
+                    {"label": "gRPC-Web (HTTP/1.1 兼容反向代理)", "value": "grpc_web"},
+                ],
+                "showWhen": {"driver": ["clouddrive2_grpc"]},
+            },
+            {
+                "key": "cd2AuthMode",
+                "label": "CloudDrive2 鉴权方式",
+                "kind": "select",
+                "required": True,
+                "default": "token",
+                "options": [
+                    {"label": "API Token (推荐)", "value": "token"},
+                    {"label": "账号密码登录 (GetToken)", "value": "password"},
+                ],
+                "showWhen": {"driver": ["clouddrive2_grpc"]},
+            },
+            {
+                "key": "apiToken",
+                "label": "CloudDrive2 API Token (加密存储)",
+                "kind": "secret",
+                "required": True,
+                "default": "",
+                "showWhen": {"driver": ["clouddrive2_grpc"], "cd2AuthMode": ["token"]},
+            },
+            {
+                "key": "cd2Username",
+                "label": "CloudDrive2 用户名",
+                "kind": "string",
+                "required": True,
+                "default": "",
+                "showWhen": {"driver": ["clouddrive2_grpc"], "cd2AuthMode": ["password"]},
+            },
+            {
+                "key": "cd2Password",
+                "label": "CloudDrive2 密码 (加密存储)",
+                "kind": "secret",
+                "required": True,
+                "default": "",
+                "showWhen": {"driver": ["clouddrive2_grpc"], "cd2AuthMode": ["password"]},
+            },
+            {
+                "key": "totpCode",
+                "label": "2FA 动态码 TOTP (可选)",
+                "kind": "string",
+                "default": "",
+                "showWhen": {"driver": ["clouddrive2_grpc"], "cd2AuthMode": ["password"]},
+            },
+            {
+                "key": "cd2RootPath",
+                "label": "CloudDrive2 目标根目录",
+                "kind": "string",
+                "default": "/",
+                "placeholder": "/115/geefox",
+                "showWhen": {"driver": ["clouddrive2_grpc"]},
+            },
+            {
+                "key": "chunkSizeMb",
+                "label": "分块写入大小 (MB)",
+                "kind": "number",
+                "default": 4,
+                "showWhen": {"driver": ["clouddrive2_grpc"]},
+            },
+            # --- Shared options ---
+            {
+                "key": "publicBaseUrl",
+                "label": "公开访问 / CDN 域名 (可选，用于拼接 remoteUrl)",
+                "kind": "string",
+                "default": "",
+                "placeholder": "https://cdn.example.com",
+                "showWhen": {"driver": ["s3", "webdav", "clouddrive2_grpc"]},
+            },
+            {
+                "key": "verifySsl",
+                "label": "校验 HTTPS SSL 证书",
+                "kind": "boolean",
+                "default": True,
+                "showWhen": {"driver": ["s3", "webdav", "clouddrive2_grpc"]},
             },
         ],
     },
@@ -1626,7 +1929,7 @@ class NodeManagerStore:
         except Exception as exc:
             latency_ms = round((time.perf_counter() - t0) * 1000, 1)
             error = str(exc)
-            if target_id == "net.notify":
+            if target_id in ("net.notify", "storage.backend"):
                 for key in self.secret_field_keys(target_id):
                     if merged.get(key):
                         error = error.replace(str(merged[key]), "[已隐藏]")
@@ -1880,6 +2183,12 @@ class NodeManagerStore:
             probe_file.write_text("ok", encoding="utf-8")
             probe_file.unlink(missing_ok=True)
             return f"CloakBrowser 引擎就绪 · 并发上限 {cap} · 档案库可写：{vault_dir}"
+
+        if target_id == "storage.backend":
+            from geefox_actuator.storage import create_storage_backend  # noqa: PLC0415
+
+            backend = create_storage_backend(values)
+            return await backend.test_connection()
 
         if target_id in self._custom_probes:
             from geefox_actuator.engine.custom_nodes import probe_custom_config  # noqa: PLC0415

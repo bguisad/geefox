@@ -388,7 +388,12 @@ async def exec_extract_media(
     node: GFlowNode,
     session: BrowserSession,
     scope: ExecutionScope,
+    *,
+    node_manager: Any = None,
+    allow_remote_upload: bool = True,
 ) -> dict[str, Any]:
+    from geefox_actuator.storage import persist_artifact_with_storage  # noqa: PLC0415
+
     page = await session.ensure_started()
     cfg = node.config
     timeout = node.policy.timeoutMs
@@ -397,7 +402,7 @@ async def exec_extract_media(
 
     if media_type == "screenshot":
         fmt = str(resolve_value(cfg.get("imageFormat", "png"), scope) or "png")
-        full_page = bool(resolve_value(cfg.get("fullPage", false_val := False), scope))
+        full_page = bool(resolve_value(cfg.get("fullPage", False), scope))
         quality = int(resolve_value(cfg.get("quality", 85), scope) or 85)
         loc_spec = resolve_value(cfg.get("locator", {}), scope)
         has_sel = bool(str(loc_spec.get("selector") or "").strip())
@@ -412,12 +417,31 @@ async def exec_extract_media(
         else:
             raw_bytes = await page.screenshot(full_page=full_page, **shot_kwargs)
 
-        return session.artifacts.save_bytes(raw_bytes, f"{hint}.{fmt}")
+        return await persist_artifact_with_storage(
+            session,
+            filename=f"{hint}.{fmt}",
+            raw_bytes=raw_bytes,
+            node_cfg=cfg,
+            scope=scope,
+            node_manager=node_manager,
+            allow_remote_upload=allow_remote_upload,
+            slug=node.slug,
+        )
 
     if media_type == "pdf":
         pdf_fmt = str(resolve_value(cfg.get("pdfFormat", "A4"), scope) or "A4")
         pdf_bytes = await page.pdf(format=pdf_fmt, print_background=True)
-        return session.artifacts.save_bytes(pdf_bytes, f"{hint}.pdf", mime_type="application/pdf")
+        return await persist_artifact_with_storage(
+            session,
+            filename=f"{hint}.pdf",
+            mime_type="application/pdf",
+            raw_bytes=pdf_bytes,
+            node_cfg=cfg,
+            scope=scope,
+            node_manager=node_manager,
+            allow_remote_upload=allow_remote_upload,
+            slug=node.slug,
+        )
 
     if media_type == "downloadByClick":
         loc_spec = resolve_value(cfg.get("locator", {}), scope)
@@ -429,7 +453,16 @@ async def exec_extract_media(
         tmp_file = Path(tempfile.gettempdir()) / f"geefox_{uuid.uuid4().hex}_{suggested}"
         try:
             await download.save_as(str(tmp_file))
-            return session.artifacts.save_bytes(tmp_file.read_bytes(), suggested)
+            return await persist_artifact_with_storage(
+                session,
+                filename=suggested,
+                source_file=tmp_file,
+                node_cfg=cfg,
+                scope=scope,
+                node_manager=node_manager,
+                allow_remote_upload=allow_remote_upload,
+                slug=node.slug,
+            )
         finally:
             if tmp_file.exists():
                 tmp_file.unlink(missing_ok=True)
@@ -464,4 +497,13 @@ async def exec_extract_media(
         raw_bytes = await resp.body()
 
     url_name = Path(full_url.split("?")[0]).name or f"{hint}.bin"
-    return session.artifacts.save_bytes(raw_bytes, url_name)
+    return await persist_artifact_with_storage(
+        session,
+        filename=url_name,
+        raw_bytes=raw_bytes,
+        node_cfg=cfg,
+        scope=scope,
+        node_manager=node_manager,
+        allow_remote_upload=allow_remote_upload,
+        slug=node.slug,
+    )

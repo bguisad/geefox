@@ -605,7 +605,7 @@ export const NODE_SPECS_EN_US: Record<string, LocalizedNodeSpecText> = {
   },
   "extract.media": {
     label: "Screenshot / PDF / Download",
-    description: "Capture viewport/element screenshots, export PDFs, or download files into local artifacts using the live session.",
+    description: "Capture viewport/element screenshots, export PDFs, or download files; defaults to local artifacts with optional sync to a local directory, S3, WebDAV, Google Drive, or CloudDrive2.",
     outputHandles: { out: "Artifact" },
     params: {
       mediaType: {
@@ -627,6 +627,32 @@ export const NODE_SPECS_EN_US: Record<string, LocalizedNodeSpecText> = {
       useBrowserFetch: { label: "Use browser page fetch (matches browser TLS/cookies)" },
       pdfFormat: { label: "PDF Paper Size" },
       filenameHint: { label: "Filename Prefix Hint (Optional)" },
+      storageMode: {
+        label: "File Storage Location",
+        options: {
+          local: "Local Artifact Store (Default)",
+          local_dir: "Local Directory / Mounted Drive (CloudDrive2 Compatible)",
+          remote: "Object Storage / Cloud Drive (S3 / WebDAV / Google Drive / CloudDrive2)",
+        },
+      },
+      localDir: { label: "Local Directory Absolute Path", placeholder: "D:/GeeFoxMedia or Z:/115/geefox" },
+      storageProfileId: { label: "Remote Storage Profile" },
+      remoteDir: { label: "Subdirectory / Path Template (supports {{ date }} / {{ slug }})", placeholder: "screenshots/{{ date }}" },
+      conflictPolicy: {
+        label: "Filename Conflict Policy",
+        options: {
+          unique_suffix: "Append Unique Suffix (Recommended)",
+          overwrite: "Overwrite Existing File",
+          skip: "Skip If Exists",
+        },
+      },
+      localRetention: {
+        label: "Local Temp Copy Retention",
+        options: {
+          keep: "Keep Local Copy (Default)",
+          cleanup_after_run: "Cleanup After Workflow Completes",
+        },
+      },
     },
   },
   "extract.element_info": {
